@@ -17,11 +17,22 @@ uv sync --locked          # create .venv with Python 3.14 and the dev tools
 uv run ruff check         # lint
 uv run ruff format --check
 uv run mypy               # strict type check of backend/app
+uv run pytest tests/unit  # unit tests (no database or network needed)
 ```
+
+Start the API on your machine (the database URL is not used yet; readiness reports `not_ready` until persistence lands):
+
+```bash
+APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost/db uv run uvicorn app.main:app --host 127.0.0.1
+curl http://127.0.0.1:8000/api/health   # {"status":"ok"}
+curl http://127.0.0.1:8000/api/ready    # 503 {"status":"not_ready"}
+```
+
+Settings come from `APP_*` environment variables (`APP_ENV`, `APP_DATABASE_URL`, `APP_ALLOWED_HOSTS`, `APP_ALLOWED_ORIGINS`, `APP_LOG_LEVEL`). Lists are JSON, for example `APP_ALLOWED_ORIGINS='["http://127.0.0.1:8000"]'`.
 
 Copy `.env.example` to `.env` and replace the placeholders. `.env` holds plaintext secrets. Never commit it.
 
-Running the app, the frontend, the database and the tests is documented as each part lands.
+The database, Docker Compose, the frontend and the integration tests are documented as each part lands.
 
 ## Documentation
 

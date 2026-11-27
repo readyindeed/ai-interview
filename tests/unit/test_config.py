@@ -1,0 +1,93 @@
+import importlib
+import sys
+
+import pytest
+from pydantic import ValidationError
+
+from app.config import Settings, get_settings
+from tests.conftest import SENTINEL_DATABASE_URL, SENTINEL_SECRET
+
+
+def test_defaults_are_production_and_loopback_only(settings: Settings) -> None:
+    assert settings.env == "production"
+    assert settings.log_level == "INFO"
+    assert settings.allowed_hosts == ["127.0.0.1", "localhost"]
+    assert settings.allowed_origins == ["http://127.0.0.1:8000", "http://localhost:8000"]
+
+
+def test_development_adds_vite_origins() -> None:
+    settings = Settings(env="development", database_url=SENTINEL_DATABASE_URL)  # type: ignore[arg-type]
+    assert settings.allowed_origins == [
+        "http://127.0.0.1:8000",
+        "http://localhost:8000",
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ]
+
+
+def test_explicit_origins_override_the_default() -> None:
+    settings = Settings(
+        env="development",
+        database_url=SENTINEL_DATABASE_URL,  # type: ignore[arg-type]
+        allowed_origins=["http://127.0.0.1:9000"],
+    )
+    assert settings.allowed_origins == ["http://127.0.0.1:9000"]
+
+
+def test_database_url_is_hidden_in_repr_and_dumps(settings: Settings) -> None:
+    assert SENTINEL_SECRET not in repr(settings)
+    assert SENTINEL_SECRET not in str(settings)
+    assert SENTINEL_SECRET not in str(settings.model_dump())
+    assert SENTINEL_SECRET not in settings.model_dump_json()
+    assert settings.database_url.get_secret_value() == SENTINEL_DATABASE_URL
+
+
+def test_invalid_env_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        Settings(env="staging", database_url=SENTINEL_DATABASE_URL)  # type: ignore[arg-type]
+
+
+def test_validation_error_does_not_echo_database_url(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.setenv("APP_ENV", "staging")
+    with pytest.raises(ValidationError) as excinfo:
+        get_settings()
+    assert SENTINEL_SECRET not in str(excinfo.value)
+
+
+def test_settings_are_read_from_app_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.setenv("APP_ENV", "development")
+    monkeypatch.setenv("APP_LOG_LEVEL", "DEBUG")
+    settings = get_settings()
+    assert settings.env == "development"
+    assert settings.log_level == "DEBUG"
+    assert get_settings() is settings  # cached
+
+
+@pytest.mark.parametrize(
+    "environment",
+    [
+        pytest.param({}, id="missing-database-url"),
+        pytest.param(
+            {"APP_DATABASE_URL": SENTINEL_DATABASE_URL, "APP_ENV": "staging"}, id="bad-env"
+        ),
+    ],
+)
+def test_entry_point_fails_fast_on_invalid_settings(
+    monkeypatch: pytest.MonkeyPatch, environment: dict[str, str]
+) -> None:
+    for name, value in environment.items():
+        monkeypatch.setenv(name, value)
+    monkeypatch.delitem(sys.modules, "app.main", raising=False)
+    with pytest.raises(ValidationError):
+        importlib.import_module("app.main")
+    monkeypatch.delitem(sys.modules, "app.main", raising=False)
+
+
+def test_entry_point_builds_app_from_environment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.delitem(sys.modules, "app.main", raising=False)
+    main = importlib.import_module("app.main")
+    assert main.app.state.settings.env == "production"
+    monkeypatch.delitem(sys.modules, "app.main", raising=False)
