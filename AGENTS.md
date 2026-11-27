@@ -161,6 +161,8 @@ Backend commands, run from the repository root:
 | Lint | `uv run ruff check` |
 | Format check | `uv run ruff format --check` |
 | Type check (strict, `backend/app`) | `uv run mypy` |
+| Unit tests (no database, no network) | `uv run pytest tests/unit` |
+| Run the API locally | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1` |
 
 Use `uv add` / `uv add --dev` only for approved dependencies, and commit the updated `uv.lock`. Frontend, migration, Compose and CI commands are added here as those parts land (M00). Inspect `pyproject.toml`, `frontend/package.json`, scripts and CI before using a command that is not listed. Do not invent working commands. Source distribution is GitHub + Docker Compose; no image publishing or automatic deployment.
 
