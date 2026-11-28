@@ -83,7 +83,10 @@ async def test_unknown_api_path_returns_json_404(settings: Settings, path: str) 
 
 async def test_wrong_method_returns_json_405(settings: Settings) -> None:
     async with serve(_app(settings)) as client:
-        response = await client.post("/api/health")
+        # Valid CSRF headers, so the request reaches the router (see test_security.py).
+        response = await client.post(
+            "/api/health", headers={"Origin": "http://127.0.0.1:8000", "X-App-Request": "1"}
+        )
     assert response.status_code == 405
     assert response.json()["error"]["code"] == "method_not_allowed"
 

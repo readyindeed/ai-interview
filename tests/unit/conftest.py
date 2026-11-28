@@ -1,6 +1,6 @@
 import pytest
 
-from tests.conftest import OutboundGuard
+from tests.outbound_guard import OutboundGuard
 
 
 @pytest.fixture(autouse=True)

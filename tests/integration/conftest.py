@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import Settings
 from app.persistence.database import build_engine
+from tests.outbound_guard import OutboundGuard, guarded
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 TEST_DATABASE_NAME = "app_test"
@@ -47,6 +48,23 @@ def test_database_url() -> str:
     return _TEST_DATABASE_URL
 
 
+def database_destination(database_url: str) -> tuple[str, int]:
+    """The ``(host, port)`` the outbound guard lets through for the test database."""
+    url = make_url(database_url)
+    return (url.host or "localhost", url.port or 5432)
+
+
+@pytest.fixture
+def outbound_allowlist(test_database_url: str) -> list[tuple[str, int]]:
+    """D13: integration tests may also reach the test database, and nothing else."""
+    return [database_destination(test_database_url)]
+
+
+@pytest.fixture(autouse=True)
+def _integration_tests_have_no_outbound(no_outbound: OutboundGuard) -> OutboundGuard:
+    return no_outbound
+
+
 @pytest.fixture(scope="session")
 def test_settings(test_database_url: str) -> Settings:
     return Settings(database_url=test_database_url)  # type: ignore[arg-type]
@@ -61,9 +79,14 @@ def alembic_config(settings: Settings) -> Config:
 
 
 @pytest.fixture(scope="session")
-def migrated_database(test_settings: Settings) -> Iterator[None]:
-    """Bring the test database to the head revision once per test session."""
-    command.upgrade(alembic_config(test_settings), "head")
+def migrated_database(test_settings: Settings, test_database_url: str) -> Iterator[None]:
+    """Bring the test database to the head revision once per test session.
+
+    Session fixtures are set up before the per-test ``no_outbound`` guard, so this
+    one installs the guard itself.
+    """
+    with guarded([database_destination(test_database_url)]):
+        command.upgrade(alembic_config(test_settings), "head")
     yield
 
 

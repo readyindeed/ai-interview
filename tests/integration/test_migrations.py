@@ -13,7 +13,13 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import Settings
 from app.persistence.readiness import current_heads
-from tests.integration.conftest import REPO_ROOT, alembic_config
+from tests.integration.conftest import (
+    REPO_ROOT,
+    alembic_config,
+    database_destination,
+    settings_for,
+)
+from tests.outbound_guard import GUARDED_MAIN, OutboundConnectionBlocked, guarded
 
 # alembic's command functions run env.py, which calls asyncio.run(). That is not
 # allowed inside a running event loop, so async tests call them in a thread.
@@ -51,26 +57,64 @@ async def test_upgrade_downgrade_round_trip(
         await asyncio.to_thread(command.upgrade, config, "head")
 
 
+def _guarded_alembic(
+    database_url: str, allowed: tuple[str, int], *arguments: str
+) -> subprocess.CompletedProcess[str]:
+    """``alembic`` in a fresh interpreter, with the outbound guard installed first.
+
+    A subprocess does not inherit this process's socket patches.
+    """
+    environment = {name: value for name, value in os.environ.items() if not name.startswith("APP_")}
+    environment["APP_DATABASE_URL"] = database_url
+    environment["PYTHONPATH"] = str(REPO_ROOT)
+    host, port = allowed
+    return subprocess.run(  # noqa: S603  # fixed arguments, test only
+        [sys.executable, "-c", GUARDED_MAIN, host, str(port), "alembic", *arguments],
+        cwd=REPO_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+
+
 def test_alembic_cli_reads_the_url_from_app_settings(
     test_database_url: str, migrated_database: None
 ) -> None:
     """``alembic`` on the command line uses APP_DATABASE_URL, not alembic.ini."""
-    environment = {name: value for name, value in os.environ.items() if not name.startswith("APP_")}
-    environment["APP_DATABASE_URL"] = test_database_url
+    destination = database_destination(test_database_url)
     outputs = []
     for arguments in (["upgrade", "head"], ["current"]):
-        result = subprocess.run(  # noqa: S603  # fixed arguments, test only
-            [sys.executable, "-m", "alembic", *arguments],
-            cwd=REPO_ROOT,
-            env=environment,
-            capture_output=True,
-            text=True,
-            timeout=60,
-            check=False,
-        )
+        result = _guarded_alembic(test_database_url, destination, *arguments)
         assert result.returncode == 0, result.stderr
         outputs.append(result.stdout + result.stderr)
     assert "0001_baseline (head)" in outputs[-1]
     password = make_url(test_database_url).password
     assert password
     assert all(password not in output for output in outputs)
+
+
+def test_guarded_alembic_cli_catches_an_outbound_connection(test_database_url: str) -> None:
+    """Control: the same bootstrap fails when alembic connects anywhere but the test DB."""
+    foreign = make_url(test_database_url).set(host="192.0.2.1")  # TEST-NET-1, never routed
+    result = _guarded_alembic(
+        foreign.render_as_string(hide_password=False),
+        database_destination(test_database_url),
+        "current",
+    )
+    assert result.returncode == 3, result.stdout + result.stderr
+    assert "BLOCKED" in result.stderr
+    assert "192.0.2.1" in result.stderr
+
+
+def test_in_process_migration_runs_under_the_guard(test_database_url: str) -> None:
+    """Control for ``migrated_database``: guarded() also covers alembic's own event loop."""
+    foreign = settings_for(
+        make_url(test_database_url).set(host="192.0.2.1").render_as_string(hide_password=False)
+    )
+    with guarded([database_destination(test_database_url)]) as guard:
+        with pytest.raises(OutboundConnectionBlocked):
+            command.upgrade(alembic_config(foreign), "head")
+        assert [address[0] for address in guard.blocked] == ["192.0.2.1"]
+        guard.blocked.clear()
