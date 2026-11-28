@@ -30,6 +30,11 @@ The spike was run on one machine only. Linux and Windows wheels are in the lockf
 Rule (D2/D10): use the latest patch of the listed minor that is at least 7 days old. 7 days before the run date
 is 2026-11-21. Dates are first-upload times from the PyPI JSON API.
 
+Since 2026-11-28 the rule has two standing exceptions (AGENTS.md §8, "Dependency versions"): a younger
+release may be used without asking first when it fixes a published advisory, or when the 7-day-old versions
+cannot be resolved together. It must be the oldest release that solves the problem, pass the safety checks,
+and be exempted for its exact version only.
+
 | Package | Chosen | Released | Why not newer |
 |---|---|---|---|
 | litellm | **1.111.0** (approved exception) | 2026-11-25 | first release with the fix for GHSA-w5h5-479w-p5hx; see "litellm 1.111.0 exception" below |
@@ -64,7 +69,9 @@ exemptions, each for one exact version:
 The first spike run chose **1.110.2**, the newest version that was at least 7 days old. GHSA-w5h5-479w-p5hx
 (high) affects it, and the fix exists only in **1.111.0**, released 2026-11-25 01:41 UTC, 3 days before the
 run. The release notes of 1.110.3, 1.110.4, 1.109.4, 1.109.5 and 1.108.16–1.108.20 contain no backport.
-**The user approved an exception to the 7-day rule for litellm 1.111.0 only, on 2026-11-28.**
+**The user approved an exception to the 7-day rule for litellm 1.111.0 only, on 2026-11-28.** The same day,
+the rule itself was relaxed for security fixes and version conflicts (see "Version selection"), so this
+case now falls under the rule.
 
 Switching changed only litellm in `uv.lock` (1.110.2 → 1.111.0, 115 packages, no other version changed).
 Every check was re-run on 1.111.0. Results that differ are marked below; the rest are unchanged.
@@ -426,9 +433,10 @@ psycopg[binary]==3.3.9                 # M06
 psycopg-pool==3.3.3                    # M06
 ```
 
-M01 should re-check the advisories on the day it adds them. litellm 1.111.0 is pinned under an approved
-exception: by M01 it will be older than 7 days, and a 1.111.x patch may be preferable then. The app should
-also adopt the spike's `exclude-newer` approach, so transitive packages follow the same rule.
+M01 should re-check the advisories on the day it adds them. litellm 1.111.0 is pinned as a security fix
+younger than 7 days: by M01 it will be older than 7 days, and a 1.111.x patch may be preferable then. If a new
+advisory affects a pinned version by then, the security-fix exception lets M01 move to the fixed release.
+The app should also adopt the spike's `exclude-newer` approach, so transitive packages follow the same rule.
 
 ## Open risks
 

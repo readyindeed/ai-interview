@@ -181,24 +181,25 @@ def test_direct_pin_is_locked_with_hashes(package: str, version: str) -> None:
             print(f"EVIDENCE litellm lock artifact: {filename} {artifact['hash']}")
 
 
-# Exceptions to the 7-day rule, each approved for one exact version. A package
-# cutoff admits every release up to its time, so this pins what it may admit.
-APPROVED_EXCEPTIONS = {"httpx": "0.29.0", "litellm": "1.111.0"}
+# Releases younger than 7 days, each exempted for one exact version (AGENTS.md
+# §8). A package cutoff admits every release up to its time, so this pins what
+# it may admit. The reasons are in pyproject.toml and the findings doc.
+YOUNG_RELEASE_EXEMPTIONS = {"httpx": "0.29.0", "litellm": "1.111.0"}
 
 
-@pytest.mark.parametrize(("package", "version"), sorted(APPROVED_EXCEPTIONS.items()))
-def test_exempted_package_is_locked_at_its_approved_version(package: str, version: str) -> None:
+@pytest.mark.parametrize(("package", "version"), sorted(YOUNG_RELEASE_EXEMPTIONS.items()))
+def test_exempted_package_is_locked_at_its_exempted_version(package: str, version: str) -> None:
     assert package in LOCK["options"]["exclude-newer-package"]
     assert [p["version"] for p in LOCK["package"] if p["name"] == package] == [version]
 
 
-def test_every_exemption_is_an_approved_exception() -> None:
-    assert set(LOCK["options"]["exclude-newer-package"]) == set(APPROVED_EXCEPTIONS)
+def test_every_exemption_is_recorded() -> None:
+    assert set(LOCK["options"]["exclude-newer-package"]) == set(YOUNG_RELEASE_EXEMPTIONS)
 
 
 def test_lock_enforces_the_seven_day_rule() -> None:
     assert LOCK["options"]["exclude-newer"] == "2026-11-21T00:00:00Z"
-    # The only exemptions, each approved for one exact version (see pyproject.toml).
+    # The only exemptions, each for one exact version (see pyproject.toml).
     assert LOCK["options"]["exclude-newer-package"] == {
         "httpx": "2026-11-27T00:00:00Z",
         "litellm": "2026-11-25T02:00:00Z",
