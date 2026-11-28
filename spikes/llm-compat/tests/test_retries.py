@@ -111,7 +111,7 @@ async def test_chat_litellm_tenacity_does_not_retry_server_errors(status: int) -
 async def test_litellm_num_retries_alone_makes_one_attempt() -> None:
     """Observed: an explicit ``num_retries=0`` also stops the OpenAI SDK layer.
 
-    (The spike first expected the SDK to retry here; it does not in 1.110.2.
+    (The spike first expected the SDK to retry here; it does not in 1.110.2 or 1.111.0.
     D10 still sets both, so a change in this coupling cannot reintroduce retries.)
     """
     with FakeOpenAIServer(fail_first=5) as server:

@@ -5,8 +5,10 @@ Patches ``socket.socket.connect`` / ``connect_ex`` and ``socket.getaddrinfo`` /
 sockets pass. Everything else is recorded and refused with ``OutboundBlocked``
 before any packet (including a DNS query) leaves the process.
 
-It is a regression check, not a sandbox. It does not see sockets opened in C
-(for example libpq inside psycopg), raw UDP ``sendto`` or subprocesses.
+It is a regression check, not a sandbox. It does not see sockets opened in C or
+Rust (for example libpq inside psycopg, or LiteLLM's cost-map fetch since
+1.111.0), raw UDP ``sendto`` or subprocesses. ``spike/recorder.py`` covers the
+proxy-aware part of that gap.
 """
 
 import ipaddress

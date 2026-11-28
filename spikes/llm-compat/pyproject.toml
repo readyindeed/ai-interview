@@ -7,7 +7,7 @@ description = "M00 LLM dependency compatibility spike (throwaway)."
 requires-python = ">=3.14,<3.15"
 dependencies = [
     # D10 candidates, exact pins.
-    "litellm==1.110.2",
+    "litellm==1.111.0",
     "langchain-core==1.8.4",
     "langchain-litellm==0.11.2",
     "langgraph==1.2.24",
@@ -36,8 +36,11 @@ required-version = ">=0.13,<0.14"
 package = false
 # The 7-day rule applies to every resolved package, not only the direct pins.
 exclude-newer = "2026-11-21T00:00:00Z"
-# D3: httpx 0.29.0 (2026-11-26) is the one approved exception.
-exclude-newer-package = { httpx = "2026-11-27T00:00:00Z" }
+# Approved exceptions, each for one exact version only. A cutoff admits every
+# release up to its time; tests/test_supply_chain.py pins the approved version.
+# - httpx 0.29.0 (2026-11-26): D3.
+# - litellm 1.111.0 (2026-11-25 01:41 UTC): fixes GHSA-w5h5-479w-p5hx; approved 2026-11-28.
+exclude-newer-package = { httpx = "2026-11-27T00:00:00Z", litellm = "2026-11-25T02:00:00Z" }
 
 [tool.uv.sources]
 ai-interview = { path = "../..", editable = false }

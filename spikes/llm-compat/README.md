@@ -25,6 +25,11 @@ Add `-s` to see the `EVIDENCE` lines that the findings document quotes.
   `spike/guard.py`, before pytest imports any test module.
 - The guard refuses every non-loopback `connect` **and name resolution**. Every attempt is recorded,
   and the test fails at teardown even if a library swallowed the error.
+- A recording proxy (`spike/recorder.py`) is set in `HTTP(S)_PROXY` for the whole session (loopback is in
+  `NO_PROXY`). It catches proxy-aware clients outside Python's socket module, such as LiteLLM's Rust
+  cost-map fetch since 1.111.0, which the socket guard cannot see.
+- The import probes also run inside macOS `sandbox-exec` with outbound networking denied. They fail with
+  a message on other systems.
 - langsmith's auto-loaded pytest plugin is disabled (`-p no:langsmith_plugin`), because pytest would
   import it before the offline variables are set.
 - The checkpointer checks create and drop their own database, `llm_compat_spike`. They need

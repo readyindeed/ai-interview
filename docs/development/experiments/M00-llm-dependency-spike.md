@@ -1,9 +1,9 @@
 # M00 LLM dependency compatibility spike
 
 Task: [REA-12 · M00-T07](https://linear.app/ready-indeed/issue/REA-12/m00-t07-llm-dependency-compatibility-spike-litellm-langchain-langgraph).
-Decisions: M00 Technical Decisions D2, D8, D10, D13. Run on 2026-11-28.
+Decisions: M00 Technical Decisions D2, D8, D10, D13. Run on 2026-11-28; updated the same day for litellm 1.111.0.
 
-**Verdict: compatible, no blocker.**
+**Verdict: compatible, no blocker.** Final litellm pin: **1.111.0**, under an approved exception to the 7-day rule.
 
 - The D10 stack installs and imports together on Python 3.14, next to the app's own runtime dependencies.
 - With the D10 offline environment, nothing in the spike attempts a non-loopback connection.
@@ -32,7 +32,7 @@ is 2026-11-21. Dates are first-upload times from the PyPI JSON API.
 
 | Package | Chosen | Released | Why not newer |
 |---|---|---|---|
-| litellm | **1.110.2** | 2026-11-20 | 1.111.0 (11-25), 1.110.3/1.110.4 (11-24/25) and every later 1.108.x/1.109.x are younger than 7 days |
+| litellm | **1.111.0** (approved exception) | 2026-11-25 | first release with the fix for GHSA-w5h5-479w-p5hx; see "litellm 1.111.0 exception" below |
 | langchain-core | **1.8.4** | 2026-11-19 | 1.8.5 is from 2026-11-25 |
 | langchain-litellm | **0.11.2** | 2026-10-25 | latest |
 | langgraph | **1.2.24** | 2026-11-20 | latest |
@@ -48,10 +48,30 @@ recent upload. For example, 1.108.15 (2026-11-21) is a newer upload but a lower 
 (`rc`, `dev`) are excluded. The forbidden versions 1.107.0, 1.82.7 and 1.82.8 are no longer listed on PyPI at all.
 
 **The 7-day rule is enforced for transitive packages too.** The spike's `pyproject.toml` sets
-`exclude-newer = "2026-11-21T00:00:00Z"`, so no resolved package is newer than that. The only exemption is
-`exclude-newer-package = { httpx = "2026-11-27T00:00:00Z" }`, which is the D3 exception for httpx 0.29.0.
-httpx is part of the check on purpose: the app's dev group pins httpx 0.29.0, so litellm and openai must
-resolve against it in M01. They do.
+`exclude-newer = "2026-11-21T00:00:00Z"`, so no resolved package is newer than that. There are exactly two
+exemptions, each for one exact version:
+`exclude-newer-package = { httpx = "2026-11-27T00:00:00Z", litellm = "2026-11-25T02:00:00Z" }`.
+
+- httpx 0.29.0 is the D3 exception. It is part of the check on purpose: the app's dev group pins it, so
+  litellm and openai must resolve against it in M01. They do.
+- litellm 1.111.0 is explained below. A package cutoff admits every release up to its time (here 02:00
+  UTC, just after the 1.111.0 upload at 01:42), so on its own it would also admit, for example, 1.110.3 or
+  1.110.4. `test_supply_chain.py` therefore also checks that each exempted package is locked at exactly its
+  approved version, and that no other package has an exemption.
+
+### litellm 1.111.0 exception
+
+The first spike run chose **1.110.2**, the newest version that was at least 7 days old. GHSA-w5h5-479w-p5hx
+(high) affects it, and the fix exists only in **1.111.0**, released 2026-11-25 01:41 UTC, 3 days before the
+run. The release notes of 1.110.3, 1.110.4, 1.109.4, 1.109.5 and 1.108.16–1.108.20 contain no backport.
+**The user approved an exception to the 7-day rule for litellm 1.111.0 only, on 2026-11-28.**
+
+Switching changed only litellm in `uv.lock` (1.110.2 → 1.111.0, 115 packages, no other version changed).
+Every check was re-run on 1.111.0. Results that differ are marked below; the rest are unchanged.
+
+1.111.0 is a large minor release. One change matters for this spike: the model cost map fetch moved into
+Rust (`refactor(model-cost): move the cost map inputs, fetch and register_model overlay into Rust`). See
+finding F8.
 
 ### litellm security review (incidents after 2026-10-21)
 
@@ -60,11 +80,12 @@ Sources:
 - the v1.110.2 release notes
 - an issue search for `malicious OR compromised OR "supply chain"` created after 2026-10-20, which had no results
 
-Advisories published after 2026-10-21 that affect 1.110.2:
+Advisories published after 2026-10-21 that affect the first choice (1.110.2) or the final one (1.111.0):
 
 | Advisory | Severity | Affected | Fixed | Relevance |
 |---|---|---|---|---|
-| GHSA-w5h5-479w-p5hx: JWT/SSO email fallback can sign in as another user | high | < 1.111.0 | 1.111.0 (2026-11-25, < 7 days) | **LiteLLM Proxy only** (SSO). We use the SDK, never the proxy (Architecture). Open risk, see below |
+| GHSA-w5h5-479w-p5hx: JWT/SSO email fallback can sign in as another user | high | < 1.111.0 | 1.111.0 | LiteLLM Proxy only (SSO). **Fixed by moving to 1.111.0** |
+| GHSA-mpqq-3cc5-fgh2: virtual keys stored unhashed in spend logs | low | listed as `>1.83.14, <1.83.3 \| >=1.85.0, <1.85.3 \| >=1.86.0` | 1.84.4, 1.85.3, 1.86.3 | Proxy only. The last range has no upper bound, so read literally it covers every version from 1.86.0, 1.111.0 included. The patched list (1.86.3) suggests the intended range is `< 1.86.3`. The advisory data looks malformed; not acted on |
 
 Every other advisory from that period is fixed in 1.110.2 or earlier, and all of them concern the Proxy:
 GHSA-4xm2-x5g5-wc8q (fixed in 1.110.2 itself), GHSA-2rwg-2wh4-7c4f, GHSA-w4c7-34wj-hqm8, GHSA-wpm4-hgr2-xjwr,
@@ -107,19 +128,29 @@ APP_TEST_DATABASE_URL=postgresql+asyncpg://app_test:app_test@127.0.0.1:55432/app
 cd ../.. && scripts/test-db.sh stop
 ```
 
-Result: **93 passed in about 16 s.** The same 93 pass from a fresh `git clone` of the branch with exactly these commands, and `uv.lock` stays unchanged. A cold first import of the stack takes about 2 s (the subprocess probes).
+Result on litellm 1.111.0: **107 passed in about 22 s.** The two probes that run without the offline env
+need macOS `sandbox-exec` and fail with a message elsewhere. The offline probe runs anywhere. On 1.110.2 the same commands gave 93 passed, also from a fresh `git clone`
+of the branch, with `uv.lock` unchanged. The clean-clone run was repeated on 1.111.0. A cold first import of the stack takes about 2 s (the subprocess probes).
 
 ## Checks
 
-Every check is a pytest test in `spikes/llm-compat/tests/`. The guard (`spike/guard.py`) is installed for the
-whole session before any test module is imported. It refuses non-loopback `connect` **and name resolution**,
-so not even a DNS query leaves the process. It fails the test at teardown even if a library swallowed the
-error. Evidence lines are printed with `EVIDENCE` (visible with `-s`).
+Every check is a pytest test in `spikes/llm-compat/tests/`. Before any test module is imported, the
+conftest installs two session-wide layers. Either one fails the test at teardown, even if a library swallowed
+the error.
+
+- **The socket guard** (`spike/guard.py`) refuses non-loopback `connect` **and name resolution**, so not
+  even a DNS query leaves the process. It only sees Python sockets.
+- **A recording proxy** (`spike/recorder.py`) is set in `HTTP(S)_PROXY`/`ALL_PROXY`, with loopback in
+  `NO_PROXY`. It records and refuses every request from a proxy-aware client, including LiteLLM's Rust code
+  (F8).
+
+The import probes add a third layer: on macOS they run inside `sandbox-exec` with outbound networking denied
+except loopback. The proxy records every request line, whatever the method, and forwards none. Evidence lines are printed with `EVIDENCE` (visible with `-s`).
 
 | # | Check | Result |
 |---|---|---|
 | 1 | Import with offline env | **pass** |
-| 1b | Import without offline env | **pass** (documents the need for D10) |
+| 1b | Import without offline env | **pass** (documents the need for D10; on 1.111.0 seen only by the proxy, F8) |
 | 2 | LiteLLM offline completion | **pass** |
 | 3 | `ChatLiteLLM`: `ainvoke`, `astream`, `usage_metadata` | **pass** |
 | 3 | `with_structured_output` (json_schema and function_calling) | **pass** for parsing; provider behavior **unverified until M01** |
@@ -134,18 +165,48 @@ error. Evidence lines are printed with `EVIDENCE` (visible with `-s`).
 ### 1. Import (`test_imports.py`)
 
 A fresh interpreter imports `litellm`, `langchain_litellm`, `langgraph` and
-`langgraph.checkpoint.postgres.aio`, with the guard installed before the first import:
+`langgraph.checkpoint.postgres.aio`. The socket guard is installed before the first import. The process runs
+behind its own recording proxy and, on macOS, inside `sandbox-exec`. With the offline env it waits a fixed 3 s
+after the import. Without it, it polls LiteLLM's own record (`get_model_cost_map_source_info()`) until the
+background fetch has a result, up to 30 s. Then it reports that record.
+
+On **litellm 1.111.0**:
 
 ```
-EVIDENCE probe env=offline: {'imported': [...all 4...], 'attempts': [], 'error': None, 'returncode': 0}
-EVIDENCE probe env=none:    {'imported': [...all 4...], 'attempts': ['resolve raw.githubusercontent.com'], 'error': None, 'returncode': 0}
+EVIDENCE probe env=offline: {'imported': [...all 4...], 'attempts': [], 'error': None,
+  'cost_map_source': {'source': 'local', 'url': None, 'is_env_forced': True, 'fallback_reason': None},
+  'returncode': 0, 'proxy_hits': []}
+EVIDENCE probe env=none:    {'imported': [...all 4...], 'attempts': [], 'error': None,
+  'cost_map_source': {'source': 'local', 'url': 'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json',
+                      'is_env_forced': False, 'fallback_reason': 'Remote fetch failed: ... tunnel error: unsuccessful'},
+  'returncode': 0, 'proxy_hits': ['CONNECT raw.githubusercontent.com:443', 'CONNECT raw.githubusercontent.com:443']}
 ```
 
-- **With** the D10 variables: no attempt at all.
-- **Without** them: LiteLLM tries to reach `raw.githubusercontent.com` during import. `litellm/__init__.py`
+A third probe runs without the env **and without the proxy**, inside the sandbox. A Python client would
+now hit the socket guard, which also patches name resolution. The guard records nothing, yet LiteLLM records
+a failed remote fetch, and it failed at DNS, which the sandbox blocked:
+
+```
+EVIDENCE probe env=none proxy=False: {..., 'attempts': [], ..., 'proxy_hits': [], 'sandboxed': True,
+  'cost_map_source': {..., 'fallback_reason': 'Remote fetch failed: error fetching https://raw.githubusercontent.com/...:
+    could not reach the provider: error sending request: client error (Connect): dns error: error resolving DNS:
+    failed to lookup address information: nodename nor servname provided, or not known'}}
+```
+
+So both the resolution and the connection happen outside Python's `socket` module (F8).
+
+On **litellm 1.110.2** (first run), the socket guard itself caught it:
+`'attempts': ['resolve raw.githubusercontent.com']`.
+
+- **With** the D10 variables: no attempt by any layer, and LiteLLM reports the bundled map forced by the
+  environment.
+- **Without** them: LiteLLM tries to reach `raw.githubusercontent.com`. On 1.111.0 this happens from Rust, in
+  the background, with retries (3 attempts about 5–6 s apart in a longer manual run). Only the proxy sees it,
+  not the socket guard. `litellm/__init__.py`
   defines three such URLs (the model cost map, the Anthropic beta headers config and the autorouter
-  presets), plus a blog RSS feed on `docs.litellm.ai`. Only one resolution was recorded during import. The
-  spike did not investigate whether the other URLs are fetched lazily or skipped after the first failure.
+  presets), plus a blog RSS feed on `docs.litellm.ai`. Only the cost map URL was attempted: once on 1.110.2
+  (socket guard), and on 1.111.0 as repeated `CONNECT`s to the same host (the fetch retries). The spike did
+  not investigate whether the other URLs are fetched lazily or not at all.
   The import still succeeds, so LiteLLM fails open to its bundled data.
 
 This is why the variables are mandatory: without them, every process start sends a request (and the client's
@@ -241,20 +302,20 @@ After import, these are all `[]`: `litellm.callbacks`, `success_callback`, `fail
   `distutils-precedence.pth`, and no editable `.pth`, because the app is installed non-editable. The test
   allows only those known kinds; anything else fails.
 - **The lockfile:** every direct pin is locked at its exact version with `sha256` hashes, and the installed
-  versions equal the lock. litellm 1.110.2 artifacts in `uv.lock`:
+  versions equal the lock. litellm 1.111.0 artifacts in `uv.lock`:
 
   | Artifact | sha256 |
   |---|---|
-  | `litellm-1.110.2.tar.gz` | `a483c8d3078c1bd27a9fe9c831ac2ce09d41b728a7ea6e9a3ce48db276edeef5` |
-  | `…-cp310-abi3-macosx_11_0_arm64.whl` | `a002de994ff50f9b72443e8a78b0731783f8bb14898dc6b473acba89128eb769` |
-  | `…-cp310-abi3-macosx_10_12_x86_64.whl` | `b219de9b88c483fe40ebe0ec580a1cd3ada8417e5b18118fb0af59f0fd4071b0` |
-  | `…-cp310-abi3-manylinux_2_28_x86_64.whl` | `9d94d1c7d524b6fd10c14f9c8c6c4f0ac31705f9964ac59dcfd8337c046d8917` |
-  | `…-cp310-abi3-manylinux_2_28_aarch64.whl` | `4e877371f0bb90623f112731c55a2d71acc3fbccbc57bfc7ef9346bd1af0f214` |
-  | `…-cp310-abi3-musllinux_1_2_x86_64.whl` | `507fe440514f4234434b3e4cc60952b5253058c8f0c20afaa462f583260a9a24` |
-  | `…-cp310-abi3-musllinux_1_2_aarch64.whl` | `4a60695eb840bcb040f09ff2c67581f7b4bd0386cf568c282b532924225719cf` |
-  | `…-cp310-abi3-win_amd64.whl` | `7db952ab951f6fd59d7b88706f0a5794d2d3b4fde7a47f0bdc7e1effd4d61502` |
+  | `litellm-1.111.0.tar.gz` | `8299dd2b83ff5994269c3dbd6be73b63df58b20857154a6e08e9e7d82f2a9fad` |
+  | `…-cp310-abi3-macosx_11_0_arm64.whl` | `222489ee8f70c862912dbf9b66d95af22aaa8ba39711ca3a1801f2abb305fd09` |
+  | `…-cp310-abi3-macosx_10_12_x86_64.whl` | `715d457d60248b78d3b27585f94240572088b6fba9fa1eda78bf37f3219a38df` |
+  | `…-cp310-abi3-manylinux_2_28_x86_64.whl` | `f6f23a70ea524c7ee6ba497c714c99247d7cd02782b54fdb0c2b8663fed6c351` |
+  | `…-cp310-abi3-manylinux_2_28_aarch64.whl` | `7917ffae9bc2f1d3082698fbb2400d64e49651b58a811f8787421d84c8bc6cf2` |
+  | `…-cp310-abi3-musllinux_1_2_x86_64.whl` | `7e9df2e232ce61f2d159e6de3e31abdc15472a109243bfbc66337c0ab53335a8` |
+  | `…-cp310-abi3-musllinux_1_2_aarch64.whl` | `1c741e162ce1df830ca45e1cd740ec5d6dc82cb7b6c17ee9f2cf5ed6d2234c38` |
+  | `…-cp310-abi3-win_amd64.whl` | `86bc07117680b851ce802318d58ba380b0649624e975eaa3a4058e4cfcd4bf56` |
 
-  The wheels are platform-specific because litellm 1.110.2 contains one compiled Rust extension,
+  The wheels are platform-specific because litellm (1.110.2 and 1.111.0) contains one compiled Rust extension,
   `litellm/rust_bridge/_native.abi3.so`. That part cannot be reviewed by reading the installed code.
 
 ### Licenses
@@ -291,7 +352,7 @@ and a test like `test_retries.py` should guard it.
 
 This supports D10: only the gateway retries, with one explicit mapping to `LlmError(kind="transient")`.
 
-**F3. `num_retries=0` alone already stops the OpenAI SDK layer in 1.110.2.** That is one attempt even
+**F3. `num_retries=0` alone already stops the OpenAI SDK layer (1.110.2 and 1.111.0).** That is one attempt even
 without `max_retries=0`. The spike first expected the SDK to retry here; the test records the observed
 behavior. D10 still sets both, so a future change in that coupling cannot bring retries back.
 
@@ -325,6 +386,19 @@ is unverified.
 
 Both are harmless now, but M01 will want warning filters so they don't drown real warnings.
 
+**F8. Since litellm 1.111.0, Python-level network guards no longer see LiteLLM's remote fetch.** The cost map
+download runs in Rust (`litellm/rust_bridge/_native.abi3.so`) on a background thread, outside Python's
+`socket` module. The D13 `no_outbound` fixture and this spike's socket guard both report **zero** attempts even
+when the fetch happens. The Rust client honors `HTTP(S)_PROXY`, so a recording proxy catches it, and the
+macOS sandbox would block it regardless. The D10 variables still stop it: LiteLLM reports
+`is_env_forced: True`, and no layer sees a request.
+
+Consequences for M01:
+- An app unit test with `no_outbound` cannot prove that LiteLLM stays offline. The app needs the
+  recording-proxy check, an OS-level check, or both.
+- Because the variables are now the *only* thing that stops the fetch, the startup assertion from the open
+  risks below matters more.
+
 ## Unverified until M01 / M06
 
 - **Real-provider streaming:** chunk boundaries, ordering, usage chunks and cancellation mid-stream (M01).
@@ -339,10 +413,11 @@ Both are harmless now, but M01 will want warning filters so they don't drown rea
 
 ## Recommended pin set for M01 (needs human approval)
 
-These are exact `==` pins (D2), each at least 7 days old on 2026-11-28:
+These are exact `==` pins (D2). Each was at least 7 days old on 2026-11-28, except litellm 1.111.0 (3 days
+old, approved exception):
 
 ```
-litellm==1.110.2
+litellm==1.111.0                      # approved exception to the 7-day rule (GHSA-w5h5-479w-p5hx)
 langchain-core==1.8.4
 langchain-litellm==0.11.2
 langgraph==1.2.24
@@ -351,19 +426,23 @@ psycopg[binary]==3.3.9                 # M06
 psycopg-pool==3.3.3                    # M06
 ```
 
-M01 should re-check the 7-day rule and the advisories on the day it adds them. GHSA-w5h5-479w-p5hx is
-fixed in litellm 1.111.0, and by then 1.111.x may qualify. The app should also adopt the spike's
-`exclude-newer` approach, so transitive packages follow the same rule.
+M01 should re-check the advisories on the day it adds them. litellm 1.111.0 is pinned under an approved
+exception: by M01 it will be older than 7 days, and a 1.111.x patch may be preferable then. The app should
+also adopt the spike's `exclude-newer` approach, so transitive packages follow the same rule.
 
 ## Open risks
 
-- **GHSA-w5h5-479w-p5hx (high, fixed in 1.111.0)** affects the pinned version. It concerns Proxy SSO,
-  which we never run. Accepting it until 1.111.x is at least 7 days old needs a human decision.
+- **litellm 1.111.0 was 3 days old at adoption** (approved exception). A young release has had less time
+  for a malicious upload to be noticed. The `.pth` audit is clean and the advisory feed shows nothing
+  against it, but that is not the same assurance as 7 days. It is also a large minor release that moves
+  more code into the compiled Rust extension, which cannot be reviewed by reading.
+- **GHSA-mpqq-3cc5-fgh2 (low, Proxy-only)** has a malformed range that literally includes 1.111.0.
 - **Large transitive surface:** boto3, mcp, huggingface-hub, tokenizers, a second HTTP client (`httpx2`)
   and aiohttp, all for providers and features we don't use. LiteLLM includes a compiled Rust extension. It is worth
   revisiting whether a slimmer install is possible, without changing the architecture.
-- **What the guard does not see:** sockets opened in C (libpq inside psycopg), raw UDP `sendto` and
-  subprocesses. The checkpointer's psycopg traffic was loopback by configuration, not by guard
+- **What the guards do not see:** sockets opened in C or Rust by clients that ignore proxy variables (for
+  example libpq inside psycopg), raw UDP `sendto` and subprocesses. The `sandbox-exec` layer covers these
+  only for the import probes, and only on macOS. The checkpointer's psycopg traffic was loopback by configuration, not by guard
   enforcement.
 - **LiteLLM fails open:** without the offline variables, import still succeeds and silently uses bundled
   data after a refused fetch. A missing variable will not be noticed unless a guard test catches it, so
