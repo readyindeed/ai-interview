@@ -28,11 +28,17 @@ class DatabaseConfigError(ValueError):
 
 
 def safe_url(url: str | URL) -> str:
-    """The URL with its password replaced by ``***``, safe for logs and messages."""
+    """The URL without secrets, safe for logs and messages.
+
+    ``hide_password=True`` masks only the ``user:password@`` part. Query
+    parameters can carry credentials too (asyncpg accepts ``?password=...``),
+    so all of them are dropped rather than filtered by name.
+    """
     try:
-        return make_url(url).render_as_string(hide_password=True)
+        parsed = make_url(url)
     except ArgumentError, ValueError:
         return "<invalid database URL>"
+    return parsed.set(query={}).render_as_string(hide_password=True)
 
 
 def build_engine(settings: Settings) -> AsyncEngine:

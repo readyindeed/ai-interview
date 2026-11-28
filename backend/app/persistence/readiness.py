@@ -33,19 +33,27 @@ def read_script_head(migrations_dir: Path = MIGRATIONS_DIR) -> str:
     return head
 
 
-def _current_revision_sync(connection: Connection) -> str | None:
+def _current_heads_sync(connection: Connection) -> tuple[str, ...]:
     # MigrationContext is synchronous; run_sync below gives it a sync view of the
-    # async connection. None means no revision was ever applied.
-    return MigrationContext.configure(connection).get_current_revision()
+    # async connection. get_current_heads() returns every row of the version
+    # table. get_current_revision() would raise CommandError when there is more
+    # than one, and readiness must answer 503 for that state, never 500.
+    return tuple(MigrationContext.configure(connection).get_current_heads())
 
 
-async def current_revision(connection: AsyncConnection) -> str | None:
-    """The revision the database is at, from Alembic's ``alembic_version`` table."""
-    return await connection.run_sync(_current_revision_sync)
+async def current_heads(connection: AsyncConnection) -> tuple[str, ...]:
+    """The revisions recorded in Alembic's ``alembic_version`` table.
+
+    ``()`` means no revision was ever applied. With a linear history, a
+    migrated database has exactly one: the script head.
+    """
+    return await connection.run_sync(_current_heads_sync)
 
 
 class DatabaseReadiness:
-    """Ready only when ``SELECT 1`` succeeds and the database is at the script head.
+    """Ready only when ``SELECT 1`` succeeds and the database is at the script head:
+    the version table holds exactly one revision, equal to the head. Any other
+    state (none, an older one, several) is ``migration_pending``.
 
     Both steps share one time limit (2 s by default), so a hanging database
     cannot hold the readiness request open.
@@ -66,7 +74,7 @@ class DatabaseReadiness:
         try:
             async with asyncio.timeout(self._timeout), self._engine.connect() as connection:
                 await connection.execute(text("SELECT 1"))
-                revision = await current_revision(connection)
+                heads = await current_heads(connection)
         except TimeoutError:
             return ReadinessResult(ready=False, reason="db_timeout")
         except (SQLAlchemyError, OSError) as exc:
@@ -74,6 +82,6 @@ class DatabaseReadiness:
             logger.debug("database check failed with %s", type(exc).__name__)
             return ReadinessResult(ready=False, reason="db_unreachable")
 
-        if revision != self._script_head:
+        if heads != (self._script_head,):
             return ReadinessResult(ready=False, reason="migration_pending")
         return ReadinessResult(ready=True)

@@ -50,11 +50,47 @@ async def test_sessionmaker_keeps_objects_usable_after_commit(settings: Settings
         await engine.dispose()
 
 
+# asyncpg also takes the password from the query string, which
+# render_as_string(hide_password=True) does not mask.
+QUERY_PASSWORD_URL = f"postgresql+asyncpg://user@db:5432/app?password={SENTINEL_SECRET}"
+
+
 def test_safe_url_hides_the_password(settings: Settings) -> None:
     text = safe_url(settings.database_url.get_secret_value())
     assert SENTINEL_SECRET not in text
     assert "***" in text
     assert "db:5432/app" in text
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        pytest.param(QUERY_PASSWORD_URL, id="password-query"),
+        pytest.param(
+            f"postgresql+asyncpg://user@db:5432/app?ssl=prefer&password={SENTINEL_SECRET}",
+            id="password-among-other-parameters",
+        ),
+        pytest.param(
+            f"postgresql+asyncpg://user@db:5432/app?PASSWORD={SENTINEL_SECRET}",
+            id="password-query-other-case",
+        ),
+    ],
+)
+def test_safe_url_drops_query_parameters(url: str) -> None:
+    text = safe_url(url)
+    assert SENTINEL_SECRET not in text
+    assert "?" not in text
+    assert "db:5432/app" in text
+
+
+async def test_startup_log_never_contains_a_query_password(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    async with serve(create_app(_settings(QUERY_PASSWORD_URL))) as client:
+        await client.get("/api/health")
+    assert "database engine created" in caplog.text
+    assert SENTINEL_SECRET not in caplog.text
 
 
 @pytest.mark.parametrize(
