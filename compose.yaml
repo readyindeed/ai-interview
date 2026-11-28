@@ -1,0 +1,77 @@
+# Production-style local install (M00 Technical Decisions D11).
+#   docker compose up --build -d     then open http://127.0.0.1:8000
+# Settings come from .env (copy .env.example). PostgreSQL is never published.
+
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+x-app-build: &app-build
+  context: .
+  target: runtime
+
+# Shared by migrate and app. The password goes into a URL, so it must be URL-safe
+# ([A-Za-z0-9_-]); see .env.example.
+x-app-environment: &app-environment
+  APP_DATABASE_URL: postgresql+asyncpg://${POSTGRES_USER:-interview}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@db:5432/${POSTGRES_DB:-interview}
+  APP_ENV: ${APP_ENV:-production}
+  APP_LOG_LEVEL: ${APP_LOG_LEVEL:-INFO}
+  # Passed only when set (JSON lists); otherwise the D7 defaults apply.
+  APP_ALLOWED_HOSTS:
+  APP_ALLOWED_ORIGINS:
+
+services:
+  db:
+    image: postgres:18-trixie
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-interview}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-interview}
+    volumes:
+      # PostgreSQL 18 keeps its data in a versioned directory below this path.
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+    logging: *logging
+    # No ports: the database is reachable only from the other services.
+
+  migrate:
+    build: *app-build
+    command: ["alembic", "upgrade", "head"]
+    environment: *app-environment
+    depends_on:
+      db:
+        condition: service_healthy
+    restart: "no"
+    logging: *logging
+
+  app:
+    build: *app-build
+    environment: *app-environment
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+    ports:
+      - "127.0.0.1:${APP_HOST_PORT:-8000}:8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/api/health', timeout=3)"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    restart: unless-stopped
+    logging: *logging
+
+volumes:
+  pgdata:

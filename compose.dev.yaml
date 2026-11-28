@@ -1,0 +1,21 @@
+# Development override: backend hot reload in the container, frontend on the host.
+#   docker compose -f compose.yaml -f compose.dev.yaml up --build
+#   cd frontend && npm run dev        then open http://127.0.0.1:5173
+# The Vite dev server proxies /api to 127.0.0.1:8000. The database stays unpublished.
+
+services:
+  app:
+    build:
+      target: dev
+    command:
+      - uvicorn
+      - app.main:app
+      - --host=0.0.0.0
+      - --port=8000
+      - --no-access-log
+      - --reload
+      - --reload-dir=/app/backend
+    environment:
+      APP_ENV: development
+    volumes:
+      - ./backend:/app/backend
