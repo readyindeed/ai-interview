@@ -1,7 +1,7 @@
 """Readiness port: answers whether the app can serve real traffic.
 
-M00-T02 ships only the "not configured" default, so readiness can never be
-falsely healthy. M00-T03 adds a PostgreSQL + migration check.
+The production implementation is ``app.persistence.readiness.DatabaseReadiness``.
+Tests can inject any other ``ReadinessCheck`` through ``create_app``.
 """
 
 from dataclasses import dataclass
@@ -16,7 +16,3 @@ class ReadinessResult:
 
 class ReadinessCheck(Protocol):
     async def __call__(self) -> ReadinessResult: ...
-
-
-async def persistence_not_configured() -> ReadinessResult:
-    return ReadinessResult(ready=False, reason="persistence not configured")

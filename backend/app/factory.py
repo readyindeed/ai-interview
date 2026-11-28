@@ -13,7 +13,9 @@ from fastapi import FastAPI
 from app.api import health
 from app.api.errors import install_error_handlers
 from app.config import Settings
-from app.readiness import ReadinessCheck, persistence_not_configured
+from app.persistence.database import build_engine, build_sessionmaker, safe_url
+from app.persistence.readiness import DatabaseReadiness, read_script_head
+from app.readiness import ReadinessCheck
 
 logger = logging.getLogger(__name__)
 
@@ -22,20 +24,42 @@ API_PREFIX = "/api"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    """Owns startup and shutdown. M00-T03 adds the database engine here."""
+    """Owns startup and shutdown, including the one database engine per process.
+
+    The app never runs migrations itself; ``alembic upgrade head`` does that
+    before the app starts. Readiness reports when the two are out of step.
+    """
     settings: Settings = app.state.settings
     logger.info("application startup (env=%s)", settings.env)
+
+    # Creating the engine does not connect, so startup works while the
+    # database is still down; /api/ready reports it instead.
+    engine = build_engine(settings)
+    logger.info("database engine created (%s)", safe_url(engine.url))
+    app.state.engine = engine
+    app.state.sessionmaker = build_sessionmaker(engine)
+    uses_database_readiness = app.state.readiness_check is None
+    if uses_database_readiness:
+        app.state.readiness_check = DatabaseReadiness(engine, read_script_head())
     try:
         yield
     finally:
+        await engine.dispose()
+        del app.state.engine
+        del app.state.sessionmaker
+        if uses_database_readiness:
+            app.state.readiness_check = None  # it holds the disposed engine
+        logger.info("database engine disposed")
         logger.info("application shutdown")
 
 
 def create_app(
     settings: Settings,
     *,
-    readiness_check: ReadinessCheck = persistence_not_configured,
+    readiness_check: ReadinessCheck | None = None,
 ) -> FastAPI:
+    """Builds the app. Without ``readiness_check``, the lifespan installs the
+    database check; tests pass their own to stay independent of PostgreSQL."""
     app = FastAPI(
         title="AI Interview Platform",
         lifespan=lifespan,

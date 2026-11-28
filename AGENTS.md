@@ -162,6 +162,9 @@ Backend commands, run from the repository root:
 | Format check | `uv run ruff format --check` |
 | Type check (strict, `backend/app`) | `uv run mypy` |
 | Unit tests (no database, no network) | `uv run pytest tests/unit` |
+| Start / stop the disposable test database (`127.0.0.1:55432`, tmpfs) | `scripts/test-db.sh start` / `scripts/test-db.sh stop` |
+| Integration tests (real PostgreSQL; fail if the URL is unset) | `APP_TEST_DATABASE_URL=<url printed by start> uv run pytest tests/integration` |
+| Apply migrations (the app never migrates itself) | `APP_DATABASE_URL=<url> uv run alembic upgrade head` |
 | Run the API locally | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1` |
 
 Use `uv add` / `uv add --dev` only for approved dependencies, and commit the updated `uv.lock`. Frontend, migration, Compose and CI commands are added here as those parts land (M00). Inspect `pyproject.toml`, `frontend/package.json`, scripts and CI before using a command that is not listed. Do not invent working commands. Source distribution is GitHub + Docker Compose; no image publishing or automatic deployment.
