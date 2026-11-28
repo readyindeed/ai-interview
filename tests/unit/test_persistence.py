@@ -89,7 +89,7 @@ async def test_startup_log_never_contains_a_query_password(
     caplog.set_level(logging.DEBUG)
     async with serve(create_app(_settings(QUERY_PASSWORD_URL))) as client:
         await client.get("/api/health")
-    assert "database engine created" in caplog.text
+    assert "database_engine_created" in caplog.text
     assert SENTINEL_SECRET not in caplog.text
 
 
@@ -125,8 +125,8 @@ async def test_lifespan_creates_and_disposes_the_engine(
         assert isinstance(engine, AsyncEngine)
         assert isinstance(app.state.sessionmaker, async_sessionmaker)
     assert not hasattr(app.state, "engine")
-    assert "database engine created" in caplog.text
-    assert "database engine disposed" in caplog.text
+    assert "database_engine_created" in caplog.text
+    assert "database_engine_disposed" in caplog.text
     assert SENTINEL_SECRET not in caplog.text
 
 
