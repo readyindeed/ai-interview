@@ -1,0 +1,59 @@
+# Isolated M00-T07 spike (REA-12). Never imported by the app; the app manifest
+# gets the LLM packages in M01, after human approval of the pin set.
+[project]
+name = "llm-compat-spike"
+version = "0.0.0"
+description = "M00 LLM dependency compatibility spike (throwaway)."
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    # D10 candidates, exact pins.
+    "litellm==1.110.2",
+    "langchain-core==1.8.4",
+    "langchain-litellm==0.11.2",
+    "langgraph==1.2.24",
+    "langgraph-checkpoint-postgres==3.2.1",
+    "psycopg[binary]==3.3.9",
+    "psycopg-pool==3.3.3",
+    # D8: both PostgreSQL drivers in one process.
+    "sqlalchemy[asyncio]==2.1.9",
+    "asyncpg==0.32.0",
+    # The app itself, so the LLM stack is resolved together with its runtime
+    # dependencies and the T06 contracts can be reused.
+    "ai-interview",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+    # The app's dev group pins httpx 0.29.0 (D3 exception); litellm and openai
+    # must resolve against it in M01, so the spike uses it too.
+    "httpx==0.29.0",
+]
+
+[tool.uv]
+required-version = ">=0.13,<0.14"
+package = false
+# The 7-day rule applies to every resolved package, not only the direct pins.
+exclude-newer = "2026-11-21T00:00:00Z"
+# D3: httpx 0.29.0 (2026-11-26) is the one approved exception.
+exclude-newer-package = { httpx = "2026-11-27T00:00:00Z" }
+
+[tool.uv.sources]
+ai-interview = { path = "../..", editable = false }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+# langsmith registers a pytest11 plugin that would be imported before the
+# conftest applies the offline environment.
+addopts = ["--strict-markers", "--strict-config", "-p", "no:langsmith_plugin"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+src = ["."]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
