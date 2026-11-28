@@ -4,20 +4,22 @@ Kept separate from ``app.main`` so that importing the factory (as tests do)
 never reads the process environment.
 """
 
-import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
+import structlog
 from fastapi import FastAPI
 
 from app.api import health
 from app.api.errors import install_error_handlers
 from app.config import Settings
+from app.observability.logging import configure_logging
+from app.observability.middleware import RequestIdMiddleware
 from app.persistence.database import build_engine, build_sessionmaker, safe_url
 from app.persistence.readiness import DatabaseReadiness, read_script_head
 from app.readiness import ReadinessCheck
 
-logger = logging.getLogger(__name__)
+logger = structlog.stdlib.get_logger(__name__)
 
 API_PREFIX = "/api"
 
@@ -30,12 +32,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     before the app starts. Readiness reports when the two are out of step.
     """
     settings: Settings = app.state.settings
-    logger.info("application startup (env=%s)", settings.env)
+    logger.info("app_startup", env=settings.env)
 
     # Creating the engine does not connect, so startup works while the
     # database is still down; /api/ready reports it instead.
     engine = build_engine(settings)
-    logger.info("database engine created (%s)", safe_url(engine.url))
+    logger.info("database_engine_created", url=safe_url(engine.url))
     app.state.engine = engine
     app.state.sessionmaker = build_sessionmaker(engine)
     uses_database_readiness = app.state.readiness_check is None
@@ -49,8 +51,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         del app.state.sessionmaker
         if uses_database_readiness:
             app.state.readiness_check = None  # it holds the disposed engine
-        logger.info("database engine disposed")
-        logger.info("application shutdown")
+        logger.info("database_engine_disposed")
+        logger.info("app_shutdown")
 
 
 def create_app(
@@ -60,6 +62,7 @@ def create_app(
 ) -> FastAPI:
     """Builds the app. Without ``readiness_check``, the lifespan installs the
     database check; tests pass their own to stay independent of PostgreSQL."""
+    configure_logging(settings)
     app = FastAPI(
         title="AI Interview Platform",
         lifespan=lifespan,
@@ -74,4 +77,7 @@ def create_app(
 
     install_error_handlers(app)
     app.include_router(health.router, prefix=API_PREFIX)
+    # Added last, so it is the outermost middleware: every later middleware
+    # (T05's host/origin checks included) runs with request_id already bound.
+    app.add_middleware(RequestIdMiddleware)
     return app

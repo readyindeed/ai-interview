@@ -55,7 +55,7 @@ async def _validation_exception_handler(request: Request, exc: Exception) -> JSO
 
 
 async def _unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
-    # Starlette re-raises the exception after this response, so the server logs the traceback.
+    # Normally unreached: RequestIdMiddleware logs and answers unhandled errors first.
     return error_response(500, "internal_error", "Internal server error.")
 
 

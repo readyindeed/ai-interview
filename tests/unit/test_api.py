@@ -11,6 +11,11 @@ from tests.conftest import SENTINEL_SECRET, serve
 INTERNAL_DETAIL = "boom: internal detail that must not leak"
 
 
+def _event(record: logging.LogRecord) -> str | None:
+    """The structlog event name of a captured record (its ``msg`` is the event dict)."""
+    return record.msg.get("event") if isinstance(record.msg, dict) else None
+
+
 async def _not_ready() -> ReadinessResult:
     return ReadinessResult(ready=False, reason="db_unreachable")
 
@@ -52,7 +57,8 @@ async def test_not_ready_returns_503_and_logs_only_the_reason(
         response = await client.get("/api/ready")
     assert response.status_code == 503
     assert response.json() == {"status": "not_ready"}
-    assert "readiness check failed: db_unreachable" in caplog.text
+    [record] = [r for r in caplog.records if _event(r) == "readiness_failed"]
+    assert record.msg["reason"] == "db_unreachable"  # type: ignore[index]
     assert "db_unreachable" not in response.text  # the reason stays in the logs
 
 
@@ -116,12 +122,12 @@ async def test_lifespan_runs_startup_and_shutdown_once_each(
     async with serve(_app(settings)) as client:
         await client.get("/api/health")
         await client.get("/api/ready")
-        messages = [r.getMessage() for r in caplog.records]
-        assert sum(m.startswith("application startup") for m in messages) == 1
-        assert not any(m == "application shutdown" for m in messages)
-    messages = [r.getMessage() for r in caplog.records]
-    assert sum(m.startswith("application startup") for m in messages) == 1
-    assert messages.count("application shutdown") == 1
+        events = [_event(r) for r in caplog.records]
+        assert events.count("app_startup") == 1
+        assert "app_shutdown" not in events
+    events = [_event(r) for r in caplog.records]
+    assert events.count("app_startup") == 1
+    assert events.count("app_shutdown") == 1
 
 
 async def test_database_url_never_in_responses_or_logs(

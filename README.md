@@ -23,7 +23,7 @@ uv run pytest tests/unit  # unit tests (no database or network needed)
 Start the API on your machine. `APP_DATABASE_URL` must use the `postgresql+asyncpg` driver:
 
 ```bash
-APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1
+APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log
 curl http://127.0.0.1:8000/api/health   # {"status":"ok"}, never touches the database
 curl http://127.0.0.1:8000/api/ready    # {"status":"ready"} or 503 {"status":"not_ready"}
 ```

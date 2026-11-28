@@ -165,7 +165,7 @@ Backend commands, run from the repository root:
 | Start / stop the disposable test database (`127.0.0.1:55432`, tmpfs) | `scripts/test-db.sh start` / `scripts/test-db.sh stop` |
 | Integration tests (real PostgreSQL; fail if the URL is unset) | `APP_TEST_DATABASE_URL=<url printed by start> uv run pytest tests/integration` |
 | Apply migrations (the app never migrates itself) | `APP_DATABASE_URL=<url> uv run alembic upgrade head` |
-| Run the API locally | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1` |
+| Run the API locally | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log` |
 
 Frontend commands, run from `frontend/`:
 

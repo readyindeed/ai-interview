@@ -6,9 +6,9 @@ failure goes to the logs (see ``app.api.health``); the HTTP body stays
 """
 
 import asyncio
-import logging
 from pathlib import Path
 
+import structlog
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from sqlalchemy import Connection, text
@@ -17,7 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
 from app.readiness import ReadinessResult
 
-logger = logging.getLogger(__name__)
+logger = structlog.stdlib.get_logger(__name__)
 
 # backend/app/persistence/readiness.py -> backend/migrations
 MIGRATIONS_DIR = Path(__file__).resolve().parents[2] / "migrations"
@@ -79,7 +79,7 @@ class DatabaseReadiness:
             return ReadinessResult(ready=False, reason="db_timeout")
         except (SQLAlchemyError, OSError) as exc:
             # Only the exception type: driver messages can contain connection details.
-            logger.debug("database check failed with %s", type(exc).__name__)
+            logger.debug("database_check_failed", error_type=type(exc).__name__)
             return ReadinessResult(ready=False, reason="db_unreachable")
 
         if heads != (self._script_head,):
