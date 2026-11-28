@@ -179,6 +179,17 @@ Frontend commands, run from `frontend/`:
 | Production build into `frontend/dist` | `npm run build` |
 | Dev server on `127.0.0.1:5173`, `/api` proxied to `127.0.0.1:8000` | `npm run dev` |
 
+Docker Compose commands, run from the repository root (`.env` needs `POSTGRES_PASSWORD`):
+
+| Purpose | Command |
+|---|---|
+| Build and start db, migrate and app on `127.0.0.1:8000` | `docker compose up --build -d` |
+| Development mode (backend hot reload; frontend via `npm run dev`) | `docker compose -f compose.yaml -f compose.dev.yaml up --build -d` |
+| Stop, keeping the database volume | `docker compose down` |
+| End-to-end smoke test in its own project (`ready-indeed-smoke`, port 18000) | `scripts/compose-smoke.sh` |
+
+Never run `docker compose down -v` against the default project unless the developer asks: it deletes their database.
+
 Use `uv add` / `uv add --dev` only for approved dependencies, and commit the updated `uv.lock`. Frontend, migration, Compose and CI commands are added here as those parts land (M00). Inspect `pyproject.toml`, `frontend/package.json`, scripts and CI before using a command that is not listed. Do not invent working commands. Source distribution is GitHub + Docker Compose; no image publishing or automatic deployment.
 
 **Dependency versions** (Python and npm, direct and transitive):

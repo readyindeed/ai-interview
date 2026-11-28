@@ -1,0 +1,13 @@
+# Never send secrets, local environments or build output into the image build.
+.env*
+!.env.example
+.git
+**/node_modules
+.venv
+frontend/dist
+**/__pycache__
+*_cache
+**/*_cache
+spikes/
+.idea
+.DS_Store

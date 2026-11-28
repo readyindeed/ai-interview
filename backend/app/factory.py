@@ -12,6 +12,7 @@ from fastapi import FastAPI
 
 from app.api import health
 from app.api.errors import install_error_handlers
+from app.api.frontend import install_frontend
 from app.config import Settings
 from app.observability.logging import configure_logging
 from app.observability.middleware import RequestIdMiddleware
@@ -80,6 +81,8 @@ def create_app(
 
     install_error_handlers(app)
     app.include_router(health.router, prefix=API_PREFIX)
+    if settings.static_dir is not None:
+        install_frontend(app, settings.static_dir)
     # Each add_middleware call wraps the ones before it, so the last one added is
     # the outermost. Resulting order, outermost first (see app.security):
     #   security headers -> request ID/logging -> Host -> Origin/CSRF -> app

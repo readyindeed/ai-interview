@@ -1,6 +1,7 @@
 """Application settings, read from ``APP_*`` environment variables."""
 
 from functools import lru_cache
+from pathlib import Path
 from typing import Any, Literal
 
 from pydantic import Field, SecretStr, field_validator
@@ -37,6 +38,8 @@ class Settings(BaseSettings):
     allowed_hosts: list[str] = Field(default_factory=lambda: list(DEFAULT_ALLOWED_HOSTS))
     allowed_origins: list[str] = Field(default_factory=_default_allowed_origins)
     log_level: LogLevel = "INFO"
+    # The built frontend (``frontend/dist``). Unset in development: Vite serves it.
+    static_dir: Path | None = None
 
     @field_validator("allowed_hosts", "allowed_origins")
     @classmethod
