@@ -23,4 +23,10 @@ describe('vite config', () => {
   it('builds into dist', () => {
     expect(config.build?.outDir).toBe('dist')
   })
+
+  // The Playwright specs in e2e/ need a running stack; Vitest must not pick them up.
+  it('keeps the Playwright specs out of the unit test run', () => {
+    expect(config.test?.exclude).toContain('e2e/**')
+    expect(config.test?.exclude).toContain('**/node_modules/**')
+  })
 })

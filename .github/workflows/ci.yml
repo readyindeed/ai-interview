@@ -1,0 +1,160 @@
+# Keyless CI (M00 Technical Decisions D12, REA-14).
+#
+# A deterministic regression gate: no provider keys, no paid LLM calls, no
+# repository credentials beyond the read-only checkout token. Downloads happen
+# only while installing tools, dependencies and images.
+#
+# Policy, also checked by tests/unit/test_ci_workflow.py:
+#   * read-only permissions, no credential references of any kind;
+#   * every action pinned to a full commit SHA with a version comment;
+#   * timeout-minutes: 15 on every job.
+#
+# Local equivalent of backend + migrations + frontend: scripts/ci-local.sh.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      # A throwaway CI database. Publishing 5432 on the runner is CI-only; the
+      # "no published database port" rule is for user installs.
+      postgres:
+        image: postgres:18-trixie
+        env:
+          POSTGRES_USER: app_test
+          POSTGRES_PASSWORD: app_test
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app_test -d app_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_TEST_DATABASE_URL: postgresql+asyncpg://app_test:app_test@127.0.0.1:5432/app_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.14"
+      - run: uv sync --locked
+      - run: uv run ruff check
+      - run: uv run ruff format --check
+      - run: uv run mypy
+      # Unit tests run under the D13 no_outbound guard (tests/unit/conftest.py).
+      - run: uv run pytest tests/unit
+      # Integration tests allow only loopback and the service database.
+      - run: uv run pytest tests/integration
+
+  migrations:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-trixie
+        env:
+          POSTGRES_USER: app_test
+          POSTGRES_PASSWORD: app_test
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app_test -d app_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_DATABASE_URL: postgresql+asyncpg://app_test:app_test@127.0.0.1:5432/app_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.14"
+      - run: uv sync --locked
+      # upgrade head, again (no-op), downgrade base, upgrade head, current == head.
+      - run: bash scripts/check-migrations.sh
+
+  frontend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+
+  compose-smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Prints `docker compose logs` of the smoke project on failure and always
+      # removes it with `down -v`.
+      - run: bash scripts/compose-smoke.sh
+
+  e2e:
+    needs: [backend, frontend]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: npx playwright install --with-deps chromium
+        working-directory: frontend
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      # Starts the smoke project (port 18000), runs frontend/e2e/status.spec.ts,
+      # prints the project's logs on failure and removes it with `down -v`.
+      - run: bash scripts/e2e-smoke.sh
+      # The script tears down on exit; this also covers a cancelled run. The
+      # password only satisfies compose.yaml's required variable.
+      - name: Tear down the smoke project
+        if: always()
+        run: >-
+          POSTGRES_PASSWORD=unused
+          docker compose --project-name ready-indeed-smoke -f compose.yaml
+          down -v --remove-orphans
+      # Traces of failed tests only. They hold the status page's requests and
+      # responses, nothing confidential.
+      - name: Upload the Playwright trace
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-trace
+          path: frontend/test-results/
+          retention-days: 7
+          if-no-files-found: ignore

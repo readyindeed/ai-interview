@@ -46,10 +46,15 @@ The override bind-mounts `backend/` into the container and runs uvicorn with `--
 You can also run the unit tests inside the development container, without installing Python locally:
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps -v ./tests:/app/tests app pytest tests/unit
+docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps \
+  -v ./tests:/app/tests \
+  -v ./scripts:/app/scripts:ro \
+  -v ./.github:/app/.github:ro \
+  -v ./Dockerfile:/app/Dockerfile:ro \
+  app pytest tests/unit
 ```
 
-The line-ending tests are skipped there, because the container has no git checkout. Integration tests need the disposable `app_test` database described below, so run them on the host.
+The image contains only the backend, so the command also mounts, read-only, what the unit tests check besides it: the scripts, the CI workflow and the `Dockerfile`. The line-ending and script-mode tests are skipped there, because the container has no git checkout. Integration tests need the disposable `app_test` database described below, so run them on the host.
 
 ### Compose smoke test
 
@@ -126,6 +131,26 @@ npm run build           # production build into frontend/dist
 `npm run dev` starts the dev server on `http://127.0.0.1:5173` and forwards `/api` requests to the backend on `http://127.0.0.1:8000`, so start the API first, either locally or with the Compose development mode. The status page shows whether the API and the database are available.
 
 The page loads no remote fonts, scripts or other assets; everything is bundled from `frontend/`.
+
+## Continuous integration
+
+`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. It needs no provider keys and makes no paid LLM calls. Its jobs are `backend`, `migrations`, `frontend`, `compose-smoke` and `e2e` (a Playwright browser test of the status page).
+
+Run the same backend, migration and frontend checks locally, in that order:
+
+```bash
+scripts/ci-local.sh
+```
+
+It starts the disposable test database if it is not running (and stops it again afterwards), and stops at the first failing check. The migration check (`scripts/check-migrations.sh`) runs upgrade, a second no-op upgrade, downgrade to base and upgrade again; point it only at a throwaway database. The Docker-based checks are separate:
+
+```bash
+scripts/compose-smoke.sh             # the Compose smoke test described above
+(cd frontend && npx playwright install chromium)   # once
+scripts/e2e-smoke.sh                 # starts the smoke project, runs frontend/e2e/, tears it down
+```
+
+`scripts/e2e-smoke.sh` uses the same project, port and teardown as the smoke test. The Playwright spec checks that the page shows API and database OK and requests nothing outside its own origin. Set `E2E_BASE_URL` to run `npx playwright test` against another running instance.
 
 ## Documentation
 
