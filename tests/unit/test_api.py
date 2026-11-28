@@ -11,9 +11,18 @@ from tests.conftest import SENTINEL_SECRET, serve
 INTERNAL_DETAIL = "boom: internal detail that must not leak"
 
 
+async def _not_ready() -> ReadinessResult:
+    return ReadinessResult(ready=False, reason="db_unreachable")
+
+
+def _app(settings: Settings) -> FastAPI:
+    """The production app with a fake readiness check: unit tests never reach a database."""
+    return create_app(settings, readiness_check=_not_ready)
+
+
 def _app_with_test_routes(settings: Settings) -> FastAPI:
     """The production app plus routes that exist only in tests."""
-    app = create_app(settings)
+    app = _app(settings)
     router = APIRouter()
 
     @router.get("/test-only/fail")
@@ -29,22 +38,22 @@ def _app_with_test_routes(settings: Settings) -> FastAPI:
 
 
 async def test_health_returns_ok(settings: Settings) -> None:
-    async with serve(create_app(settings)) as client:
+    async with serve(_app(settings)) as client:
         response = await client.get("/api/health")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
 
 
-async def test_ready_is_not_ready_by_default_and_logs_reason(
+async def test_not_ready_returns_503_and_logs_only_the_reason(
     settings: Settings, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.WARNING)
-    async with serve(create_app(settings)) as client:
+    async with serve(_app(settings)) as client:
         response = await client.get("/api/ready")
     assert response.status_code == 503
     assert response.json() == {"status": "not_ready"}
-    assert "persistence not configured" in caplog.text
-    assert "persistence" not in response.text  # the reason stays in the logs
+    assert "readiness check failed: db_unreachable" in caplog.text
+    assert "db_unreachable" not in response.text  # the reason stays in the logs
 
 
 async def test_ready_uses_injected_check(settings: Settings) -> None:
@@ -59,7 +68,7 @@ async def test_ready_uses_injected_check(settings: Settings) -> None:
 
 @pytest.mark.parametrize("path", ["/api/does-not-exist", "/api/health/extra", "/api"])
 async def test_unknown_api_path_returns_json_404(settings: Settings, path: str) -> None:
-    async with serve(create_app(settings)) as client:
+    async with serve(_app(settings)) as client:
         response = await client.get(path)
     assert response.status_code == 404
     assert response.headers["content-type"] == "application/json"
@@ -67,7 +76,7 @@ async def test_unknown_api_path_returns_json_404(settings: Settings, path: str) 
 
 
 async def test_wrong_method_returns_json_405(settings: Settings) -> None:
-    async with serve(create_app(settings)) as client:
+    async with serve(_app(settings)) as client:
         response = await client.post("/api/health")
     assert response.status_code == 405
     assert response.json()["error"]["code"] == "method_not_allowed"
@@ -95,7 +104,7 @@ async def test_validation_error_does_not_echo_input(settings: Settings) -> None:
 
 
 async def test_docs_and_schema_endpoints_are_disabled(settings: Settings) -> None:
-    async with serve(create_app(settings)) as client:
+    async with serve(_app(settings)) as client:
         for path in ("/docs", "/redoc", "/openapi.json"):
             assert (await client.get(path)).status_code == 404
 
@@ -104,7 +113,7 @@ async def test_lifespan_runs_startup_and_shutdown_once_each(
     settings: Settings, caplog: pytest.LogCaptureFixture
 ) -> None:
     caplog.set_level(logging.INFO, logger="app.factory")
-    async with serve(create_app(settings)) as client:
+    async with serve(_app(settings)) as client:
         await client.get("/api/health")
         await client.get("/api/ready")
         messages = [r.getMessage() for r in caplog.records]

@@ -20,13 +20,39 @@ uv run mypy               # strict type check of backend/app
 uv run pytest tests/unit  # unit tests (no database or network needed)
 ```
 
-Start the API on your machine (the database URL is not used yet; readiness reports `not_ready` until persistence lands):
+Start the API on your machine. `APP_DATABASE_URL` must use the `postgresql+asyncpg` driver:
 
 ```bash
-APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost/db uv run uvicorn app.main:app --host 127.0.0.1
-curl http://127.0.0.1:8000/api/health   # {"status":"ok"}
-curl http://127.0.0.1:8000/api/ready    # 503 {"status":"not_ready"}
+APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1
+curl http://127.0.0.1:8000/api/health   # {"status":"ok"}, never touches the database
+curl http://127.0.0.1:8000/api/ready    # {"status":"ready"} or 503 {"status":"not_ready"}
 ```
+
+`/api/ready` answers `ready` only when PostgreSQL responds within 2 seconds **and** the database is at the latest migration. The reason for `not_ready` (`db_unreachable`, `db_timeout` or `migration_pending`) goes to the server log.
+
+### Migrations
+
+The app never migrates the database itself. Run Alembic yourself; it reads the database URL from `APP_DATABASE_URL`, not from `alembic.ini`:
+
+```bash
+APP_DATABASE_URL=<url> uv run alembic upgrade head
+APP_DATABASE_URL=<url> uv run alembic current
+```
+
+Revision files are named `NNNN_short_slug.py`, and the revision id is the file name. Create a new one with an explicit id, for example `uv run alembic revision -m "add sessions" --rev-id 0002_add_sessions`.
+
+### Integration tests
+
+Integration tests run against a disposable PostgreSQL container: `postgres:18-trixie`, data in memory (tmpfs), no volume, published on `127.0.0.1:55432` only. They never use your own database.
+
+```bash
+scripts/test-db.sh start   # starts ready-indeed-test-db and prints the URL to export
+export APP_TEST_DATABASE_URL=postgresql+asyncpg://app_test:app_test@127.0.0.1:55432/app_test
+uv run pytest tests/integration
+scripts/test-db.sh stop    # removes the container and its data
+```
+
+Without `APP_TEST_DATABASE_URL` the integration tests fail with a message; they never skip. They also refuse to run against any database not named `app_test`.
 
 Settings come from `APP_*` environment variables (`APP_ENV`, `APP_DATABASE_URL`, `APP_ALLOWED_HOSTS`, `APP_ALLOWED_ORIGINS`, `APP_LOG_LEVEL`). Lists are JSON, for example `APP_ALLOWED_ORIGINS='["http://127.0.0.1:8000"]'`.
 
