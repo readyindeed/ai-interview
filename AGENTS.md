@@ -181,6 +181,16 @@ Frontend commands, run from `frontend/`:
 
 Use `uv add` / `uv add --dev` only for approved dependencies, and commit the updated `uv.lock`. Frontend, migration, Compose and CI commands are added here as those parts land (M00). Inspect `pyproject.toml`, `frontend/package.json`, scripts and CI before using a command that is not listed. Do not invent working commands. Source distribution is GitHub + Docker Compose; no image publishing or automatic deployment.
 
+**Dependency versions** (Python and npm, direct and transitive):
+
+- Default: use the latest patch of the approved minor that is at least 7 days old.
+- Two cases may use a younger release without asking first:
+  - **Security fix:** a published advisory affects the version we would use, and a younger release fixes it.
+  - **Version conflict:** the 7-day-old versions cannot be resolved together, or an approved pin requires a younger version.
+- In both cases, take the oldest release that solves the problem, and only if it is safe: not a known malicious release, no published advisory that affects it (if an advisory's version range looks wrong, record it), locked with hashes, and no unexpected startup hooks (`.pth`, `sitecustomize`).
+- Exempt only that exact version (in uv: `exclude-newer-package` plus a test that pins the version). Record the reason in the milestone's decisions document and report it in the handoff.
+- A new package, or a younger release for any other reason, still needs approval (§2).
+
 ## 9. Voice scope (V2 only)
 
 Do not implement voice features as part of unrelated V1 tasks. Reuse the interview engine with cascaded STT → LLM → TTS under the same provider policy. Start with push-to-talk and sequential baseline, then partial streaming with meaningful text segments and ordered playback. VAD follows; full duplex/barge-in and fully streaming STT are optional future work. Preserve successful text if TTS fails. Measure latency before optimizing.
