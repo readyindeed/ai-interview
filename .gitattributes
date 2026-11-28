@@ -1,0 +1,6 @@
+# Every text file is stored and checked out with LF, whatever core.autocrlf says.
+# Bash scripts and Prettier fail on CRLF (REA-106).
+* text=auto eol=lf
+*.sh text eol=lf
+*.png binary
+*.ico binary
