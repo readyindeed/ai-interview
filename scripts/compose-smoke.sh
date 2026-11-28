@@ -3,114 +3,20 @@
 #
 #   scripts/compose-smoke.sh
 #
-# Uses the project name "ready-indeed-smoke", port 18000 (SMOKE_PORT overrides it)
-# and a generated password. It never reads .env, ignores the Compose variables
-# of the calling shell, and never touches the default project or its pgdata
-# volume. Everything it creates is removed on exit, also when a check fails; a
-# teardown that fails or leaves anything behind fails the run.
+# The project settings (name "ready-indeed-smoke", port 18000 or SMOKE_PORT,
+# generated password, no .env) and the always-on teardown live in
+# scripts/lib/smoke-stack.sh, shared with scripts/e2e-smoke.sh.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
 
-PROJECT=ready-indeed-smoke
-PORT="${SMOKE_PORT:-18000}"
-BASE="http://127.0.0.1:${PORT}"
-# The first interpreter that actually runs (on Windows, "python3" can be a store stub).
-PYTHON=""
-for candidate in python3 python; do
-  if "$candidate" -c 'import sys' >/dev/null 2>&1; then PYTHON="$candidate"; break; fi
-done
-[ -n "$PYTHON" ] || { echo "smoke: needs python3 or python on PATH" >&2; exit 1; }
-
-workdir="$(mktemp -d)"
-env_file="${workdir}/smoke.env"
-password="$("$PYTHON" -c 'import secrets; print(secrets.token_hex(16))')"
-cat > "$env_file" <<EOF
-POSTGRES_USER=smoke
-POSTGRES_PASSWORD=${password}
-POSTGRES_DB=smoke
-APP_HOST_PORT=${PORT}
-APP_ALLOWED_ORIGINS=["http://127.0.0.1:${PORT}","http://localhost:${PORT}"]
-EOF
-
-# Every variable compose.yaml reads. Compose lets a shell variable win over
-# --env-file, so these are removed from its environment: only the generated
-# file decides, whatever the caller's shell exports.
-COMPOSE_VARIABLES=(
-  POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
-  APP_HOST_PORT APP_ENV APP_LOG_LEVEL APP_ALLOWED_HOSTS APP_ALLOWED_ORIGINS
-)
-unset_args=()
-for name in "${COMPOSE_VARIABLES[@]}"; do unset_args+=(-u "$name"); done
-
-# Only compose.yaml: a local compose.override.yaml must not change what is tested.
-compose() {
-  env "${unset_args[@]}"     docker compose --project-name "$PROJECT" --env-file "$env_file" -f compose.yaml "$@"
-}
-
-# Lists anything the smoke project still owns; empty output means clean.
-# Each query returns its own failure: the caller runs this inside "if", where
-# set -e does not apply, so otherwise only the last query would count. "$?" is
-# explicit because a bare "return" in a trap handler returns the status from
-# before the trap.
-leftovers() {
-  local label="com.docker.compose.project=${PROJECT}"
-  docker ps -aq --filter "label=${label}" || return $?
-  docker volume ls -q --filter "label=${label}" || return $?
-  docker network ls -q --filter "label=${label}" || return $?
-}
-
-# A run passes only if the checks passed AND the teardown left nothing behind.
-cleanup() {
-  local status=$?
-  if [ "$status" -ne 0 ]; then
-    echo "smoke: FAILED; logs of the smoke project follow" >&2
-    compose logs --no-color >&2 || true
-  fi
-  if ! compose down -v --remove-orphans >"${workdir}/down.log" 2>&1; then
-    echo "smoke: teardown failed (docker compose down -v):" >&2
-    cat "${workdir}/down.log" >&2
-    status=1
-  fi
-  local remaining
-  if ! remaining="$(leftovers 2>&1)"; then
-    echo "smoke: could not check for leftovers: ${remaining}" >&2
-    status=1
-  elif [ -n "$remaining" ]; then
-    echo "smoke: teardown left resources of ${PROJECT} behind:" >&2
-    echo "$remaining" >&2
-    status=1
-  fi
-  rm -rf "$workdir"
-  if [ "$status" -eq 0 ]; then
-    echo "smoke: all checks passed; nothing of ${PROJECT} is left"
-  fi
-  exit "$status"
-}
-trap cleanup EXIT
-
-step() { echo "smoke: $*"; }
-fail() { echo "smoke: $*" >&2; exit 1; }
-
-# Prints the HTTP status, and writes headers and body to files for later checks.
-http_get() {
-  curl --silent --show-error --max-time 10 \
-    --dump-header "${workdir}/headers" --output "${workdir}/body" \
-    --write-out '%{http_code}' "${BASE}$1"
-}
+# shellcheck source=lib/smoke-stack.sh
+. scripts/lib/smoke-stack.sh
 
 expect_status() {
   local path=$1 expected=$2 actual
   actual="$(http_get "$path")"
   [ "$actual" = "$expected" ] || fail "GET ${path}: expected ${expected}, got ${actual}"
-}
-
-wait_for_ready() {
-  for _ in $(seq 1 30); do
-    [ "$(http_get /api/ready || true)" = "200" ] && return 0
-    sleep 1
-  done
-  fail "/api/ready did not return 200 within 30 s"
 }
 
 psql_smoke() {

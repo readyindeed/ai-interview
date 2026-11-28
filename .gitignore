@@ -14,6 +14,8 @@ dist/
 # Node
 node_modules/
 frontend/dist/
+frontend/test-results/
+frontend/playwright-report/
 
 # Secrets (plaintext local configuration)
 .env

@@ -166,6 +166,8 @@ Backend commands, run from the repository root:
 | Integration tests (real PostgreSQL; fail if the URL is unset) | `APP_TEST_DATABASE_URL=<url printed by start> uv run pytest tests/integration` |
 | Apply migrations (the app never migrates itself) | `APP_DATABASE_URL=<url> uv run alembic upgrade head` |
 | Run the API locally | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log` |
+| Migration round trip on a throwaway database (upgrade, no-op upgrade, downgrade base, upgrade, current = head) | `APP_DATABASE_URL=<url> scripts/check-migrations.sh` |
+| Local equivalent of the CI backend, migration and frontend jobs (starts/stops the test database itself) | `scripts/ci-local.sh` |
 
 Frontend commands, run from `frontend/`:
 
@@ -178,6 +180,8 @@ Frontend commands, run from `frontend/`:
 | Unit tests (Vitest, jsdom, mocked `fetch`) | `npm test` |
 | Production build into `frontend/dist` | `npm run build` |
 | Dev server on `127.0.0.1:5173`, `/api` proxied to `127.0.0.1:8000` | `npm run dev` |
+| Install the Playwright browser (once) | `npx playwright install chromium` |
+| Playwright e2e against a running stack (`E2E_BASE_URL`, default `http://127.0.0.1:18000`) | `npx playwright test` |
 
 Docker Compose commands, run from the repository root (`.env` needs `POSTGRES_PASSWORD`):
 
@@ -187,6 +191,7 @@ Docker Compose commands, run from the repository root (`.env` needs `POSTGRES_PA
 | Development mode (backend hot reload; frontend via `npm run dev`) | `docker compose -f compose.yaml -f compose.dev.yaml up --build -d` |
 | Stop, keeping the database volume | `docker compose down` |
 | End-to-end smoke test in its own project (`ready-indeed-smoke`, port 18000) | `scripts/compose-smoke.sh` |
+| Browser e2e test: starts the smoke project, runs `frontend/e2e/`, tears it down | `scripts/e2e-smoke.sh` |
 
 Never run `docker compose down -v` against the default project unless the developer asks: it deletes their database.
 
