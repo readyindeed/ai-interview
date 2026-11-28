@@ -164,6 +164,18 @@ Backend commands, run from the repository root:
 | Unit tests (no database, no network) | `uv run pytest tests/unit` |
 | Run the API locally | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1` |
 
+Frontend commands, run from `frontend/`:
+
+| Purpose | Command |
+|---|---|
+| Install exactly from the lockfile | `npm ci` |
+| Lint (ESLint, type-aware) | `npm run lint` |
+| Format check (Prettier) | `npm run format:check` |
+| Type check | `npm run typecheck` |
+| Unit tests (Vitest, jsdom, mocked `fetch`) | `npm test` |
+| Production build into `frontend/dist` | `npm run build` |
+| Dev server on `127.0.0.1:5173`, `/api` proxied to `127.0.0.1:8000` | `npm run dev` |
+
 Use `uv add` / `uv add --dev` only for approved dependencies, and commit the updated `uv.lock`. Frontend, migration, Compose and CI commands are added here as those parts land (M00). Inspect `pyproject.toml`, `frontend/package.json`, scripts and CI before using a command that is not listed. Do not invent working commands. Source distribution is GitHub + Docker Compose; no image publishing or automatic deployment.
 
 ## 9. Voice scope (V2 only)

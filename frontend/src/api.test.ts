@@ -1,0 +1,161 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  ApiError,
+  fetchJson,
+  getHealth,
+  getReadiness,
+  REQUEST_TIMEOUT_MS,
+} from './api'
+
+function jsonResponse(body: unknown, status = 200): Response {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: { 'Content-Type': 'application/json' },
+  })
+}
+
+/** A fetch that never answers on its own; it only rejects when aborted. */
+function hangingFetch(_input: RequestInfo | URL, init?: RequestInit) {
+  return new Promise<Response>((_resolve, reject) => {
+    init?.signal?.addEventListener('abort', () => {
+      reject(new DOMException('The operation was aborted.', 'AbortError'))
+    })
+  })
+}
+
+describe('fetchJson', () => {
+  const fetchMock = vi.fn<typeof fetch>()
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+    fetchMock.mockReset()
+  })
+
+  it('returns the parsed body of a 2xx response', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'ok' }))
+
+    await expect(fetchJson('/api/health')).resolves.toEqual({ status: 'ok' })
+  })
+
+  it('requests the relative path as given, with an abort signal', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'ok' }))
+
+    await fetchJson('/api/health')
+
+    expect(fetchMock).toHaveBeenCalledTimes(1)
+    const [input, init] = fetchMock.mock.calls[0] ?? []
+    expect(input).toBe('/api/health')
+    expect(init?.signal).toBeInstanceOf(AbortSignal)
+  })
+
+  it('throws an http ApiError with the status for a non-2xx response', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'not_ready' }, 503))
+
+    const error = await fetchJson('/api/ready').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ kind: 'http', status: 503 })
+  })
+
+  it('throws a network ApiError when fetch rejects', async () => {
+    fetchMock.mockRejectedValue(new TypeError('Failed to fetch'))
+
+    const error = await fetchJson('/api/health').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ kind: 'network' })
+  })
+
+  it('throws an invalid_response ApiError when the body is not JSON', async () => {
+    fetchMock.mockResolvedValue(new Response('<html></html>', { status: 200 }))
+
+    const error = await fetchJson('/api/health').catch((e: unknown) => e)
+
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ kind: 'invalid_response' })
+  })
+
+  it('aborts and throws a timeout ApiError after 5 seconds', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockImplementation(hangingFetch)
+
+    const result = fetchJson('/api/health').catch((e: unknown) => e)
+    await vi.advanceTimersByTimeAsync(REQUEST_TIMEOUT_MS - 1)
+    const init = fetchMock.mock.calls[0]?.[1]
+    expect(init?.signal?.aborted).toBe(false)
+
+    await vi.advanceTimersByTimeAsync(1)
+
+    expect(REQUEST_TIMEOUT_MS).toBe(5000)
+    expect(init?.signal?.aborted).toBe(true)
+    const error = await result
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({ kind: 'timeout' })
+  })
+
+  it('clears the timeout once the request finishes', async () => {
+    vi.useFakeTimers()
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'ok' }))
+
+    await fetchJson('/api/health')
+
+    expect(vi.getTimerCount()).toBe(0)
+  })
+})
+
+describe('typed endpoint helpers', () => {
+  const fetchMock = vi.fn<typeof fetch>()
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    fetchMock.mockReset()
+  })
+
+  it('getHealth calls /api/health and returns the D6 body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'ok' }))
+
+    await expect(getHealth()).resolves.toEqual({ status: 'ok' })
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/health')
+  })
+
+  it('getHealth rejects a 2xx body that does not match D6', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'fine' }))
+
+    await expect(getHealth()).rejects.toMatchObject({
+      kind: 'invalid_response',
+    })
+  })
+
+  it('getReadiness calls /api/ready and returns the D6 body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'ready' }))
+
+    await expect(getReadiness()).resolves.toEqual({ status: 'ready' })
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/ready')
+  })
+
+  it('getReadiness turns 503 not_ready into an http error', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ status: 'not_ready' }, 503))
+
+    await expect(getReadiness()).rejects.toMatchObject({
+      kind: 'http',
+      status: 503,
+    })
+  })
+
+  it('getReadiness rejects a body without a status field', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(['ready']))
+
+    await expect(getReadiness()).rejects.toMatchObject({
+      kind: 'invalid_response',
+    })
+  })
+})
