@@ -32,7 +32,24 @@ Settings come from `APP_*` environment variables (`APP_ENV`, `APP_DATABASE_URL`,
 
 Copy `.env.example` to `.env` and replace the placeholders. `.env` holds plaintext secrets. Never commit it.
 
-The database, Docker Compose, the frontend and the integration tests are documented as each part lands.
+## Frontend development setup
+
+The frontend is a React + TypeScript app built with Vite. Run these commands in `frontend/`:
+
+```bash
+npm ci                  # install exactly from package-lock.json
+npm run lint            # ESLint
+npm run format:check    # Prettier
+npm run typecheck       # tsc -b
+npm test                # Vitest unit tests (no backend needed)
+npm run build           # production build into frontend/dist
+```
+
+`npm run dev` starts the dev server on `http://127.0.0.1:5173` and forwards `/api` requests to the backend on `http://127.0.0.1:8000`, so start the API first. The status page shows whether the API and the database are available. Until persistence lands, it shows the database as unavailable.
+
+The page loads no remote fonts, scripts or other assets; everything is bundled from `frontend/`.
+
+The database, Docker Compose and the integration tests are documented as each part lands.
 
 ## Documentation
 
