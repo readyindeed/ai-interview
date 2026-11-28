@@ -3,7 +3,7 @@
 from functools import lru_cache
 from typing import Any, Literal
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["production", "development"]
@@ -37,6 +37,23 @@ class Settings(BaseSettings):
     allowed_hosts: list[str] = Field(default_factory=lambda: list(DEFAULT_ALLOWED_HOSTS))
     allowed_origins: list[str] = Field(default_factory=_default_allowed_origins)
     log_level: LogLevel = "INFO"
+
+    @field_validator("allowed_hosts", "allowed_origins")
+    @classmethod
+    def _no_wildcards(cls, values: list[str]) -> list[str]:
+        """D7: every allowed host and origin is listed explicitly."""
+        for value in values:
+            if "*" in value:
+                raise ValueError(f"wildcard not allowed: {value!r}")
+        return values
+
+    @field_validator("allowed_origins")
+    @classmethod
+    def _no_null_origin(cls, values: list[str]) -> list[str]:
+        """Sandboxed frames and file pages send ``Origin: null``; it is never trusted."""
+        if any(value.strip().lower() == "null" for value in values):
+            raise ValueError("the null origin is never allowed")
+        return values
 
 
 @lru_cache

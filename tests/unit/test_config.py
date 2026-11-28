@@ -91,3 +91,28 @@ def test_entry_point_builds_app_from_environment(monkeypatch: pytest.MonkeyPatch
     main = importlib.import_module("app.main")
     assert main.app.state.settings.env == "production"
     monkeypatch.delitem(sys.modules, "app.main", raising=False)
+
+
+@pytest.mark.parametrize(
+    "hosts",
+    [["*"], ["127.0.0.1", "*"], ["*.localhost"], ["local*"]],
+)
+def test_wildcard_hosts_are_rejected(hosts: list[str]) -> None:
+    with pytest.raises(ValidationError, match="wildcard"):
+        Settings(database_url=SENTINEL_DATABASE_URL, allowed_hosts=hosts)  # type: ignore[arg-type]
+
+
+@pytest.mark.parametrize(
+    "origins",
+    [["*"], ["http://127.0.0.1:8000", "*"], ["http://*.localhost:5173"], ["null"], ["NULL"]],
+)
+def test_wildcard_and_null_origins_are_rejected(origins: list[str]) -> None:
+    with pytest.raises(ValidationError, match=r"wildcard|null"):
+        Settings(database_url=SENTINEL_DATABASE_URL, allowed_origins=origins)  # type: ignore[arg-type]
+
+
+def test_wildcard_from_the_environment_fails_at_startup(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.setenv("APP_ALLOWED_ORIGINS", '["*"]')
+    with pytest.raises(ValidationError):
+        get_settings()

@@ -18,6 +18,9 @@ from app.observability.middleware import RequestIdMiddleware
 from app.persistence.database import build_engine, build_sessionmaker, safe_url
 from app.persistence.readiness import DatabaseReadiness, read_script_head
 from app.readiness import ReadinessCheck
+from app.security.headers import SecurityHeadersMiddleware
+from app.security.host import HostMiddleware
+from app.security.origin import OriginMiddleware
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -77,7 +80,13 @@ def create_app(
 
     install_error_handlers(app)
     app.include_router(health.router, prefix=API_PREFIX)
-    # Added last, so it is the outermost middleware: every later middleware
-    # (T05's host/origin checks included) runs with request_id already bound.
+    # Each add_middleware call wraps the ones before it, so the last one added is
+    # the outermost. Resulting order, outermost first (see app.security):
+    #   security headers -> request ID/logging -> Host -> Origin/CSRF -> app
+    # Headers are outermost so every response carries them, including the 500
+    # that RequestIdMiddleware sends; the checks run with request_id bound.
+    app.add_middleware(OriginMiddleware, allowed_origins=settings.allowed_origins)
+    app.add_middleware(HostMiddleware, allowed_hosts=settings.allowed_hosts)
     app.add_middleware(RequestIdMiddleware)
+    app.add_middleware(SecurityHeadersMiddleware)
     return app

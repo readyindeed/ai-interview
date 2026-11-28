@@ -25,7 +25,8 @@ def request_id_from(headers: Headers) -> str:
 
 
 class RequestIdMiddleware:
-    """Pure ASGI middleware; it must be the outermost one the app adds.
+    """Pure ASGI middleware. Only ``SecurityHeadersMiddleware`` wraps it; every
+    other middleware runs inside it, so their log lines carry ``request_id``.
 
     Binds ``request_id`` to structlog's context, sets the response header and
     emits one ``http_request`` event. An unhandled exception is logged here,

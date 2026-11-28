@@ -81,6 +81,7 @@ The database, Docker Compose and the integration tests are documented as each pa
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): approved architecture decisions (source of truth)
 - [AGENTS.md](AGENTS.md): rules for coding agents
+- [SECURITY.md](SECURITY.md): the local security model and its limits
 - [docs/development/ROADMAP.md](docs/development/ROADMAP.md): milestones and acceptance criteria
 - [docs/development/milestones/](docs/development/milestones/): milestone background documents
 
