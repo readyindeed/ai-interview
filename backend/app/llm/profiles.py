@@ -1,0 +1,15 @@
+"""Which profile each task uses (M01 D9, D11).
+
+A profile (Fast, Balanced, Quality) is a quality/cost tier. The session's
+``ModelConfig`` says which model each profile uses; by default it is one model
+for all three. Routing is static: a task always uses the same profile, and the
+gateway never picks another model at run time.
+"""
+
+from app.llm.contracts import Profile, Task
+
+TASK_PROFILES: dict[Task, Profile] = {"baseline_response": "balanced"}
+
+
+def profile_for(task: Task) -> Profile:
+    return TASK_PROFILES[task]

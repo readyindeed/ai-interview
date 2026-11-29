@@ -50,6 +50,7 @@ url="$(bash scripts/test-db.sh start | sed -n 's/^ *export APP_TEST_DATABASE_URL
 
 echo "ci-local: --- backend"
 check uv sync --locked
+check bash scripts/check-spike-locks.sh
 check uv run ruff check
 check uv run ruff format --check
 check uv run mypy

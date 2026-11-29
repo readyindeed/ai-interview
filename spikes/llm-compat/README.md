@@ -37,7 +37,8 @@ The script:
 
 ## How it is guarded
 
-- `tests/conftest.py` sets the D10 offline variables and `LANGGRAPH_STRICT_MSGPACK=true`, then installs
+- `tests/conftest.py` sets the D10 offline variables, the verified tiktoken cache (`CUSTOM_TIKTOKEN_CACHE_DIR`,
+  REA-109, shared with `app.llm.offline`) and `LANGGRAPH_STRICT_MSGPACK=true`, then installs
   `spike/guard.py`, before pytest imports any test module.
 - The guard refuses every non-loopback `connect` **and name resolution**. Every attempt is recorded,
   and the test fails at teardown even if a library swallowed the error.

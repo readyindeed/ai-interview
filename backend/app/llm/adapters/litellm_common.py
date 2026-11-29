@@ -1,0 +1,296 @@
+"""The shared LiteLLM streaming loop and exception mapping (M01 D9, D10, D13).
+
+This is the only module that imports ``litellm``. It configures the D10 offline
+environment first, because LiteLLM reads those variables at import time
+(``tests/unit/test_llm_boundary.py`` keeps it the only one).
+
+Every call is a streamed ``litellm.acompletion`` with:
+
+* ``num_retries=0`` and ``max_retries=0``: LiteLLM and the provider SDK never
+  retry, so the gateway's retry policy is the only one;
+* an explicit ``api_key`` and ``api_base``: LiteLLM would otherwise read keys
+  and base URLs from provider environment variables (an empty key falls back to
+  ``OPENAI_API_KEY``), so an empty or blank key is refused before any call;
+* ``stream_options={"include_usage": True}``: the provider sends token usage in
+  the stream. It may arrive on any chunk, even one that still carries text. It
+  is reported as soon as it arrives, before that chunk's text, so an attempt
+  that fails or is cancelled afterwards still records it.
+
+Every provider chunk that yields neither text nor new usage is passed on as
+``ProviderChunk``: the gateway measures its first-chunk and idle timeouts on
+the provider's chunks, not only on text.
+
+**Usage and model as the provider reported them.** LiteLLM rewrites what it
+streams out: when the provider sends no usage it adds a usage block from a local
+token count, it fills fields the provider left out (``reasoning_tokens=0``), and
+it replaces the provider's model name with the requested one. Nothing marks
+these as estimates, and D13 forbids storing an estimate as actual usage. So
+usage is read from the provider's own chunks (``CustomStreamWrapper.chunks``)
+and the model from ``_provider_response_model``. Both are internal attributes of
+litellm 1.111.0, guarded by tests; if one is missing the value is reported as
+unknown, never invented.
+
+Exceptions are mapped to D10 codes with fixed messages. The provider's error
+text is never copied: it can echo request content.
+"""
+
+import asyncio
+import contextlib
+from collections.abc import AsyncGenerator, Mapping
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
+from typing import Any, Literal
+
+from app.llm.offline import configure_offline_env
+
+configure_offline_env()
+
+import litellm  # noqa: E402  # only after the offline environment is set
+from litellm import exceptions as errors  # noqa: E402
+
+from app.llm.contracts import (  # noqa: E402
+    AdapterStreamEvent,
+    FinishReason,
+    LlmRequest,
+    ProviderChunk,
+    StreamEnd,
+    TextDelta,
+    Usage,
+    UsageReport,
+)
+from app.llm.errors import AdapterError, ErrorCode  # noqa: E402
+
+type CapabilityStatus = Literal["verified", "unverified"]
+
+_MESSAGES: dict[ErrorCode, str] = {
+    "provider_key_missing": "no API key is configured for this provider",
+    "provider_auth_failed": "the provider rejected the API key",
+    "provider_permission_denied": "the API key may not use this model",
+    "provider_quota_exhausted": "the provider account has no quota left",
+    "model_not_found": "the provider does not know this model",
+    "context_too_large": "the conversation is too long for this model",
+    "content_policy": "the provider refused the content",
+    "provider_bad_request": "the provider rejected the request",
+    "provider_rate_limited": "the provider is rate limiting requests",
+    "provider_unavailable": "the provider is not reachable or failed",
+    "provider_timeout": "the provider did not answer in time",
+    "stream_interrupted": "the provider stream was interrupted",
+    "internal_error": "unexpected error in the LLM adapter",
+}
+_TRANSIENT: frozenset[ErrorCode] = frozenset(
+    {"provider_rate_limited", "provider_unavailable", "provider_timeout"}
+)
+_FINISH_REASONS: dict[str, FinishReason] = {
+    "stop": "stop",
+    "length": "length",
+    "content_filter": "content_filter",
+}
+
+
+def _error(code: ErrorCode, retry_after: float | None = None) -> AdapterError:
+    transient = code in _TRANSIENT
+    return AdapterError(
+        _MESSAGES[code],
+        code=code,
+        transient=transient,
+        retry_after=retry_after if transient else None,
+    )
+
+
+def _get(obj: Any, name: str) -> Any:
+    if obj is None:
+        return None
+    if isinstance(obj, Mapping):
+        return obj.get(name)
+    return getattr(obj, name, None)
+
+
+def _is_quota_exhausted(exc: Exception) -> bool:
+    """OpenAI reports an empty account as a 429 with error code ``insufficient_quota``."""
+    body = _get(exc, "body")
+    codes = {_get(body, "code"), _get(_get(body, "error"), "code")}
+    return "insufficient_quota" in codes or "insufficient_quota" in str(_get(exc, "message"))
+
+
+def _seconds_until(http_date: str, now: datetime) -> float | None:
+    """Seconds from ``now`` until an HTTP date (RFC 9110), at least 0; None if unparsable."""
+    try:
+        moment = parsedate_to_datetime(http_date)
+    except TypeError, ValueError:
+        return None
+    if moment.tzinfo is None:  # an HTTP date is always GMT
+        moment = moment.replace(tzinfo=UTC)
+    return max(0.0, (moment - now).total_seconds())
+
+
+def _retry_after(exc: Exception, now: datetime) -> float | None:
+    """Seconds from ``retry-after-ms``, or ``Retry-After`` as seconds or an HTTP date.
+
+    The gateway caps the wait (20 s); this only reads what the provider asked for.
+    """
+    headers = _get(_get(exc, "response"), "headers")
+    if headers is None:
+        return None
+    for name, scale in (("retry-after-ms", 0.001), ("retry-after", 1.0)):
+        value = headers.get(name)
+        if value is None:
+            continue
+        try:
+            seconds = float(value) * scale
+        except ValueError:
+            return _seconds_until(value, now) if name == "retry-after" else None
+        return seconds if seconds >= 0 else None
+    return None
+
+
+def map_exception(exc: Exception, *, now: datetime | None = None) -> AdapterError:
+    """A LiteLLM exception as a D10 error. Subclasses are checked before their bases."""
+    if isinstance(exc, errors.ContextWindowExceededError):
+        return _error("context_too_large")
+    if isinstance(exc, errors.ContentPolicyViolationError):
+        return _error("content_policy")
+    if isinstance(exc, errors.AuthenticationError):
+        return _error("provider_auth_failed")
+    if isinstance(exc, errors.PermissionDeniedError):
+        return _error("provider_permission_denied")
+    if isinstance(exc, errors.NotFoundError):
+        return _error("model_not_found")
+    if isinstance(exc, errors.RateLimitError):
+        if _is_quota_exhausted(exc):
+            return _error("provider_quota_exhausted")
+        return _error("provider_rate_limited", _retry_after(exc, now or datetime.now(UTC)))
+    if isinstance(exc, errors.Timeout):  # a subclass of APIConnectionError
+        return _error("provider_timeout")
+    if isinstance(
+        exc,
+        errors.APIConnectionError
+        | errors.InternalServerError
+        | errors.ServiceUnavailableError
+        | errors.BadGatewayError,
+    ):
+        return _error("provider_unavailable")
+    if isinstance(exc, errors.BadRequestError | errors.UnprocessableEntityError):
+        return _error("provider_bad_request")
+    if isinstance(exc, errors.APIError):
+        status = _get(exc, "status_code")
+        if isinstance(status, int) and status >= 500:
+            return _error("provider_unavailable")
+    return _error("internal_error")
+
+
+def _usage(raw: Any) -> Usage:
+    return Usage(
+        input_tokens=_get(raw, "prompt_tokens"),
+        output_tokens=_get(raw, "completion_tokens"),
+        total_tokens=_get(raw, "total_tokens"),
+        cached_input_tokens=_get(_get(raw, "prompt_tokens_details"), "cached_tokens"),
+        reasoning_tokens=_get(_get(raw, "completion_tokens_details"), "reasoning_tokens"),
+    )
+
+
+class _ProviderUsage:
+    """Follows the provider's own chunks as LiteLLM collects them, during the stream.
+
+    ``CustomStreamWrapper.chunks`` grows as chunks arrive; only the new part is
+    read on each step. Without that attribute usage stays unknown (None).
+    """
+
+    def __init__(self, stream: Any) -> None:
+        self._stream = stream
+        self._read = 0
+        self.latest: Usage | None = None
+
+    def update(self) -> bool:
+        """Reads new provider chunks. True if they carried usage that differs from before."""
+        raw_chunks = getattr(self._stream, "chunks", None)
+        if not isinstance(raw_chunks, list):
+            return False  # cannot tell: unknown rather than an estimate
+        found: Usage | None = None
+        for chunk in raw_chunks[self._read :]:
+            raw = _get(chunk, "usage")
+            if raw is not None:
+                found = _usage(raw)
+        self._read = len(raw_chunks)
+        if found is None or found == self.latest:
+            return False
+        self.latest = found
+        return True
+
+
+def provider_model(stream: Any) -> str | None:
+    """The model name in the provider's response, such as a dated snapshot name."""
+    model = getattr(stream, "_provider_response_model", None)
+    return model if isinstance(model, str) and model else None
+
+
+async def stream_completion(
+    *,
+    model: str,
+    request: LlmRequest,
+    api_key: str,
+    api_base: str,
+    options: Mapping[str, Any] | None = None,
+) -> AsyncGenerator[AdapterStreamEvent]:
+    """One streamed call. ``options`` are adapter-specific LiteLLM arguments."""
+    if not api_key.strip():
+        raise _error("provider_key_missing")
+    stream: Any = None
+    try:
+        stream = await litellm.acompletion(
+            model=model,
+            messages=[message.model_dump() for message in request.messages],
+            api_key=api_key,
+            api_base=api_base,
+            max_tokens=request.max_output_tokens,
+            stream=True,
+            stream_options={"include_usage": True},
+            num_retries=0,
+            max_retries=0,
+            **dict(options or {}),
+        )
+        finish: str | None = None
+        usage = _ProviderUsage(stream)
+        async for chunk in stream:
+            emitted = False
+            # Usage first: if the caller stops at this chunk's text, it is already recorded.
+            if usage.update() and usage.latest is not None:
+                yield UsageReport(usage=usage.latest)
+                emitted = True
+            for choice in _get(chunk, "choices") or []:
+                text = _get(_get(choice, "delta"), "content")
+                if text:
+                    yield TextDelta(text=text)
+                    emitted = True
+                finish = _get(choice, "finish_reason") or finish
+            if not emitted:
+                yield ProviderChunk()
+        if usage.update() and usage.latest is not None:  # a usage-only chunk at the very end
+            yield UsageReport(usage=usage.latest)
+        yield StreamEnd(
+            finish_reason=_FINISH_REASONS.get(finish or "", "other"),
+            model_reported=provider_model(stream),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        raise map_exception(exc) from None
+    finally:
+        close = getattr(stream, "aclose", None)
+        if close is not None:
+            with contextlib.suppress(Exception):  # best effort; the outcome is already known
+                await close()
+
+
+def capability_status(model: str) -> CapabilityStatus:
+    """``verified`` if LiteLLM's local model map knows the model (D11).
+
+    A model missing from the map is ``unverified`` and still allowed. A model the
+    map says cannot stream is refused: streaming is required.
+    """
+    try:
+        info = litellm.get_model_info(model)
+    except Exception:
+        return "unverified"
+    if info.get("supports_native_streaming") is False:
+        raise AdapterError("the model does not support streaming", code="provider_bad_request")
+    return "verified"

@@ -196,9 +196,43 @@ occur in the Linux container:
   and license audits flag it.
 - The checkpointer tests time out in `psycopg_pool` (`PoolTimeout`).
 - The two streaming tests fail because tiktoken tries to download `cl100k_base.tiktoken` from
-  `openaipublic.blob.core.windows.net`. The recording proxy refuses it, so nothing leaves.
+  `openaipublic.blob.core.windows.net`. The recording proxy refuses it, so nothing leaves. **Fixed in
+  REA-109**, see below.
 
-On Windows, use the container.
+On Windows, use the container for the import probes and the checkpointer tests.
+
+### tiktoken on a Windows host (REA-109)
+
+Versions: litellm 1.111.0, tiktoken 0.14.0, Python 3.14, Windows 11 Pro (10.0.26200).
+
+**Cause.** litellm bundles tiktoken's encoding files (`litellm/litellm_core_utils/tokenizers/`) and, on
+its first token count (`litellm_core_utils/default_encoding.py`, loaded lazily, not at `import litellm`),
+sets `TIKTOKEN_CACHE_DIR` to that folder, or to `CUSTOM_TIKTOKEN_CACHE_DIR` if it is set. tiktoken
+(`load.py`, `read_file_cached`) looks a file up under `sha1(url)` and checks its sha256 against a hash it
+expects. The **`win_amd64` wheel ships these files with CRLF line endings** (its `RECORD` lists 886 466,
+1 781 382 and 3 813 920 bytes for `p50k_base`, `cl100k_base` and `o200k_base`). The hash does not match,
+so tiktoken deletes the file from site-packages and downloads the original. The Linux and macOS wheels
+ship LF files, which match. LiteLLM's `stream_chunk_builder()` counts tokens, so streaming hits it.
+
+**Fix (M01 D2 amendment to M00 D10).** `backend/app/llm/offline.py`, applied before the first
+`import litellm`, copies each bundled file into a private temporary directory, turns CRLF into LF,
+checks tiktoken's sha256 and sets `CUSTOM_TIKTOKEN_CACHE_DIR` to that directory. A file that still does
+not match fails closed (`TokenizerDataError`); there is no download fallback. The bundled files are
+never modified. The spike's `spike/offline_env.py` uses the same code, and `without_offline_env` removes
+the variable too.
+
+**Results (2026-11-29):**
+
+| Where | Command | Result |
+|---|---|---|
+| Windows 11 Pro, host | `uv run --locked pytest tests/test_offline_env.py tests/test_litellm_offline.py tests/test_langchain_litellm.py` | **13 passed**, no socket or proxy attempt (the autouse guard fails a test on any) |
+| Windows 11 Pro, Docker Desktop, `--network none` | `run-contained-probes.sh pytest tests/test_offline_env.py tests/test_litellm_offline.py tests/test_langchain_litellm.py tests/test_imports.py tests/test_supply_chain.py` | **53 passed** |
+| macOS | not run | **deferred by developer decision (2026-11-29)**, as for REA-107. The macOS wheel ships LF files, so the copy is verified unchanged |
+| App, Windows host | `uv run pytest tests/unit` (`test_llm_offline.py`, `test_llm_litellm.py`) | pass; a loopback stream without provider usage makes LiteLLM count tokens locally with no download |
+
+The whole spike on the Windows host now gives 121 passed. The remaining failures are the two contrast
+probes, which fail by design outside containment; the two `pywin32` supply-chain audits; and the
+checkpointer tests, which need `APP_TEST_DATABASE_URL`.
 
 ## Checks
 

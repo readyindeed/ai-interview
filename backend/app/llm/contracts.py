@@ -1,16 +1,32 @@
-"""Provider-neutral request and result shapes for one LLM call.
+"""Provider-neutral shapes for one LLM call (M01 D9, D11).
 
-Kept deliberately small: M01 extends them (usage, streaming events) when those
-are first needed. The models are frozen, so a request cannot be re-pointed at
-another provider or model after it is built.
+The models are frozen, so a request cannot be re-pointed at another provider or
+model after it is built. A call streams ``LlmStreamEvent`` values:
+
+* ``TextDelta``: a piece of the answer, in order;
+* ``UsageReport``: token usage **as the provider reported it**, sent as soon as
+  it arrives, so a call that later fails or is cancelled keeps it. It can come
+  before the last text and, if the provider updates it, more than once: the
+  last one counts. LiteLLM can invent usage from a local token count when the
+  provider sends none; that estimate is never reported here (D13), so unknown
+  stays unknown;
+* ``StreamEnd``: the last event of a successful call.
+
+Adapters also yield ``ProviderChunk`` for a provider chunk that produced none of
+these (a role-only or finish-only chunk, for example). The gateway uses it only
+to reset its chunk timeouts and never passes it on.
 """
 
-from typing import Literal
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
 type Role = Literal["system", "user", "assistant"]
-type FinishReason = Literal["stop", "length", "error"]
+type Task = Literal["baseline_response"]
+type Profile = Literal["fast", "balanced", "quality"]
+type FinishReason = Literal["stop", "length", "content_filter", "other"]
 
 
 class _Contract(BaseModel):
@@ -22,14 +38,115 @@ class ChatMessage(_Contract):
     content: str
 
 
+class PromptRef(_Contract):
+    prompt_id: str = Field(min_length=1)
+    prompt_version: str = Field(min_length=1)
+
+
+class Correlation(_Contract):
+    """IDs that tie a call to its session, turn, HTTP request and parent execution."""
+
+    session_id: UUID | None = None
+    turn_id: UUID | None = None
+    request_id: str | None = None
+    parent_execution_id: UUID | None = None
+
+
+class ModelConfig(_Contract):
+    """The session's model per profile, frozen when the session is created (D11)."""
+
+    fast: str = Field(min_length=1)
+    balanced: str = Field(min_length=1)
+    quality: str = Field(min_length=1)
+
+    @classmethod
+    def single(cls, model: str) -> ModelConfig:
+        """The default configuration: one model for all three profiles."""
+        return cls(fast=model, balanced=model, quality=model)
+
+    def model_for(self, profile: Profile) -> str:
+        model: str = getattr(self, profile)
+        return model
+
+
 class LlmRequest(_Contract):
     provider: str = Field(min_length=1)
     model: str = Field(min_length=1)
     messages: list[ChatMessage] = Field(min_length=1)
+    task: Task
+    profile: Profile
+    max_output_tokens: int = Field(ge=1)
+    prompt_ref: PromptRef
+    correlation: Correlation = Correlation()
 
 
-class LlmResult(_Contract):
-    provider: str = Field(min_length=1)
-    model: str = Field(min_length=1)
-    text: str
+# --- Stream events -----------------------------------------------------------
+
+
+class Usage(_Contract):
+    """Token counts. ``None`` means unknown, never zero (D13)."""
+
+    input_tokens: int | None = Field(default=None, ge=0)
+    output_tokens: int | None = Field(default=None, ge=0)
+    cached_input_tokens: int | None = Field(default=None, ge=0)
+    reasoning_tokens: int | None = Field(default=None, ge=0)
+    total_tokens: int | None = Field(default=None, ge=0)
+
+
+class TextDelta(_Contract):
+    type: Literal["text_delta"] = "text_delta"
+    text: str = Field(min_length=1)
+
+
+class UsageReport(_Contract):
+    type: Literal["usage"] = "usage"
+    usage: Usage
+
+
+class StreamEnd(_Contract):
+    type: Literal["end"] = "end"
     finish_reason: FinishReason
+    # The model name the provider answered with, often a dated version.
+    model_reported: str | None = None
+
+
+class ProviderChunk(_Contract):
+    """Adapter to gateway only: the provider sent a chunk with no text or new usage."""
+
+    type: Literal["provider_chunk"] = "provider_chunk"
+
+
+type LlmStreamEvent = Annotated[TextDelta | UsageReport | StreamEnd, Field(discriminator="type")]
+# What an adapter yields: the public events plus ProviderChunk (see the module docstring).
+type AdapterStreamEvent = Annotated[
+    TextDelta | UsageReport | StreamEnd | ProviderChunk, Field(discriminator="type")
+]
+
+
+# --- Attempt metadata (persisted by M01-T06) -----------------------------------
+
+type AttemptStatus = Literal["succeeded", "failed", "cancelled"]
+
+
+class AttemptRecord(_Contract):
+    """One provider attempt, as the gateway saw it. Retries are separate records.
+
+    It never holds prompt text, answer text or credentials (D5).
+    """
+
+    attempt: int = Field(ge=1)
+    status: AttemptStatus
+    error_code: str | None = None
+    provider: str
+    adapter: str
+    model_requested: str
+    model_reported: str | None = None
+    task: Task
+    profile: Profile
+    prompt_ref: PromptRef
+    correlation: Correlation
+    usage: Usage | None = None
+    ttft_ms: float | None = None
+    latency_ms: float
+    started_at: datetime
+    finished_at: datetime

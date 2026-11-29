@@ -6,6 +6,10 @@ Code outside ``app.llm`` may import only ``app.llm.contracts``, ``errors``,
 not listed as a whole: the M02 workflow uses them outside ``app.llm``, and that
 boundary is decided there. Only their chat-model entry points are forbidden.
 
+Inside ``app.llm`` only ``app.llm.adapters.litellm_common`` may import a provider
+SDK (REA-34): it sets the offline environment before ``import litellm``, and an
+earlier import elsewhere would skip that.
+
 Limit: this is a static scan of ``import`` statements. Dynamic imports
 (``importlib.import_module``, ``__import__``) are not seen; code review covers them.
 """
@@ -20,6 +24,7 @@ import app
 APP_ROOT = Path(app.__file__).parent
 LLM_PACKAGE = "app.llm"
 PUBLIC_LLM_MODULES = frozenset({"contracts", "errors", "ports", "gateway"})
+SDK_IMPORTER = "app.llm.adapters.litellm_common"
 PROVIDER_SDK_ROOTS = frozenset(
     {
         "litellm",
@@ -69,16 +74,24 @@ def _is_within(name: str, root: str) -> bool:
     return name == root or name.startswith(f"{root}.")
 
 
+def _is_sdk(name: str) -> bool:
+    return any(_is_within(name, sdk) for sdk in PROVIDER_SDK_ROOTS)
+
+
 def boundary_violations(source: str, module_name: str, is_package: bool = False) -> list[str]:
+    names = _imported_names(source, module_name, is_package)
     if _is_within(module_name, LLM_PACKAGE):
-        return []  # adapters live inside app.llm and may import anything there
+        # Inside app.llm any app.llm module may be imported; SDKs only by one module.
+        if module_name == SDK_IMPORTER:
+            return []
+        return [name for name in names if _is_sdk(name)]
     violations = []
-    for name in _imported_names(source, module_name, is_package):
+    for name in names:
         if _is_within(name, LLM_PACKAGE):
             rest = name.removeprefix(LLM_PACKAGE).lstrip(".")
             if rest.split(".")[0] not in PUBLIC_LLM_MODULES:
                 violations.append(name)
-        elif any(_is_within(name, sdk) for sdk in PROVIDER_SDK_ROOTS):
+        elif _is_sdk(name):
             violations.append(name)
     return violations
 
@@ -86,7 +99,7 @@ def boundary_violations(source: str, module_name: str, is_package: bool = False)
 @pytest.mark.parametrize(
     "source",
     [
-        "from app.llm.contracts import ChatMessage, LlmRequest, LlmResult",
+        "from app.llm.contracts import ChatMessage, LlmRequest, LlmStreamEvent",
         "from app.llm.errors import LlmError",
         "from app.llm.ports import LlmAdapter",
         "from app.llm.gateway import LlmGateway",
@@ -131,9 +144,15 @@ def test_relative_imports_resolve_from_a_package_init() -> None:
     assert boundary_violations("from .llm import gateway", "app", is_package=True) == []
 
 
-def test_code_inside_app_llm_is_not_restricted() -> None:
+def test_code_inside_app_llm_may_import_any_app_llm_module() -> None:
     assert boundary_violations("from app.llm.fake import FakeLlmAdapter", "app.llm.gateway") == []
-    assert boundary_violations("import litellm", "app.llm.litellm_adapter") == []
+    assert boundary_violations("from app.llm.adapters.openai import X", "app.llm.gateway") == []
+
+
+def test_only_litellm_common_imports_a_provider_sdk() -> None:
+    assert boundary_violations("import litellm", SDK_IMPORTER) == []
+    assert boundary_violations("import litellm", "app.llm.adapters.openai") == ["litellm"]
+    assert boundary_violations("from openai import AsyncOpenAI", "app.llm.gateway") != []
 
 
 def test_app_code_respects_the_llm_boundary() -> None:

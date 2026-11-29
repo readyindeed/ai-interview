@@ -1,3 +1,12 @@
+# ruff: noqa: E402  # the offline environment must be set before the other imports
+# M00 D10: LiteLLM reads its offline switches at import time, and a test module
+# may import it while pytest collects. So the offline environment (and the
+# verified tiktoken cache, REA-109) is configured here, before any test module
+# is imported. tests/unit/test_llm_import_order.py checks this in a fresh process.
+from app.llm.offline import configure_offline_env
+
+configure_offline_env()
+
 import os
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager

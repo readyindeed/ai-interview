@@ -1,0 +1,8 @@
+schema_version: 1
+description: One successful baseline answer with provider-reported usage.
+streams:
+  - events:
+      - text: "Thanks. "
+      - text: "Let's start with the requirements: who uses the URL shortener?"
+      - usage: {input_tokens: 412, output_tokens: 15, total_tokens: 427}
+      - end: {finish_reason: stop, model_reported: fake-model}

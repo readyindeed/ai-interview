@@ -10,6 +10,9 @@ dependencies = [
     "alembic>=1.20.1,<2",
     "asyncpg>=0.32.0,<1",
     "fastapi>=0.165.0,<1",
+    # Exact pin (M00 D10, M01 D2 amendment of 2026-11-29). Never 1.107.0, 1.82.7
+    # or 1.82.8. tests/unit/test_supply_chain.py checks the pin and the lock.
+    "litellm==1.111.0",
     "pydantic>=2.14.4,<3",
     "pydantic-settings>=2.16.3,<3",
     "pyyaml>=6.0.4,<7",
@@ -36,6 +39,17 @@ packages = ["backend/app"]
 
 [tool.uv]
 required-version = ">=0.13,<0.14"
+# The 7-day rule (AGENTS.md §8) for every resolved package, transitive ones
+# included: nothing uploaded after this time is locked. Move it forward
+# deliberately, at least 7 days behind the day of the change.
+exclude-newer = "2026-11-22T00:00:00Z"
+# Younger releases, each for one exact version only. A package cutoff admits
+# every release up to its time, so tests/unit/test_supply_chain.py also pins
+# the exempted version.
+# - httpx 0.29.0 (2026-11-26): M00 D3, approved by the user on 2026-11-27.
+# - litellm 1.111.0 (2026-11-25 01:41 UTC): security fix, GHSA-w5h5-479w-p5hx;
+#   approved for the app on 2026-11-29 (M01 D2 amendment).
+exclude-newer-package = { httpx = "2026-11-27T00:00:00Z", litellm = "2026-11-25T02:00:00Z" }
 
 [tool.ruff]
 target-version = "py314"
