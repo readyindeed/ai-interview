@@ -54,7 +54,17 @@ services:
 
   app:
     build: *app-build
-    environment: *app-environment
+    environment:
+      <<: *app-environment
+      # LLM settings and provider keys (M01-T03), for the app only (migrate
+      # needs none), passed only when set. An empty value in .env means unset.
+      # Like the database password, keys passed this way are visible to anyone
+      # who can run `docker inspect` on this machine.
+      APP_LLM_ADAPTER:
+      APP_OPENAI_MODEL:
+      APP_OPENAI_API_KEY:
+      APP_BASETEN_API_KEY:
+      APP_BASETEN_MODEL:
     depends_on:
       migrate:
         condition: service_completed_successfully

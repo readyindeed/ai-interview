@@ -27,6 +27,8 @@ type Role = Literal["system", "user", "assistant"]
 type Task = Literal["baseline_response"]
 type Profile = Literal["fast", "balanced", "quality"]
 type FinishReason = Literal["stop", "length", "content_filter", "other"]
+# D11: ``verified`` when LiteLLM's local model map knows the model; checked locally, no network.
+type CapabilityStatus = Literal["verified", "unverified"]
 
 
 class _Contract(BaseModel):

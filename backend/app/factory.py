@@ -17,7 +17,7 @@ from app.api.errors import install_error_handlers
 from app.api.frontend import install_frontend
 from app.config import Settings
 from app.content.loader import CONTENT_DIR, ScenarioContentError, load_catalog
-from app.observability.logging import configure_logging
+from app.observability.logging import configure_logging, register_settings_secrets
 from app.observability.middleware import RequestIdMiddleware
 from app.persistence.database import build_engine, build_sessionmaker, safe_url
 from app.persistence.readiness import DatabaseReadiness, read_script_head
@@ -25,6 +25,8 @@ from app.readiness import ReadinessCheck
 from app.security.headers import SecurityHeadersMiddleware
 from app.security.host import HostMiddleware
 from app.security.origin import OriginMiddleware
+from app.settings import router as settings_router
+from app.settings.credentials import CredentialStore
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -86,6 +88,9 @@ def create_app(
     ``content_dir`` holds ``scenarios/``; the lifespan loads it, so building the
     app reads no files."""
     configure_logging(settings)
+    # Before anything can log: the database URL, its password and the env keys
+    # are scrubbed from every log line from here on (REA-108).
+    register_settings_secrets(settings)
     app = FastAPI(
         title="AI Interview Platform",
         lifespan=lifespan,
@@ -98,10 +103,15 @@ def create_app(
     app.state.settings = settings
     app.state.readiness_check = readiness_check
     app.state.content_dir = content_dir
+    # UI keys live here, in this app instance's memory only (M01-T03).
+    app.state.credentials = CredentialStore(
+        {"openai": settings.openai_api_key, "baseten": settings.baseten_api_key}
+    )
 
     install_error_handlers(app)
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(scenarios.router, prefix=API_PREFIX)
+    app.include_router(settings_router.router, prefix=API_PREFIX)
     if settings.static_dir is not None:
         install_frontend(app, settings.static_dir)
     # Each add_middleware call wraps the ones before it, so the last one added is

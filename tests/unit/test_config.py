@@ -116,3 +116,53 @@ def test_wildcard_from_the_environment_fails_at_startup(monkeypatch: pytest.Monk
     monkeypatch.setenv("APP_ALLOWED_ORIGINS", '["*"]')
     with pytest.raises(ValidationError):
         get_settings()
+
+
+# --- Provider keys and models (M01-T03) -------------------------------------------
+
+PROVIDER_KEY = "SENTINEL-provider-key-0123456789abcdef"
+
+
+def test_provider_keys_are_read_from_the_environment_and_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.setenv("APP_OPENAI_API_KEY", PROVIDER_KEY)
+    monkeypatch.setenv("APP_BASETEN_API_KEY", PROVIDER_KEY + "-b")
+    monkeypatch.setenv("APP_BASETEN_MODEL", "org/model-x")
+    settings = get_settings()
+    assert settings.openai_api_key is not None
+    assert settings.openai_api_key.get_secret_value() == PROVIDER_KEY
+    assert settings.baseten_api_key is not None
+    assert settings.baseten_model == "org/model-x"
+    for text in (repr(settings), str(settings.model_dump()), settings.model_dump_json()):
+        assert PROVIDER_KEY not in text
+
+
+def test_provider_keys_and_the_baseten_model_default_to_unset(settings: Settings) -> None:
+    assert settings.openai_api_key is None
+    assert settings.baseten_api_key is None
+    assert settings.baseten_model is None, "no default until the REA-39 result is approved"
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_empty_placeholders_from_env_example_mean_unset(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """Compose passes ``APP_OPENAI_API_KEY=`` from ``.env`` as an empty string."""
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    for name in ("APP_OPENAI_API_KEY", "APP_BASETEN_API_KEY", "APP_BASETEN_MODEL"):
+        monkeypatch.setenv(name, value)
+    settings = get_settings()
+    assert settings.openai_api_key is None
+    assert settings.baseten_api_key is None
+    assert settings.baseten_model is None
+
+
+def test_validation_error_does_not_echo_a_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.setenv("APP_OPENAI_API_KEY", PROVIDER_KEY)
+    monkeypatch.setenv("APP_LLM_ADAPTER", "nonsense")
+    with pytest.raises(ValidationError) as excinfo:
+        get_settings()
+    assert PROVIDER_KEY not in str(excinfo.value)

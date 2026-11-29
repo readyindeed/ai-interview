@@ -14,7 +14,7 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 | `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord` | yes |
 | `errors.py` | `LlmError` with a D10 `code`, `retryable`, `user_action`, `transient`, `retry_after`; the code table `ERROR_TABLE`; `ProviderMismatchError`; `AdapterError` | yes |
 | `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator) | yes |
-| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records. `create_gateway(...)` builds one per session | yes |
+| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records. `create_gateway(...)` builds one per session; `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
 | `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
 | `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109) | no |
 | `adapters/litellm_common.py` | The only `import litellm`: streaming loop, exception mapping, capability check | no |
@@ -79,7 +79,9 @@ provider's error text can echo prompt content, so it is dropped. Unexpected exce
 
 ## Keys
 
-The adapter asks its `key_provider` for the key on every call (M01-T03 supplies the in-memory store).
+The adapter asks its `key_provider` for the key on every call. In the app that is
+`app.state.credentials.key_provider(provider)` (`app/settings/credentials.py`): a key entered in the UI
+(memory only) first, then the env key.
 An empty or blank key raises `provider_key_missing` before any call: LiteLLM would otherwise fall back
 to `OPENAI_API_KEY`. The base URL is passed explicitly, so `OPENAI_API_BASE` cannot redirect calls.
 
@@ -92,7 +94,7 @@ fixtures in `tests/fixtures/llm_streams/`. In fake mode LiteLLM is never importe
 
 ## Where later milestones plug in
 
-- **M01-T03** supplies `key_provider`; **M01-T06** persists `AttemptRecord`s and adds cost.
+- **M01-T06** persists `AttemptRecord`s and adds cost.
 - **M01-T10** adds the Baseten adapter on `litellm_common` (it needs
   `allowed_openai_params=["max_retries"]`, see REA-39).
 - **M02** LangGraph nodes call `LlmGateway.stream`; they never call LiteLLM or LangChain chat models

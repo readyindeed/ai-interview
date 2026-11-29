@@ -39,7 +39,7 @@ import contextlib
 from collections.abc import AsyncGenerator, Mapping
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from typing import Any, Literal
+from typing import Any
 
 from app.llm.offline import configure_offline_env
 
@@ -48,8 +48,15 @@ configure_offline_env()
 import litellm  # noqa: E402  # only after the offline environment is set
 from litellm import exceptions as errors  # noqa: E402
 
+from app.observability.logging import route_library_loggers  # noqa: E402
+
+# The import just gave LiteLLM's loggers their own (unredacted) handler; send
+# them through the app's redaction step instead.
+route_library_loggers()
+
 from app.llm.contracts import (  # noqa: E402
     AdapterStreamEvent,
+    CapabilityStatus,
     FinishReason,
     LlmRequest,
     ProviderChunk,
@@ -59,8 +66,6 @@ from app.llm.contracts import (  # noqa: E402
     UsageReport,
 )
 from app.llm.errors import AdapterError, ErrorCode  # noqa: E402
-
-type CapabilityStatus = Literal["verified", "unverified"]
 
 _MESSAGES: dict[ErrorCode, str] = {
     "provider_key_missing": "no API key is configured for this provider",

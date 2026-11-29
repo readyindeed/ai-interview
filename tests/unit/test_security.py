@@ -6,7 +6,7 @@ them. The mutation route exists only in these tests; production has none in M00.
 
 import json
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterable, Iterator
 from typing import Any
 
 import httpx
@@ -445,12 +445,35 @@ async def test_route_cannot_weaken_the_security_headers(env: Environment) -> Non
 # --- Production surface ------------------------------------------------------------
 
 
+def _api_routes(routes: Iterable[Any], prefix: str = "") -> Iterator[tuple[str, str]]:
+    """Every ``(method, path)`` the app serves.
+
+    Since FastAPI 0.165, ``app.routes`` holds a wrapper per included router, not
+    the ``APIRoute`` objects; the wrapper keeps the router in ``original_router``
+    and the prefix in ``include_context``. Walking only ``APIRoute`` instances
+    at the top level would see nothing.
+    """
+    for route in routes:
+        if isinstance(route, APIRoute):
+            for method in route.methods:
+                yield method, prefix + route.path
+        elif hasattr(route, "original_router"):
+            inner_prefix = prefix + route.include_context.prefix
+            yield from _api_routes(route.original_router.routes, inner_prefix)
+
+
+# The only state-changing routes, and only with the D7 checks (M01-T03 contract).
+APPROVED_MUTATIONS = {
+    ("PUT", "/api/settings/providers/{provider}/key"),
+    ("DELETE", "/api/settings/providers/{provider}/key"),
+}
+
+
 @pytest.mark.parametrize("env_name", ENVIRONMENTS)
-def test_production_app_has_no_mutation_route(env_name: Environment) -> None:
+def test_production_app_has_only_the_approved_mutation_routes(env_name: Environment) -> None:
     settings = Settings(env=env_name, database_url=SENTINEL_DATABASE_URL)  # type: ignore[arg-type]
-    app = create_app(settings)
-    methods = {
-        method for route in app.routes if isinstance(route, APIRoute) for method in route.methods
-    }
-    assert methods <= {"GET", "HEAD"}
-    assert not any(isinstance(r, APIRoute) and "__test__" in r.path for r in app.routes)
+    routes = set(_api_routes(create_app(settings).routes))
+    assert ("GET", "/api/health") in routes, "the walk must see the real routes"
+    mutations = {(m, p) for m, p in routes if m not in {"GET", "HEAD"}}
+    assert mutations == APPROVED_MUTATIONS
+    assert not any("__test__" in path for _, path in routes)
