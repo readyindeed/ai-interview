@@ -1,0 +1,13 @@
+# Build context for spikes/llm-compat/Dockerfile (the repository root). Only what
+# the spike needs; never local environments, secrets or git metadata.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!backend/
+!spikes/llm-compat/
+**/.venv
+**/__pycache__
+**/*_cache
+**/.env*
