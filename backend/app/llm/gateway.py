@@ -1,32 +1,319 @@
-"""The single entry point for runtime AI inference (minimal M00 version).
+"""The single entry point for runtime AI inference (M01 D9, D10).
 
-One gateway serves one interview session and its one selected provider.
-It never retries, never falls back to another provider and never swaps the
-model: the request reaches the adapter exactly as the caller built it, and a
-result from any other provider is rejected rather than returned.
-Retries, model profiles and usage recording arrive in M01.
+One gateway serves one interview session and its one selected provider and
+``ModelConfig``. What it adds on top of the adapter:
+
+* **Isolation.** A request for another provider, or for a model or profile other
+  than the session's, is rejected before any call. Nothing is rerouted, no model
+  is swapped and there is no fallback provider.
+* **Retries.** Transient failures are retried per ``RetryPolicy``, but only until
+  the first ``TextDelta`` reaches the caller. After that an error becomes
+  ``stream_interrupted``: retrying then would repeat text the user already saw.
+* **Timeouts** (``asyncio.timeout``): to the first chunk, between chunks, and in
+  total per attempt. They are measured on the provider's chunks: adapters yield
+  ``ProviderChunk`` for a chunk without text, which resets the timer and is
+  never passed on, so a provider that sends role or keep-alive chunks before
+  its first text does not time out. Each maps to ``provider_timeout``. Before any text it is
+  transient (retried); after text it is not.
+* **Attempt metadata.** Every attempt, including failed, cancelled and retried
+  ones, is passed to the ``recorder`` callback as an ``AttemptRecord``
+  (M01-T06 persists it). The record is written even when the caller is
+  cancelled (``asyncio.shield``); a failing recorder is logged, never fatal.
+
+The adapter's stream is always closed (``aclosing``), also on cancellation and
+when the caller stops reading early. ``CancelledError`` is never swallowed.
+
+``create_gateway`` builds the gateway for a session from the settings:
+``APP_LLM_ADAPTER=fake`` serves the provider with ``FakeLlmAdapter`` (D15).
 """
 
-from app.llm.contracts import LlmRequest, LlmResult
-from app.llm.errors import ProviderMismatchError
+import asyncio
+import random
+import time
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
+from contextlib import aclosing
+from dataclasses import dataclass
+from datetime import UTC, datetime
+
+import structlog
+
+from app.config import Settings
+from app.llm.contracts import (
+    AdapterStreamEvent,
+    AttemptRecord,
+    AttemptStatus,
+    ChatMessage,
+    Correlation,
+    LlmRequest,
+    LlmStreamEvent,
+    ModelConfig,
+    PromptRef,
+    ProviderChunk,
+    StreamEnd,
+    Task,
+    TextDelta,
+    Usage,
+    UsageReport,
+)
+from app.llm.errors import LlmError, ProviderMismatchError
+from app.llm.fake import FakeLlmAdapter, ScriptEntry
 from app.llm.ports import LlmAdapter
+from app.llm.profiles import profile_for
+from app.llm.retry import RetryPolicy
+
+logger = structlog.get_logger(__name__)
+
+DEFAULT_MAX_OUTPUT_TOKENS = 1024  # D11
+SUPPORTED_PROVIDERS = ("openai", "baseten")  # D11; M07 adds anthropic and gemini
+
+type AttemptRecorder = Callable[[AttemptRecord], Awaitable[None]]
+type KeyProvider = Callable[[], str | None]
+
+
+@dataclass(frozen=True)
+class Timeouts:
+    first_chunk_seconds: float = 45
+    idle_seconds: float = 30
+    total_seconds: float = 120
+
+
+DEFAULT_RETRY_POLICY = RetryPolicy()
+DEFAULT_TIMEOUTS = Timeouts()
+
+
+@dataclass
+class _Attempt:
+    """What one attempt has seen so far; becomes an ``AttemptRecord``."""
+
+    number: int
+    started_clock: float
+    started_at: datetime
+    status: AttemptStatus = "failed"
+    error_code: str | None = None
+    text_seen: bool = False
+    ttft_ms: float | None = None
+    usage: Usage | None = None
+    model_reported: str | None = None
 
 
 class LlmGateway:
-    def __init__(self, session_provider: str, adapter: LlmAdapter) -> None:
+    def __init__(
+        self,
+        session_provider: str,
+        adapter: LlmAdapter,
+        *,
+        model_config: ModelConfig,
+        recorder: AttemptRecorder | None = None,
+        retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
+        timeouts: Timeouts = DEFAULT_TIMEOUTS,
+        sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
+        clock: Callable[[], float] = time.monotonic,
+        rand: Callable[[], float] = random.random,  # backoff jitter, not cryptography
+    ) -> None:
         if adapter.provider != session_provider:
             raise ProviderMismatchError(expected=session_provider, actual=adapter.provider)
         self._session_provider = session_provider
         self._adapter = adapter
+        self._model_config = model_config
+        self._recorder = recorder
+        self._retry_policy = retry_policy
+        self._timeouts = timeouts
+        self._sleep = sleep
+        self._clock = clock
+        self._rand = rand
 
     @property
     def session_provider(self) -> str:
         return self._session_provider
 
-    async def invoke(self, request: LlmRequest) -> LlmResult:
+    @property
+    def adapter_name(self) -> str:
+        return self._adapter.name
+
+    def build_request(
+        self,
+        *,
+        task: Task,
+        messages: list[ChatMessage],
+        prompt_ref: PromptRef,
+        correlation: Correlation | None = None,
+        max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+    ) -> LlmRequest:
+        """A request for this session: its provider, the task's profile and that profile's model."""
+        profile = profile_for(task)
+        return LlmRequest(
+            provider=self._session_provider,
+            model=self._model_config.model_for(profile),
+            messages=messages,
+            task=task,
+            profile=profile,
+            max_output_tokens=max_output_tokens,
+            prompt_ref=prompt_ref,
+            correlation=correlation or Correlation(),
+        )
+
+    def _check(self, request: LlmRequest) -> None:
         if request.provider != self._session_provider:
             raise ProviderMismatchError(expected=self._session_provider, actual=request.provider)
-        result = await self._adapter.invoke(request)
-        if result.provider != self._session_provider:
-            raise ProviderMismatchError(expected=self._session_provider, actual=result.provider)
-        return result
+        if request.profile != profile_for(request.task) or request.model != (
+            self._model_config.model_for(request.profile)
+        ):
+            raise LlmError(
+                "the request's model or profile does not match the session's configuration",
+                code="internal_error",
+                retryable=False,
+            )
+
+    async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmStreamEvent]:
+        """Stream the call, retrying transient failures until the first text delta.
+
+        Iterate it inside ``async with contextlib.aclosing(gateway.stream(...))``:
+        if the caller is cancelled while it handles an event, the stream (and the
+        provider's HTTP stream) is then closed and the attempt recorded at once,
+        not later when the event loop finalizes the abandoned generator.
+        """
+        self._check(request)
+        first_started = self._clock()
+        number = 0
+        while True:
+            number += 1
+            attempt = _Attempt(number, self._clock(), datetime.now(UTC))
+            try:
+                # aclosing: if the caller stops reading, the attempt (and the
+                # adapter stream inside it) is closed now, not at garbage collection.
+                async with aclosing(self._run_attempt(request, attempt)) as events:
+                    async for event in events:
+                        yield event
+                return
+            except LlmError as error:
+                if attempt.text_seen:
+                    raise
+                delay = self._retry_policy.next_delay(
+                    number, error, elapsed=self._clock() - first_started, rand=self._rand
+                )
+                if delay is None:
+                    raise
+                await self._sleep(delay)
+
+    async def _run_attempt(
+        self, request: LlmRequest, attempt: _Attempt
+    ) -> AsyncGenerator[LlmStreamEvent]:
+        try:
+            async with (
+                aclosing(self._adapter.stream(request)) as raw,
+                aclosing(self._with_timeouts(raw, attempt)) as events,
+            ):
+                async for event in events:
+                    if isinstance(event, ProviderChunk):
+                        continue  # it only reset the chunk timeouts; never passed on
+                    if isinstance(event, TextDelta) and not attempt.text_seen:
+                        attempt.text_seen = True
+                        attempt.ttft_ms = (self._clock() - attempt.started_clock) * 1000
+                    elif isinstance(event, UsageReport):
+                        attempt.usage = event.usage
+                    elif isinstance(event, StreamEnd):
+                        attempt.model_reported = event.model_reported
+                    yield event
+            attempt.status = "succeeded"
+        except asyncio.CancelledError, GeneratorExit:
+            attempt.status = "cancelled"
+            raise
+        except LlmError as error:
+            if attempt.text_seen and error.code != "provider_timeout":
+                attempt.error_code = "stream_interrupted"
+                raise LlmError(
+                    "the provider stream was interrupted", code="stream_interrupted"
+                ) from None
+            attempt.error_code = error.code
+            raise
+        except Exception:
+            # Never let unknown exception text (it may hold provider output) escape.
+            attempt.error_code = "internal_error"
+            logger.exception("llm_adapter_unexpected_error", attempt=attempt.number)
+            raise LlmError("unexpected error in the LLM adapter", code="internal_error") from None
+        finally:
+            await self._record(request, attempt)
+
+    async def _with_timeouts(
+        self, events: AsyncIterator[AdapterStreamEvent], attempt: _Attempt
+    ) -> AsyncGenerator[AdapterStreamEvent]:
+        loop = asyncio.get_running_loop()
+        total_deadline = loop.time() + self._timeouts.total_seconds
+        first = True
+        while True:
+            per_chunk = self._timeouts.first_chunk_seconds if first else self._timeouts.idle_seconds
+            try:
+                async with asyncio.timeout(
+                    min(loop.time() + per_chunk, total_deadline) - loop.time()
+                ):
+                    event = await anext(events)
+            except StopAsyncIteration:
+                return
+            except TimeoutError:
+                raise LlmError(
+                    "the provider did not answer in time",
+                    code="provider_timeout",
+                    transient=not attempt.text_seen,
+                ) from None
+            first = False
+            yield event
+
+    async def _record(self, request: LlmRequest, attempt: _Attempt) -> None:
+        if self._recorder is None:
+            return
+        record = AttemptRecord(
+            attempt=attempt.number,
+            status=attempt.status,
+            error_code=attempt.error_code,
+            provider=request.provider,
+            adapter=self._adapter.name,
+            model_requested=request.model,
+            model_reported=attempt.model_reported,
+            task=request.task,
+            profile=request.profile,
+            prompt_ref=request.prompt_ref,
+            correlation=request.correlation,
+            usage=attempt.usage,
+            ttft_ms=attempt.ttft_ms,
+            latency_ms=(self._clock() - attempt.started_clock) * 1000,
+            started_at=attempt.started_at,
+            finished_at=datetime.now(UTC),
+        )
+        try:
+            # Shielded: a cancelled turn must still record its attempt (D6).
+            await asyncio.shield(self._recorder(record))
+        except Exception:
+            logger.warning("llm_attempt_record_failed", attempt=attempt.number, exc_info=True)
+
+
+def create_gateway(
+    *,
+    settings: Settings,
+    provider: str,
+    model_config: ModelConfig,
+    key_provider: KeyProvider,
+    recorder: AttemptRecorder | None = None,
+    fake_script: Iterable[ScriptEntry] | None = None,
+) -> LlmGateway:
+    """The gateway for one session.
+
+    ``key_provider`` is called before every provider call (M01-T03 supplies the
+    in-memory credential store). In fake mode (``APP_LLM_ADAPTER=fake``) the
+    provider is served by ``FakeLlmAdapter`` playing ``fake_script``; LiteLLM is
+    then never imported.
+    """
+    if provider not in SUPPORTED_PROVIDERS:
+        raise ValueError(f"unsupported provider {provider!r}")
+    adapter: LlmAdapter
+    if settings.llm_adapter == "fake":
+        if fake_script is None:
+            raise ValueError("fake mode needs a fake script")
+        adapter = FakeLlmAdapter(provider, script=fake_script)
+    elif provider == "openai":
+        # Imported here, so fake mode and code that never calls a provider do not load LiteLLM.
+        from app.llm.adapters.openai import OpenAIAdapter
+
+        adapter = OpenAIAdapter(key_provider=key_provider)
+    else:
+        raise ValueError(f"no LiteLLM adapter for provider {provider!r} yet (Baseten: M01-T10)")
+    return LlmGateway(provider, adapter, model_config=model_config, recorder=recorder)

@@ -1,133 +1,152 @@
-"""``FakeLlmAdapter``: deterministic scripted replay, used only by tests.
+"""The scripted fake adapter and its YAML fixtures (M01 D15)."""
 
-The ``no_outbound`` guard is active for every test here (``tests/unit/conftest.py``).
-"""
+from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
-from app.llm.contracts import ChatMessage, LlmRequest, LlmResult
+from app.llm.contracts import (
+    ChatMessage,
+    LlmRequest,
+    LlmStreamEvent,
+    PromptRef,
+    ProviderChunk,
+    StreamEnd,
+    TextDelta,
+    Usage,
+    UsageReport,
+)
 from app.llm.errors import AdapterError, LlmError, ProviderMismatchError
-from app.llm.fake import FakeLlmAdapter
+from app.llm.fake import (
+    FakeLlmAdapter,
+    FakePause,
+    FakeStream,
+    load_stream_fixture,
+    parse_stream_fixture,
+)
 
-# Recognisable request content: it must never appear in error messages.
-PRIVATE_CONTENT = "SENTINEL-candidate-answer-91c2"
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "llm_streams"
 
 
-def _request(content: str = "hello", model: str = "fake-model") -> LlmRequest:
+def _request(provider: str = "openai") -> LlmRequest:
     return LlmRequest(
-        provider="fake", model=model, messages=[ChatMessage(role="user", content=content)]
+        provider=provider,
+        model="gpt-5.4-mini",
+        messages=[ChatMessage(role="user", content="hi")],
+        task="baseline_response",
+        profile="balanced",
+        max_output_tokens=64,
+        prompt_ref=PromptRef(prompt_id="baseline/interviewer", prompt_version="1"),
     )
 
 
-def _result(text: str) -> LlmResult:
-    return LlmResult(provider="fake", model="fake-model", text=text, finish_reason="stop")
+async def _collect(adapter: FakeLlmAdapter, request: LlmRequest) -> list[LlmStreamEvent]:
+    return [event async for event in adapter.stream(request)]
 
 
-def test_provider_is_always_fake() -> None:
-    assert FakeLlmAdapter(script=[]).provider == "fake"
-    assert FakeLlmAdapter(provider="fake", script=[]).provider == "fake"
-
-
-@pytest.mark.parametrize("provider", ["openai", "baseten", "anthropic", "gemini", "", "FAKE"])
-def test_cannot_pretend_to_be_another_provider(provider: str) -> None:
-    with pytest.raises(ValueError, match="fake"):
-        FakeLlmAdapter(provider=provider, script=[])
-
-
-def test_provider_is_read_only() -> None:
-    adapter = FakeLlmAdapter(script=[])
-    with pytest.raises(AttributeError):
-        adapter.provider = "openai"  # type: ignore[misc]
-
-
-def test_scripted_results_must_also_be_fake() -> None:
-    disguised = LlmResult(provider="openai", model="gpt", text="t", finish_reason="stop")
-    with pytest.raises(ValueError, match="fake"):
-        FakeLlmAdapter(script=[_result("ok"), disguised])
-
-
-def test_script_steps_must_be_results_or_llm_errors() -> None:
-    with pytest.raises(TypeError):
-        FakeLlmAdapter(script=[RuntimeError("not an LlmError")])  # type: ignore[list-item]
-
-
-async def test_rejects_a_request_for_another_provider_without_using_a_step() -> None:
-    adapter = FakeLlmAdapter(script=[_result("ok")])
-    misrouted = LlmRequest(
-        provider="openai", model="gpt", messages=[ChatMessage(role="user", content="x")]
+async def test_streams_ordered_deltas_then_stream_end() -> None:
+    adapter = FakeLlmAdapter(
+        "openai", script=[FakeStream.ok("a", "b", usage=Usage(output_tokens=2))]
     )
+    events = await _collect(adapter, _request())
+    assert events == [
+        TextDelta(text="a"),
+        TextDelta(text="b"),
+        UsageReport(usage=Usage(output_tokens=2)),
+        StreamEnd(finish_reason="stop", model_reported="fake-model"),
+    ]
+
+
+async def test_answers_for_its_provider_and_is_always_named_fake() -> None:
+    adapter = FakeLlmAdapter("openai", script=[])
+    assert (adapter.provider, adapter.name) == ("openai", "fake")
+
+
+async def test_refuses_a_request_for_another_provider() -> None:
+    adapter = FakeLlmAdapter("openai", script=[FakeStream.ok("x")])
     with pytest.raises(ProviderMismatchError):
-        await adapter.invoke(misrouted)
-    assert adapter.requests == (misrouted,)
-    assert (await adapter.invoke(_request())).text == "ok"
+        await _collect(adapter, _request("baseten"))
 
 
-async def test_replays_scripted_results_in_order() -> None:
-    adapter = FakeLlmAdapter(script=[_result("first"), _result("second")])
-    assert (await adapter.invoke(_request())).text == "first"
-    assert (await adapter.invoke(_request())).text == "second"
-
-
-@pytest.mark.parametrize("kind", ["transient", "permanent", "invalid_request"])
-async def test_raises_scripted_errors_in_place(kind: str) -> None:
-    scripted = LlmError("scripted failure", kind=kind)  # type: ignore[arg-type]
-    adapter = FakeLlmAdapter(script=[scripted, _result("after the error")])
-
+async def test_an_error_entry_is_raised_before_any_event() -> None:
+    error = AdapterError("busy", code="provider_unavailable", transient=True)
+    adapter = FakeLlmAdapter("openai", script=[error])
     with pytest.raises(LlmError) as raised:
-        await adapter.invoke(_request())
-    assert raised.value is scripted
-    assert raised.value.kind == kind
-    # The error consumed its step; the script continues with the next one.
-    assert (await adapter.invoke(_request())).text == "after the error"
+        await _collect(adapter, _request())
+    assert raised.value is error
 
 
-async def test_exhausted_script_raises_adapter_error_without_request_content() -> None:
-    adapter = FakeLlmAdapter(script=[_result("only one")])
-    await adapter.invoke(_request())
-
-    with pytest.raises(AdapterError) as raised:
-        await adapter.invoke(_request(content=PRIVATE_CONTENT, model=PRIVATE_CONTENT))
-    assert raised.value.kind == "permanent"
-    assert "exhausted" in str(raised.value)
-    assert PRIVATE_CONTENT not in str(raised.value)
-    assert PRIVATE_CONTENT not in repr(raised.value)
-
-
-async def test_empty_script_is_exhausted_on_the_first_call() -> None:
-    with pytest.raises(AdapterError):
-        await FakeLlmAdapter(script=[]).invoke(_request())
-
-
-async def test_records_every_request_in_order_including_failed_ones() -> None:
-    adapter = FakeLlmAdapter(script=[_result("ok"), LlmError("boom", kind="transient")])
-    first, second, third = _request("one"), _request("two"), _request("three")
-
-    await adapter.invoke(first)
+async def test_an_error_step_is_raised_mid_stream() -> None:
+    error = AdapterError("cut", code="provider_unavailable", transient=True)
+    adapter = FakeLlmAdapter("openai", script=[FakeStream((TextDelta(text="a"), error))])
+    seen: list[LlmStreamEvent] = []
     with pytest.raises(LlmError):
-        await adapter.invoke(second)
-    with pytest.raises(AdapterError):
-        await adapter.invoke(third)
-
-    assert adapter.requests == (first, second, third)
-
-
-async def test_recorded_requests_do_not_change_when_the_caller_mutates_its_list() -> None:
-    messages = [ChatMessage(role="user", content="original")]
-    request = LlmRequest(provider="fake", model="fake-model", messages=messages)
-    adapter = FakeLlmAdapter(script=[_result("ok")])
-
-    await adapter.invoke(request)
-    messages.append(ChatMessage(role="user", content="added later"))
-    request.messages.append(ChatMessage(role="user", content="added later"))
-
-    assert [m.content for m in adapter.requests[0].messages] == ["original"]
+        async for event in adapter.stream(_request()):
+            seen.append(event)
+    assert seen == [TextDelta(text="a")]
+    assert adapter.closed_streams == 1
 
 
-async def test_script_is_copied_at_construction() -> None:
-    script: list[LlmResult | LlmError] = [_result("ok")]
-    adapter = FakeLlmAdapter(script=script)
-    script.append(_result("sneaked in"))
+async def test_an_exhausted_script_raises() -> None:
+    adapter = FakeLlmAdapter("openai", script=[])
+    with pytest.raises(AdapterError, match="exhausted"):
+        await _collect(adapter, _request())
 
-    await adapter.invoke(_request())
-    with pytest.raises(AdapterError):
-        await adapter.invoke(_request())
+
+async def test_records_every_request() -> None:
+    adapter = FakeLlmAdapter("openai", script=[FakeStream.ok("x")])
+    await _collect(adapter, _request())
+    assert adapter.requests == (_request(),)
+
+
+def test_loads_every_fixture() -> None:
+    files = sorted(FIXTURES.glob("*.yaml"))
+    assert files
+    for path in files:
+        assert load_stream_fixture(path), path.name
+
+
+def test_fixture_steps_become_events_errors_and_pauses() -> None:
+    script = parse_stream_fixture(
+        {
+            "schema_version": 1,
+            "streams": [
+                {"events": [{"text": "a"}, {"pause": 0.5}, {"end": {"finish_reason": "length"}}]},
+                {"error": {"code": "provider_rate_limited", "transient": True, "retry_after": 2}},
+            ],
+        }
+    )
+    stream, error = script
+    assert isinstance(stream, FakeStream)
+    assert stream.steps == (
+        TextDelta(text="a"),
+        FakePause(0.5),
+        StreamEnd(finish_reason="length", model_reported="fake-model"),
+    )
+    assert isinstance(error, LlmError)
+    assert (error.code, error.transient, error.retry_after) == ("provider_rate_limited", True, 2)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {"schema_version": 2, "streams": [{"events": [{"text": "a"}]}]},
+        {"schema_version": 1, "streams": []},
+        {"schema_version": 1, "streams": [{"events": [{"text": "a", "pause": 1}]}]},
+        {"schema_version": 1, "streams": [{"events": [{}]}]},
+        {"schema_version": 1, "streams": [{"events": [{"text": "a"}], "error": {"code": "x"}}]},
+        {"schema_version": 1, "streams": [{"error": {"code": "not_a_code"}}]},
+        {"schema_version": 1, "streams": [{"events": [{"txt": "a"}]}]},
+    ],
+)
+def test_invalid_fixtures_are_rejected(data: object) -> None:
+    with pytest.raises((ValidationError, ValueError)):
+        parse_stream_fixture(data)
+
+
+def test_a_keepalive_step_becomes_a_provider_chunk() -> None:
+    (stream,) = parse_stream_fixture(
+        {"schema_version": 1, "streams": [{"events": [{"keepalive": True}, {"text": "a"}]}]}
+    )
+    assert isinstance(stream, FakeStream)
+    assert stream.steps == (ProviderChunk(), TextDelta(text="a"))

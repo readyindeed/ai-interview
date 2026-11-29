@@ -1,0 +1,6 @@
+schema_version: 1
+description: The connection drops after the first text delta.
+streams:
+  - events:
+      - text: "Let's"
+      - error: {code: provider_unavailable, transient: true}

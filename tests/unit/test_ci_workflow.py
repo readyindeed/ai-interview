@@ -128,3 +128,9 @@ def test_postgres_services_use_the_approved_image(workflow: dict[Any, Any]) -> N
         service = _jobs(workflow)[name]["services"]["postgres"]
         assert service["image"] == "postgres:18-trixie"
         assert "pg_isready" in service["options"]
+
+
+def test_backend_job_checks_the_spike_lockfiles(workflow: dict[Any, Any]) -> None:
+    """REA-34: spikes depend on the app, so their locks go stale silently."""
+    runs = [step.get("run", "") for step in _jobs(workflow)["backend"]["steps"]]
+    assert "bash scripts/check-spike-locks.sh" in runs

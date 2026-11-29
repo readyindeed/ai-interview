@@ -1,136 +1,370 @@
-"""``LlmGateway``: provider isolation, pass-through and dependency injection.
+"""The LLM Gateway: provider isolation, retries, timeouts and attempt metadata (M01 D9, D10)."""
 
-The ``no_outbound`` guard is active for every test here (``tests/unit/conftest.py``).
-"""
+import asyncio
+from collections.abc import AsyncIterator
 
 import pytest
 
-from app.llm.contracts import ChatMessage, LlmRequest, LlmResult
-from app.llm.errors import LlmError, ProviderMismatchError
-from app.llm.fake import FakeLlmAdapter
-from app.llm.gateway import LlmGateway
-from app.llm.ports import LlmAdapter
+from app.config import Settings
+from app.llm.contracts import (
+    AttemptRecord,
+    ChatMessage,
+    LlmRequest,
+    LlmStreamEvent,
+    ModelConfig,
+    PromptRef,
+    ProviderChunk,
+    StreamEnd,
+    TextDelta,
+    Usage,
+    UsageReport,
+)
+from app.llm.errors import AdapterError, LlmError, ProviderMismatchError
+from app.llm.fake import FakeLlmAdapter, FakePause, FakeStream
+from app.llm.gateway import LlmGateway, Timeouts, create_gateway
+from tests.conftest import SENTINEL_DATABASE_URL
+
+PROMPT = PromptRef(prompt_id="baseline/interviewer", prompt_version="1")
+CONFIG = ModelConfig.single("gpt-5.4-mini")
+MESSAGES = [ChatMessage(role="user", content="hello")]
+FAST = Timeouts(first_chunk_seconds=0.2, idle_seconds=0.2, total_seconds=1.0)
 
 
-def _request(provider: str = "fake", model: str = "fake-model") -> LlmRequest:
-    return LlmRequest(
-        provider=provider, model=model, messages=[ChatMessage(role="user", content="hi")]
+def transient(code: str = "provider_unavailable", retry_after: float | None = None) -> LlmError:
+    return AdapterError(f"scripted {code}", code=code, transient=True, retry_after=retry_after)  # type: ignore[arg-type]
+
+
+class Clock:
+    """A fake monotonic clock that sleeping advances, so retries take no real time."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+        self.sleeps: list[float] = []
+
+    def __call__(self) -> float:
+        return self.now
+
+    async def sleep(self, seconds: float) -> None:
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+
+def make_gateway(
+    adapter: FakeLlmAdapter,
+    *,
+    clock: Clock | None = None,
+    timeouts: Timeouts = FAST,
+    records: list[AttemptRecord] | None = None,
+) -> LlmGateway:
+    clock = clock or Clock()
+
+    async def recorder(record: AttemptRecord) -> None:
+        if records is not None:
+            records.append(record)
+
+    return LlmGateway(
+        "openai",
+        adapter,
+        model_config=CONFIG,
+        recorder=recorder,
+        timeouts=timeouts,
+        sleep=clock.sleep,
+        clock=clock,
+        rand=lambda: 1.0,
     )
 
 
-def _result(text: str = "ok") -> LlmResult:
-    return LlmResult(provider="fake", model="fake-model", text=text, finish_reason="stop")
+def request_for(gateway: LlmGateway) -> LlmRequest:
+    return gateway.build_request(task="baseline_response", messages=MESSAGES, prompt_ref=PROMPT)
 
 
-class EchoAdapter:
-    """A hand-written adapter that knows nothing about ``app.llm.fake``.
+async def collect(gateway: LlmGateway, request: LlmRequest | None = None) -> list[LlmStreamEvent]:
+    return [event async for event in gateway.stream(request or request_for(gateway))]
 
-    It conforms to ``LlmAdapter`` structurally, without inheriting from it.
-    """
 
-    def __init__(self, provider: str) -> None:
-        self._provider = provider
-        self.calls = 0
+# --- Requests and provider isolation ------------------------------------------
 
-    @property
-    def provider(self) -> str:
-        return self._provider
 
-    async def invoke(self, request: LlmRequest) -> LlmResult:
-        self.calls += 1
-        return LlmResult(
-            provider=self._provider,
-            model=request.model,
-            text=request.messages[-1].content.upper(),
-            finish_reason="stop",
+def test_build_request_uses_the_task_profile_and_the_session_model() -> None:
+    gateway = make_gateway(FakeLlmAdapter("openai", script=[]))
+    request = request_for(gateway)
+    assert (request.provider, request.profile, request.model, request.max_output_tokens) == (
+        "openai",
+        "balanced",
+        "gpt-5.4-mini",
+        1024,
+    )
+
+
+def test_an_adapter_for_another_provider_is_rejected() -> None:
+    with pytest.raises(ProviderMismatchError):
+        LlmGateway("openai", FakeLlmAdapter("baseten", script=[]), model_config=CONFIG)
+
+
+async def test_a_request_for_another_provider_is_rejected_before_any_call() -> None:
+    adapter = FakeLlmAdapter("openai", script=[FakeStream.ok("x")])
+    gateway = make_gateway(adapter)
+    with pytest.raises(ProviderMismatchError):
+        await collect(gateway, request_for(gateway).model_copy(update={"provider": "baseten"}))
+    assert adapter.requests == ()
+
+
+@pytest.mark.parametrize(
+    "update", [{"model": "gpt-5.4"}, {"profile": "quality"}], ids=["model", "profile"]
+)
+async def test_a_request_that_swaps_model_or_profile_is_rejected(update: dict[str, str]) -> None:
+    adapter = FakeLlmAdapter("openai", script=[FakeStream.ok("x")])
+    gateway = make_gateway(adapter)
+    with pytest.raises(LlmError, match="does not match the session"):
+        await collect(gateway, request_for(gateway).model_copy(update=update))
+    assert adapter.requests == ()
+
+
+async def test_a_successful_stream_passes_through_unchanged() -> None:
+    usage = Usage(input_tokens=5, output_tokens=2, total_tokens=7)
+    gateway = make_gateway(FakeLlmAdapter("openai", script=[FakeStream.ok("a", "b", usage=usage)]))
+    assert await collect(gateway) == [
+        TextDelta(text="a"),
+        TextDelta(text="b"),
+        UsageReport(usage=usage),
+        StreamEnd(finish_reason="stop", model_reported="fake-model"),
+    ]
+
+
+# --- Retries (only before the first text delta) --------------------------------
+
+
+async def test_a_transient_error_is_retried_at_most_twice() -> None:
+    clock = Clock()
+    adapter = FakeLlmAdapter("openai", script=[transient(), transient(), transient()])
+    with pytest.raises(LlmError) as raised:
+        await collect(make_gateway(adapter, clock=clock))
+    assert raised.value.code == "provider_unavailable"
+    assert len(adapter.requests) == 3
+    assert clock.sleeps == [1.0, 2.0]  # full jitter with rand() = 1.0: the ceilings
+
+
+async def test_a_retry_that_succeeds_returns_the_stream() -> None:
+    adapter = FakeLlmAdapter("openai", script=[transient(), FakeStream.ok("ok")])
+    events = await collect(make_gateway(adapter))
+    assert events[0] == TextDelta(text="ok")
+
+
+async def test_retry_after_is_honoured_and_capped_at_twenty_seconds() -> None:
+    clock = Clock()
+    script = [transient("provider_rate_limited", 90), FakeStream.ok("ok")]
+    await collect(make_gateway(FakeLlmAdapter("openai", script=script), clock=clock))
+    assert clock.sleeps == [20.0]
+
+
+async def test_retries_stop_at_the_thirty_second_total() -> None:
+    clock = Clock()
+    script = [transient("provider_rate_limited", 20), transient("provider_rate_limited", 20)]
+    adapter = FakeLlmAdapter("openai", script=[*script, FakeStream.ok("never")])
+    with pytest.raises(LlmError, match="rate_limited"):
+        await collect(make_gateway(adapter, clock=clock))
+    assert clock.sleeps == [20.0]  # a second 20 s wait would end at 40 s
+    assert len(adapter.requests) == 2
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        AdapterError("quota", code="provider_quota_exhausted"),
+        AdapterError("auth", code="provider_auth_failed"),
+        AdapterError("bad", code="provider_bad_request"),
+    ],
+)
+async def test_errors_that_are_not_transient_are_not_retried(error: LlmError) -> None:
+    clock = Clock()
+    adapter = FakeLlmAdapter("openai", script=[error, FakeStream.ok("never")])
+    with pytest.raises(LlmError) as raised:
+        await collect(make_gateway(adapter, clock=clock))
+    assert raised.value is error
+    assert len(adapter.requests) == 1
+    assert clock.sleeps == []
+
+
+async def test_an_error_after_the_first_delta_is_stream_interrupted_and_not_retried() -> None:
+    adapter = FakeLlmAdapter(
+        "openai",
+        script=[FakeStream((TextDelta(text="Let's"), transient())), FakeStream.ok("never")],
+    )
+    gateway = make_gateway(adapter)
+    seen: list[LlmStreamEvent] = []
+    with pytest.raises(LlmError) as raised:
+        async for event in gateway.stream(request_for(gateway)):
+            seen.append(event)
+    assert raised.value.code == "stream_interrupted"
+    assert raised.value.transient is False
+    assert seen == [TextDelta(text="Let's")]
+    assert len(adapter.requests) == 1
+
+
+async def test_an_unexpected_adapter_exception_becomes_a_safe_internal_error() -> None:
+    class Broken(FakeLlmAdapter):
+        async def stream(self, request: LlmRequest) -> AsyncIterator[LlmStreamEvent]:
+            raise KeyError("provider said: secret prompt text")
+            yield  # pragma: no cover
+
+    with pytest.raises(LlmError) as raised:
+        await collect(make_gateway(Broken("openai", script=[])))
+    assert raised.value.code == "internal_error"
+    assert "secret prompt text" not in str(raised.value)
+
+
+# --- Timeouts --------------------------------------------------------------------
+
+
+async def test_first_chunk_timeout_is_provider_timeout() -> None:
+    adapter = FakeLlmAdapter("openai", script=[FakeStream((FakePause(5),))] * 3)
+    with pytest.raises(LlmError) as raised:
+        await collect(make_gateway(adapter, timeouts=Timeouts(0.05, 1, 5)))
+    assert raised.value.code == "provider_timeout"
+    assert len(adapter.requests) == 3, "a timeout before any text is transient"
+
+
+async def test_idle_timeout_is_provider_timeout_and_not_retried_after_text() -> None:
+    adapter = FakeLlmAdapter(
+        "openai", script=[FakeStream((TextDelta(text="a"), FakePause(5))), FakeStream.ok("never")]
+    )
+    with pytest.raises(LlmError) as raised:
+        await collect(make_gateway(adapter, timeouts=Timeouts(1, 0.05, 5)))
+    assert raised.value.code == "provider_timeout"
+    assert len(adapter.requests) == 1
+
+
+async def test_total_timeout_is_provider_timeout() -> None:
+    steps = tuple(step for _ in range(20) for step in (TextDelta(text="."), FakePause(0.02)))
+    adapter = FakeLlmAdapter("openai", script=[FakeStream(steps)])
+    with pytest.raises(LlmError) as raised:
+        await collect(make_gateway(adapter, timeouts=Timeouts(1, 1, 0.1)))
+    assert raised.value.code == "provider_timeout"
+
+
+def test_default_timeouts_are_the_d10_numbers() -> None:
+    assert Timeouts() == Timeouts(first_chunk_seconds=45, idle_seconds=30, total_seconds=120)
+
+
+# --- Cancellation and closing ------------------------------------------------------
+
+
+async def test_cancellation_propagates_closes_the_stream_and_is_recorded() -> None:
+    records: list[AttemptRecord] = []
+    adapter = FakeLlmAdapter(
+        "openai", script=[FakeStream((TextDelta(text="a"), FakePause(5), TextDelta(text="b")))]
+    )
+    gateway = make_gateway(adapter, records=records, timeouts=Timeouts(5, 10, 10))
+    started = asyncio.Event()
+
+    async def consume() -> None:
+        async for _ in gateway.stream(request_for(gateway)):
+            started.set()
+
+    task = asyncio.create_task(consume())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert adapter.closed_streams == 1
+    assert [r.status for r in records] == ["cancelled"]
+
+
+async def test_a_consumer_that_stops_early_closes_the_adapter_stream() -> None:
+    adapter = FakeLlmAdapter("openai", script=[FakeStream.ok("a", "b", "c")])
+    gateway = make_gateway(adapter)
+    stream = gateway.stream(request_for(gateway))
+    assert await anext(stream) == TextDelta(text="a")
+    await stream.aclose()
+    assert adapter.closed_streams == 1
+
+
+# --- Attempt metadata ------------------------------------------------------------
+
+
+async def test_every_attempt_is_recorded() -> None:
+    records: list[AttemptRecord] = []
+    usage = Usage(input_tokens=5, output_tokens=1, total_tokens=6)
+    adapter = FakeLlmAdapter("openai", script=[transient(), FakeStream.ok("ok", usage=usage)])
+    await collect(make_gateway(adapter, records=records))
+    failed, succeeded = records
+    assert (failed.attempt, failed.status, failed.error_code, failed.usage) == (
+        1,
+        "failed",
+        "provider_unavailable",
+        None,
+    )
+    assert (succeeded.attempt, succeeded.status, succeeded.usage) == (2, "succeeded", usage)
+    assert succeeded.adapter == "fake"
+    assert succeeded.model_requested == "gpt-5.4-mini"
+    assert succeeded.model_reported == "fake-model"
+    assert succeeded.prompt_ref == PROMPT
+    assert succeeded.ttft_ms is not None
+    assert succeeded.latency_ms >= 0
+
+
+async def test_a_failing_recorder_does_not_fail_the_call() -> None:
+    async def broken(_: AttemptRecord) -> None:
+        raise RuntimeError("database down")
+
+    gateway = LlmGateway(
+        "openai",
+        FakeLlmAdapter("openai", script=[FakeStream.ok("ok")]),
+        model_config=CONFIG,
+        recorder=broken,
+    )
+    assert (await collect(gateway))[0] == TextDelta(text="ok")
+
+
+# --- Factory (D9, D15) -------------------------------------------------------------
+
+
+def _settings(**overrides: object) -> Settings:
+    return Settings(database_url=SENTINEL_DATABASE_URL, **overrides)  # type: ignore[arg-type]
+
+
+def test_fake_mode_serves_the_provider_with_a_fake_adapter() -> None:
+    gateway = create_gateway(
+        settings=_settings(llm_adapter="fake"),
+        provider="openai",
+        model_config=CONFIG,
+        key_provider=lambda: None,
+        fake_script=[FakeStream.ok("x")],
+    )
+    assert (gateway.session_provider, gateway.adapter_name) == ("openai", "fake")
+
+
+def test_fake_mode_needs_a_script() -> None:
+    with pytest.raises(ValueError, match="script"):
+        create_gateway(
+            settings=_settings(llm_adapter="fake"),
+            provider="openai",
+            model_config=CONFIG,
+            key_provider=lambda: None,
         )
 
 
-async def answer(gateway: LlmGateway, question: str) -> str:
-    """Stand-in for domain code: it depends on the gateway and contracts only."""
-    request = LlmRequest(
-        provider=gateway.session_provider,
-        model="any-model",
-        messages=[ChatMessage(role="user", content=question)],
+def test_litellm_mode_builds_the_openai_adapter() -> None:
+    gateway = create_gateway(
+        settings=_settings(), provider="openai", model_config=CONFIG, key_provider=lambda: None
     )
-    return (await gateway.invoke(request)).text
+    assert (gateway.session_provider, gateway.adapter_name) == ("openai", "litellm")
 
 
-async def test_returns_the_adapter_result() -> None:
-    gateway = LlmGateway(session_provider="fake", adapter=FakeLlmAdapter(script=[_result("hi")]))
-    result = await gateway.invoke(_request())
-    assert result == _result("hi")
+@pytest.mark.parametrize("provider", ["baseten", "anthropic", "fake"])
+def test_litellm_mode_has_no_adapter_for_other_providers_yet(provider: str) -> None:
+    with pytest.raises(ValueError, match=provider):
+        create_gateway(
+            settings=_settings(), provider=provider, model_config=CONFIG, key_provider=lambda: None
+        )
 
 
-async def test_passes_the_request_through_unchanged() -> None:
-    adapter = FakeLlmAdapter(script=[_result()])
-    gateway = LlmGateway(session_provider="fake", adapter=adapter)
-    request = _request(model="the-chosen-model")
-
-    await gateway.invoke(request)
-
-    assert adapter.requests == (request,)
-    assert adapter.requests[0].provider == "fake"
-    assert adapter.requests[0].model == "the-chosen-model"
-
-
-def test_exposes_its_session_provider() -> None:
-    gateway = LlmGateway(session_provider="fake", adapter=FakeLlmAdapter(script=[]))
-    assert gateway.session_provider == "fake"
-
-
-def test_rejects_an_adapter_for_another_provider() -> None:
-    with pytest.raises(ProviderMismatchError) as raised:
-        LlmGateway(session_provider="openai", adapter=FakeLlmAdapter(script=[]))
-    assert raised.value.kind == "permanent"
-
-
-async def test_rejects_a_request_for_another_provider_without_calling_the_adapter() -> None:
-    adapter = FakeLlmAdapter(script=[_result()])
-    gateway = LlmGateway(session_provider="fake", adapter=adapter)
-
-    with pytest.raises(ProviderMismatchError) as raised:
-        await gateway.invoke(_request(provider="openai"))
-
-    assert raised.value.kind == "permanent"
-    assert adapter.requests == ()  # nothing was sent, nothing was rerouted
-    assert (await gateway.invoke(_request())).text == "ok"  # the script step is untouched
-
-
-@pytest.mark.parametrize("kind", ["transient", "permanent", "invalid_request"])
-async def test_does_not_retry_or_fall_back_on_errors(kind: str) -> None:
-    scripted = LlmError("scripted failure", kind=kind)  # type: ignore[arg-type]
-    adapter = FakeLlmAdapter(script=[scripted, _result("a retry would get this")])
-    gateway = LlmGateway(session_provider="fake", adapter=adapter)
-
-    with pytest.raises(LlmError) as raised:
-        await gateway.invoke(_request())
-
-    assert raised.value is scripted
-    assert len(adapter.requests) == 1  # exactly one call: no retry
-
-
-async def test_works_with_any_conforming_adapter() -> None:
-    adapter = EchoAdapter(provider="echo")
-    port: LlmAdapter = adapter  # structural typing: no inheritance, no fake import
-    gateway = LlmGateway(session_provider="echo", adapter=port)
-
-    assert await answer(gateway, "design a url shortener") == "DESIGN A URL SHORTENER"
-    assert adapter.calls == 1
-
-
-async def test_rejects_a_result_from_another_provider() -> None:
-    class DisguisedAdapter(EchoAdapter):
-        async def invoke(self, request: LlmRequest) -> LlmResult:
-            result = await super().invoke(request)
-            return result.model_copy(update={"provider": "openai"})
-
-    gateway = LlmGateway(session_provider="echo", adapter=DisguisedAdapter(provider="echo"))
-    with pytest.raises(ProviderMismatchError) as raised:
-        await gateway.invoke(_request(provider="echo"))
-    assert raised.value.kind == "permanent"
-
-
-def test_isolation_applies_to_any_adapter() -> None:
-    with pytest.raises(ProviderMismatchError):
-        LlmGateway(session_provider="openai", adapter=EchoAdapter(provider="echo"))
+async def test_keepalive_chunks_reset_the_first_chunk_timer_and_are_not_passed_on() -> None:
+    # Gaps of 50 ms against a 300 ms limit; the text comes after about 650 ms.
+    steps = tuple(step for _ in range(13) for step in (FakePause(0.05), ProviderChunk()))
+    adapter = FakeLlmAdapter(
+        "openai",
+        script=[FakeStream((*steps, TextDelta(text="hi"), StreamEnd(finish_reason="stop")))],
+    )
+    events = await collect(make_gateway(adapter, timeouts=Timeouts(0.3, 0.3, 10)))
+    assert events == [TextDelta(text="hi"), StreamEnd(finish_reason="stop")]

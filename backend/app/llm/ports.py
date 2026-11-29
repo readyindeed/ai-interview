@@ -4,17 +4,34 @@ A ``Protocol``, so an adapter conforms by shape, not by inheritance: domain code
 and the gateway depend on this port, never on a concrete adapter or SDK.
 """
 
+from collections.abc import AsyncGenerator
 from typing import Protocol
 
-from app.llm.contracts import LlmRequest, LlmResult
+from app.llm.contracts import AdapterStreamEvent, LlmRequest
 
 
 class LlmAdapter(Protocol):
     @property
     def provider(self) -> str:
-        """The provider id this adapter talks to, such as ``openai``. Fixed for its lifetime."""
+        """The provider id this adapter answers for, such as ``openai``. Fixed for its lifetime."""
         ...
 
-    async def invoke(self, request: LlmRequest) -> LlmResult:
-        """Run one call. Failures are raised as ``LlmError`` with a ``kind``."""
+    @property
+    def name(self) -> str:
+        """Which implementation this is (``litellm`` or ``fake``), recorded with every call."""
+        ...
+
+    def stream(self, request: LlmRequest) -> AsyncGenerator[AdapterStreamEvent]:
+        """Stream one call: ``TextDelta`` and ``UsageReport`` events, then ``StreamEnd``.
+
+        Usage is yielded as soon as the provider sends it. Every provider chunk
+        that produced no other event is yielded as ``ProviderChunk``, so the
+        gateway's first-chunk and idle timeouts measure the provider's stream,
+        not only its text.
+
+        An async generator, so the caller can close it (``aclose``) and the
+        adapter releases its HTTP stream at once. Failures are raised as
+        ``LlmError`` with a D10 code. The adapter never retries; the gateway
+        owns retries and timeouts.
+        """
         ...

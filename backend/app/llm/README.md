@@ -1,43 +1,99 @@
 # `app.llm`: the AI boundary
 
 All runtime AI inference goes through this package. Domain code (interview workflow, reports) talks to
-the **gateway**. The gateway talks to one **adapter** through a port. Only the adapter knows about a
+the **gateway**. The gateway talks to one **adapter** through a port. Only one module knows the
 provider SDK.
 
 ```
-domain code ──> LlmGateway ──> LlmAdapter (port) <── FakeLlmAdapter   (tests, M00)
-                                                 <── LiteLLM adapter  (M01)
+domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter ──> litellm_common ──> LiteLLM SDK
+                                                 <── FakeLlmAdapter   (APP_LLM_ADAPTER=fake, tests)
 ```
 
 | Module | Role | Importable outside `app.llm`? |
 |---|---|---|
-| `contracts.py` | Frozen Pydantic shapes: `ChatMessage`, `LlmRequest`, `LlmResult` | yes |
-| `errors.py` | `LlmError` with `kind` (`transient`, `permanent`, `invalid_request`), `ProviderMismatchError`, `AdapterError` | yes |
-| `ports.py` | `LlmAdapter` Protocol: read-only `provider`, `async invoke(request)` | yes |
-| `gateway.py` | `LlmGateway(session_provider, adapter)`: provider isolation, no retry, no fallback, no model swap | yes |
-| `fake.py` | `FakeLlmAdapter`: scripted, deterministic, provider id always `fake` | **no**, only tests and wiring |
+| `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord` | yes |
+| `errors.py` | `LlmError` with a D10 `code`, `retryable`, `user_action`, `transient`, `retry_after`; the code table `ERROR_TABLE`; `ProviderMismatchError`; `AdapterError` | yes |
+| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator) | yes |
+| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records. `create_gateway(...)` builds one per session | yes |
+| `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
+| `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109) | no |
+| `adapters/litellm_common.py` | The only `import litellm`: streaming loop, exception mapping, capability check | no |
+| `adapters/openai.py` | `OpenAIAdapter` on LiteLLM | no |
+| `fake.py` | `FakeLlmAdapter`, scripted, plus the YAML fixture loader | no, only tests and wiring |
 
 `tests/unit/test_llm_boundary.py` enforces the last column. It also forbids provider SDK imports
-(`litellm`, `openai`, ...) outside this package.
+(`litellm`, `openai`, ...) everywhere except `adapters/litellm_common.py`.
 
-## Rules the gateway enforces today
+## One call, step by step
 
-- One gateway per session and one provider per session. A mismatched adapter or request raises
-  `ProviderMismatchError` (kind `permanent`). Nothing is rerouted.
-- The request reaches the adapter unchanged. The gateway never retries and never falls back.
-- A result whose `provider` is not the session's is rejected with `ProviderMismatchError`. The result
-  `model` is not compared yet: real providers may return a versioned name, and M01 decides that policy.
-- Error messages never contain request content.
+1. The caller builds the request with `gateway.build_request(task=..., messages=..., prompt_ref=...)`.
+   The task picks the profile (`baseline_response` → `balanced`), and the session's `ModelConfig` picks
+   the model for that profile. By default one model serves all three profiles.
+2. `gateway.stream(request)` checks that provider, profile and model are the session's. Anything else
+   is rejected before a call: no rerouting, no model swap, no fallback provider.
+3. The adapter streams `TextDelta` and `UsageReport` events, then `StreamEnd`. Usage is sent as soon
+   as the provider reports it (before that chunk's text; again only if it changes, the last one counts),
+   so an attempt that fails or is cancelled afterwards still records it. A provider chunk with neither
+   text nor new usage becomes `ProviderChunk`, which only the gateway sees.
+4. The gateway passes `TextDelta`, `UsageReport` and `StreamEnd` through and writes one `AttemptRecord`
+   per attempt to its `recorder`. Callers iterate inside `contextlib.aclosing(...)`, so a cancelled
+   caller closes the provider stream at once.
+
+## Retries and timeouts (D10)
+
+Only the gateway retries. LiteLLM and the OpenAI SDK get `num_retries=0` and `max_retries=0`, and a
+loopback test counts the HTTP requests to prove one call is one request.
+
+- **When:** only for transient errors (`provider_rate_limited`, `provider_unavailable`,
+  `provider_timeout`) and only **before the first `TextDelta`**. After text has reached the caller, any
+  error becomes `stream_interrupted` and is not retried: a retry would repeat text the user already
+  saw. A timeout after text stays `provider_timeout`, also not retried.
+- **How long:** at most 2 retries. Full jitter: retry *n* waits a random time in
+  `[0, min(8 s, 1 s · 2^(n-1))]`. A provider `Retry-After` replaces it, capped at 20 s. No retry
+  starts if it would end more than 30 s after the first attempt.
+- **Timeouts:** 45 s to the first chunk, 30 s between chunks, 120 s per attempt. "Chunk" means a
+  provider chunk, not only text: `ProviderChunk` resets the timer, so role-only or keep-alive chunks before
+  the first text do not cause a timeout.
+- **`Retry-After`:** seconds, `retry-after-ms`, or an HTTP date (converted to the seconds left, 0 if past).
+- **Not transient:** quota exhausted (`insufficient_quota` is a 429 at OpenAI, but retrying cannot
+  help), auth, permission, model not found, bad request, context too large, content policy.
+
+Alternatives considered: retrying inside LiteLLM (`num_retries`) would stack with the gateway and the
+SDK, and cannot tell "before" from "after" the first delta. Resuming a cut stream is not possible with
+these APIs (architecture: no resumable token stream).
+
+## Usage and model, as the provider reported them (D13)
+
+LiteLLM rewrites the stream: without provider usage it invents a block from a local token count, it
+fills missing fields with `0`, and it replaces the provider's dated model name with the requested
+one. The adapter therefore reads usage from the provider's own chunks
+(`CustomStreamWrapper.chunks`) and the model from `_provider_response_model`. Both are internal to
+litellm 1.111.0; tests fail if they change. When either is missing the value is unknown (`None`), never
+an estimate. Unknown is not zero.
+
+## Errors never carry provider text
+
+LiteLLM exceptions are mapped to D10 codes with fixed messages (`adapters/litellm_common.py`); the
+provider's error text can echo prompt content, so it is dropped. Unexpected exceptions become
+`internal_error`, also with a fixed message.
+
+## Keys
+
+The adapter asks its `key_provider` for the key on every call (M01-T03 supplies the in-memory store).
+An empty or blank key raises `provider_key_missing` before any call: LiteLLM would otherwise fall back
+to `OPENAI_API_KEY`. The base URL is passed explicitly, so `OPENAI_API_BASE` cannot redirect calls.
+
+## Fake mode (D15)
+
+`APP_LLM_ADAPTER=fake` makes `create_gateway` serve the session's provider with `FakeLlmAdapter`.
+The fake answers for that provider id (so a normal OpenAI session runs without a key), but its `name`
+is `fake`, and every `AttemptRecord` says `adapter = "fake"`. Scripts come from code or from the YAML
+fixtures in `tests/fixtures/llm_streams/`. In fake mode LiteLLM is never imported.
 
 ## Where later milestones plug in
 
-- **M01, LiteLLM adapter.** A new module in this package implements `LlmAdapter` on top of the LiteLLM
-  SDK (offline-mode environment and empty callbacks, M00 decision D10). It maps LiteLLM exceptions to
-  `LlmError` kinds. The gateway gains the single bounded retry policy for `transient` errors, model
-  profiles and usage/cost recording. Then `contracts.py` grows usage and streaming fields. Domain code
-  keeps depending on the gateway only.
-- **M02, LangGraph workflow.** The interview turn graph lives in the interview module. Its nodes call
-  `LlmGateway.invoke`; they never call LiteLLM or LangChain chat models directly. Graph state holds
-  `contracts` values, not provider objects.
-
-The fake stays test-only. No API route uses it, and `create_app` does not wire any gateway in M00.
+- **M01-T03** supplies `key_provider`; **M01-T06** persists `AttemptRecord`s and adds cost.
+- **M01-T10** adds the Baseten adapter on `litellm_common` (it needs
+  `allowed_openai_params=["max_retries"]`, see REA-39).
+- **M02** LangGraph nodes call `LlmGateway.stream`; they never call LiteLLM or LangChain chat models
+  directly. Graph state holds `contracts` values, not provider objects.

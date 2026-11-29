@@ -40,6 +40,11 @@ class Settings(BaseSettings):
     log_level: LogLevel = "INFO"
     # The built frontend (``frontend/dist``). Unset in development: Vite serves it.
     static_dir: Path | None = None
+    # M01 D15: ``fake`` serves every provider with the scripted fake adapter (CI, E2E).
+    # Real provider calls need ``litellm`` and a configured key.
+    llm_adapter: Literal["litellm", "fake"] = "litellm"
+    # M01 D11: the model for all three profiles of an OpenAI session.
+    openai_model: str = Field(default="gpt-5.4-mini", min_length=1)
 
     @field_validator("allowed_hosts", "allowed_origins")
     @classmethod

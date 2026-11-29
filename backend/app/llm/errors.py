@@ -1,28 +1,84 @@
-"""Errors raised across the AI boundary.
+"""Errors raised across the AI boundary (M01 D10).
 
-``kind`` tells the caller what to do next:
+Each ``LlmError`` has a ``code`` from the D10 table, which fixes two things the
+caller shows the user:
 
-* ``transient``: may succeed if tried again later (the M01 gateway owns retries).
-* ``permanent``: needs user action, such as a different provider or key.
-* ``invalid_request``: the request itself is wrong; trying again cannot help.
+* ``retryable``: the user may press Retry. It never means an automatic retry
+  after output has started.
+* ``user_action``: what the user should do next.
 
-Messages never contain request content (prompts, candidate text, model output),
-because errors end up in logs.
+``transient`` is separate and only for the gateway: the error may go away by
+itself, so the gateway may retry it automatically before the first text delta
+(rate limits, timeouts, connection and server errors). ``retry_after`` is the
+provider's hint in seconds, if it sent one.
+
+Messages are fixed, safe strings. They never contain request content (prompts,
+candidate text, model output) or raw provider error text, because errors end up
+in logs and events.
 """
 
 from typing import Any, Literal, get_args
 
-type ErrorKind = Literal["transient", "permanent", "invalid_request"]
+type ErrorCode = Literal[
+    "provider_key_missing",
+    "provider_auth_failed",
+    "provider_permission_denied",
+    "provider_quota_exhausted",
+    "model_not_found",
+    "context_too_large",
+    "content_policy",
+    "provider_bad_request",
+    "provider_rate_limited",
+    "provider_unavailable",
+    "provider_timeout",
+    "stream_interrupted",
+    "internal_error",
+]
+type UserAction = Literal[
+    "configure_key", "check_provider_account", "edit_input", "retry", "wait_and_retry", "none"
+]
 
-_KINDS: frozenset[str] = frozenset(get_args(ErrorKind.__value__))
+# code -> (retryable, user_action), as in the D10 table.
+ERROR_TABLE: dict[ErrorCode, tuple[bool, UserAction]] = {
+    "provider_key_missing": (False, "configure_key"),
+    "provider_auth_failed": (False, "configure_key"),
+    "provider_permission_denied": (False, "check_provider_account"),
+    "provider_quota_exhausted": (False, "check_provider_account"),
+    "model_not_found": (False, "none"),
+    "context_too_large": (False, "edit_input"),
+    "content_policy": (False, "edit_input"),
+    "provider_bad_request": (False, "none"),
+    "provider_rate_limited": (True, "wait_and_retry"),
+    "provider_unavailable": (True, "retry"),
+    "provider_timeout": (True, "retry"),
+    "stream_interrupted": (True, "retry"),
+    "internal_error": (True, "retry"),
+}
+if set(ERROR_TABLE) != set(get_args(ErrorCode.__value__)):  # every code has exactly one row
+    raise RuntimeError("ERROR_TABLE and ErrorCode disagree")
 
 
 class LlmError(Exception):
-    def __init__(self, message: str, *, kind: ErrorKind) -> None:
-        if kind not in _KINDS:
-            raise ValueError(f"unknown LlmError kind: {kind!r}")
+    def __init__(
+        self,
+        message: str,
+        *,
+        code: ErrorCode,
+        transient: bool = False,
+        retry_after: float | None = None,
+        retryable: bool | None = None,
+    ) -> None:
+        if code not in ERROR_TABLE:
+            raise ValueError(f"unknown LlmError code: {code!r}")
+        if retry_after is not None and not transient:
+            raise ValueError("retry_after only makes sense for a transient error")
         super().__init__(message)
-        self.kind: ErrorKind = kind
+        default_retryable, self.user_action = ERROR_TABLE[code]
+        self.code: ErrorCode = code
+        # A subclass may narrow the table, never widen it (ProviderMismatchError).
+        self.retryable: bool = default_retryable if retryable is None else retryable
+        self.transient = transient
+        self.retry_after = retry_after
 
     def __reduce__(self) -> tuple[Any, ...]:
         # Exception's default rebuilds with ``cls(*args)``, which our keyword-only
@@ -39,14 +95,18 @@ def _rebuild[E: LlmError](cls: type[E], args: tuple[Any, ...], state: dict[str, 
 
 
 class ProviderMismatchError(LlmError):
-    """A provider other than the session's was asked for. Never rerouted."""
+    """A provider other than the session's was asked for. Never rerouted.
+
+    A programming error, not a provider failure: retrying cannot help.
+    """
 
     def __init__(self, *, expected: str, actual: str) -> None:
         super().__init__(
             f"provider mismatch: the session uses {expected!r}, got {actual!r}",
-            kind="permanent",
+            code="internal_error",
+            retryable=False,
         )
 
 
 class AdapterError(LlmError):
-    """A failure inside an adapter, already mapped to a ``kind``."""
+    """A failure inside an adapter, already mapped to a D10 code."""

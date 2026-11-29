@@ -1,0 +1,565 @@
+"""The LiteLLM streaming loop and the OpenAI adapter (M01 D9, D10, D13, D19).
+
+Two kinds of tests:
+
+* with ``litellm.acompletion`` replaced, to check the arguments, the chunk
+  handling and the exception mapping exactly;
+* against ``tests/fake_openai.py`` on loopback, through the real LiteLLM and
+  OpenAI SDK code, to count HTTP attempts and see the wire behaviour.
+
+No test reaches a real provider. The D19 test resolves ``api.openai.com`` to a
+documentation address (TEST-NET-3), and the ``no_outbound`` guard blocks it.
+"""
+
+import asyncio
+import socket
+from collections.abc import AsyncIterator, Iterator
+from contextlib import aclosing
+from datetime import UTC, datetime
+from typing import Any
+
+import httpx
+import pytest
+
+from app.llm.adapters import litellm_common
+from app.llm.adapters.litellm_common import capability_status, map_exception, stream_completion
+from app.llm.adapters.openai import OPENAI_API_BASE, OpenAIAdapter
+from app.llm.contracts import (
+    AttemptRecord,
+    ChatMessage,
+    LlmRequest,
+    LlmStreamEvent,
+    ModelConfig,
+    PromptRef,
+    ProviderChunk,
+    StreamEnd,
+    TextDelta,
+    Usage,
+    UsageReport,
+)
+from app.llm.errors import LlmError, ProviderMismatchError
+from app.llm.gateway import LlmGateway, Timeouts
+from tests.fake_openai import FakeOpenAI, Reply, error_reply, finish_chunk, text_chunk, usage_chunk
+from tests.outbound_guard import OutboundGuard
+
+# Through the adapter module, which configures the offline environment first (D10).
+litellm = litellm_common.litellm
+
+FAKE_KEY = "sk-test-not-a-real-key-0000000000"  # synthetic
+PROVIDER_MODEL = "gpt-5.4-mini-2026-03-17"
+
+
+def _request(provider: str = "openai") -> LlmRequest:
+    return LlmRequest(
+        provider=provider,
+        model="gpt-5.4-mini",
+        messages=[ChatMessage(role="user", content="hello")],
+        task="baseline_response",
+        profile="balanced",
+        max_output_tokens=64,
+        prompt_ref=PromptRef(prompt_id="baseline/interviewer", prompt_version="1"),
+    )
+
+
+async def _collect(events: AsyncIterator[LlmStreamEvent]) -> list[LlmStreamEvent]:
+    return [event async for event in events]
+
+
+# --- With acompletion replaced -------------------------------------------------
+
+
+class FakeLiteLLMStream:
+    """Shaped like LiteLLM's ``CustomStreamWrapper``: iterable, ``chunks``, ``aclose``.
+
+    Like LiteLLM, it appends each provider chunk to ``chunks`` as it arrives,
+    before returning it. ``provider_chunks`` replaces that list (for chunks the
+    provider never sent). ``delay`` waits before each chunk; ``hang_after``
+    keeps the stream open after the last chunk.
+    """
+
+    def __init__(
+        self,
+        chunks: list[Any],
+        *,
+        provider_chunks: list[Any] | None = None,
+        delay: float = 0.0,
+        hang_after: bool = False,
+    ) -> None:
+        self._chunks = chunks
+        self._fixed = provider_chunks is not None
+        self.chunks: list[Any] = provider_chunks if provider_chunks is not None else []
+        self._provider_response_model = PROVIDER_MODEL
+        self._delay = delay
+        self._hang_after = hang_after
+        self.closed = False
+
+    def __aiter__(self) -> AsyncIterator[Any]:
+        return self._iterate()
+
+    async def _iterate(self) -> AsyncIterator[Any]:
+        for chunk in self._chunks:
+            if self._delay:
+                await asyncio.sleep(self._delay)
+            if isinstance(chunk, Exception):
+                raise chunk
+            if not self._fixed and hasattr(self, "chunks"):
+                self.chunks.append(chunk)
+            yield chunk
+        if self._hang_after:
+            await asyncio.sleep(3600)
+
+    async def aclose(self) -> None:
+        self.closed = True
+
+
+class Acompletion:
+    def __init__(self, result: FakeLiteLLMStream | Exception) -> None:
+        self.result = result
+        self.calls: list[dict[str, Any]] = []
+
+    async def __call__(self, **kwargs: Any) -> FakeLiteLLMStream:
+        self.calls.append(kwargs)
+        if isinstance(self.result, Exception):
+            raise self.result
+        return self.result
+
+
+def _install(monkeypatch: pytest.MonkeyPatch, result: FakeLiteLLMStream | Exception) -> Acompletion:
+    fake = Acompletion(result)
+    monkeypatch.setattr(litellm_common.litellm, "acompletion", fake)
+    return fake
+
+
+def _chunk(text: str | None = None, *, finish: str | None = None, usage: Any = None) -> Any:
+    choices = (
+        []
+        if text is None and finish is None
+        else [{"delta": {"content": text}, "finish_reason": finish}]
+    )
+    return {"model": "gpt-5.4-mini", "choices": choices, "usage": usage}
+
+
+USAGE = {"prompt_tokens": 7, "completion_tokens": 2, "total_tokens": 9}
+
+
+async def test_litellm_receives_retries_off_an_explicit_key_and_base(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fake = _install(monkeypatch, FakeLiteLLMStream([_chunk("hi", finish="stop")]))
+    adapter = OpenAIAdapter(key_provider=lambda: FAKE_KEY)
+    await _collect(adapter.stream(_request()))
+    (call,) = fake.calls
+    assert call["num_retries"] == 0
+    assert call["max_retries"] == 0
+    assert call["api_key"] == FAKE_KEY
+    assert call["api_base"] == OPENAI_API_BASE == "https://api.openai.com/v1"
+    assert call["model"] == "openai/gpt-5.4-mini"
+    assert call["stream"] is True
+    assert call["stream_options"] == {"include_usage": True}
+    assert call["max_tokens"] == 64
+    assert call["messages"] == [{"role": "user", "content": "hello"}]
+    assert "reasoning_effort" not in call
+
+
+@pytest.mark.parametrize("key", [None, "", "   ", "\t\n"])
+async def test_a_missing_or_blank_key_fails_before_any_call(
+    monkeypatch: pytest.MonkeyPatch, key: str | None
+) -> None:
+    monkeypatch.setenv("OPENAI_API_KEY", "sk-env-key-must-never-be-used-000000")
+    fake = _install(monkeypatch, FakeLiteLLMStream([]))
+    with pytest.raises(LlmError) as raised:
+        await _collect(OpenAIAdapter(key_provider=lambda: key).stream(_request()))
+    assert raised.value.code == "provider_key_missing"
+    assert fake.calls == []
+
+
+async def test_the_common_loop_refuses_a_blank_key_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch, FakeLiteLLMStream([]))
+    with pytest.raises(LlmError, match="no API key"):
+        await _collect(
+            stream_completion(model="openai/x", request=_request(), api_key=" ", api_base="x")
+        )
+    assert fake.calls == []
+
+
+async def test_the_adapter_refuses_another_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch, FakeLiteLLMStream([]))
+    with pytest.raises(ProviderMismatchError):
+        await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request("baseten")))
+    assert fake.calls == []
+
+
+async def test_usage_on_a_final_empty_chunk_gives_one_usage_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    chunks = [_chunk("Hel"), _chunk("lo", finish="stop"), _chunk(usage=USAGE)]
+    _install(monkeypatch, FakeLiteLLMStream(chunks))
+    events = await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request()))
+    assert events == [
+        TextDelta(text="Hel"),
+        TextDelta(text="lo"),
+        UsageReport(usage=Usage(input_tokens=7, output_tokens=2, total_tokens=9)),
+        StreamEnd(finish_reason="stop", model_reported=PROVIDER_MODEL),
+    ]
+
+
+async def test_usage_on_a_chunk_that_still_has_text_gives_one_usage_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LiteLLM issue #28735: a usage chunk can still carry ``choices``.
+
+    Usage comes before that chunk's text, so it is recorded even if the caller
+    stops reading at the text.
+    """
+    chunks = [_chunk("Hel"), _chunk("lo", finish="stop", usage=USAGE)]
+    _install(monkeypatch, FakeLiteLLMStream(chunks))
+    events = await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request()))
+    assert [type(e).__name__ for e in events] == [
+        "TextDelta",
+        "UsageReport",
+        "TextDelta",
+        "StreamEnd",
+    ]
+    assert events[2] == TextDelta(text="lo")
+
+
+async def test_usage_that_litellm_invented_is_not_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    """D13: the provider's own chunks had no usage, so the block is LiteLLM's estimate."""
+    provider_chunks = [_chunk("hi", finish="stop")]
+    _install(
+        monkeypatch,
+        FakeLiteLLMStream([*provider_chunks, _chunk(usage=USAGE)], provider_chunks=provider_chunks),
+    )
+    events = await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request()))
+    assert not any(isinstance(e, UsageReport) for e in events)
+
+
+async def test_usage_is_not_reported_when_the_source_cannot_be_checked(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream = FakeLiteLLMStream([_chunk("hi", finish="stop", usage=USAGE)])
+    del stream.chunks  # a LiteLLM release without the internal attribute
+    del stream._provider_response_model
+    _install(monkeypatch, stream)
+    events = await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request()))
+    assert not any(isinstance(e, UsageReport) for e in events)
+    assert events[-1] == StreamEnd(finish_reason="stop", model_reported=None)
+
+
+@pytest.mark.parametrize(
+    ("finish", "expected"),
+    [("stop", "stop"), ("length", "length"), ("tool_calls", "other"), (None, "other")],
+)
+async def test_finish_reasons(
+    monkeypatch: pytest.MonkeyPatch, finish: str | None, expected: str
+) -> None:
+    _install(monkeypatch, FakeLiteLLMStream([_chunk("x", finish=finish)]))
+    events = await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request()))
+    assert events[-1] == StreamEnd(finish_reason=expected, model_reported=PROVIDER_MODEL)  # type: ignore[arg-type]
+
+
+async def test_the_stream_is_closed_after_success_failure_and_early_stop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    adapter = OpenAIAdapter(key_provider=lambda: FAKE_KEY)
+
+    done = FakeLiteLLMStream([_chunk("a", finish="stop")])
+    _install(monkeypatch, done)
+    await _collect(adapter.stream(_request()))
+
+    failed = FakeLiteLLMStream([_chunk("a"), litellm.APIConnectionError("boom", "openai", "m")])
+    _install(monkeypatch, failed)
+    with pytest.raises(LlmError):
+        await _collect(adapter.stream(_request()))
+
+    stopped = FakeLiteLLMStream([_chunk("a"), _chunk("b"), _chunk("c")])
+    _install(monkeypatch, stopped)
+    events = adapter.stream(_request())
+    await anext(events)
+    await events.aclose()
+
+    assert (done.closed, failed.closed, stopped.closed) == (True, True, True)
+
+
+def _response(status: int, headers: dict[str, str] | None = None) -> httpx.Response:
+    request = httpx.Request("POST", "https://api.openai.com/v1/chat/completions")
+    return httpx.Response(status, headers=headers or {}, request=request)
+
+
+SECRET = "SECRET-PROMPT-ECHO"  # noqa: S105  # a marker, not a credential
+
+
+def _exceptions() -> Iterator[tuple[Exception, str, bool]]:
+    """(LiteLLM exception, expected D10 code, transient)."""
+    m, p = "gpt-5.4-mini", "openai"
+    yield litellm.ContextWindowExceededError(SECRET, m, p), "context_too_large", False
+    yield litellm.ContentPolicyViolationError(SECRET, m, p), "content_policy", False
+    yield litellm.AuthenticationError(SECRET, p, m), "provider_auth_failed", False
+    yield (
+        litellm.PermissionDeniedError(SECRET, p, m, _response(403)),
+        "provider_permission_denied",
+        False,
+    )
+    yield litellm.NotFoundError(SECRET, m, p), "model_not_found", False
+    yield litellm.RateLimitError(SECRET, p, m), "provider_rate_limited", True
+    yield (
+        litellm.RateLimitError(f"{SECRET} insufficient_quota", p, m),
+        "provider_quota_exhausted",
+        False,
+    )
+    yield litellm.Timeout(SECRET, m, p), "provider_timeout", True
+    yield litellm.APIConnectionError(SECRET, p, m), "provider_unavailable", True
+    yield litellm.InternalServerError(SECRET, p, m), "provider_unavailable", True
+    yield litellm.ServiceUnavailableError(SECRET, p, m), "provider_unavailable", True
+    yield litellm.BadRequestError(SECRET, m, p), "provider_bad_request", False
+    yield litellm.UnsupportedParamsError(SECRET, p, m), "provider_bad_request", False
+    yield KeyError(SECRET), "internal_error", False
+
+
+@pytest.mark.parametrize(
+    ("exc", "code", "transient"),
+    list(_exceptions()),
+    ids=lambda v: getattr(v, "__name__", None) or (v if isinstance(v, str) else type(v).__name__),
+)
+def test_exception_mapping(exc: Exception, code: str, transient: bool) -> None:
+    error = map_exception(exc)
+    assert (error.code, error.transient) == (code, transient)
+    assert SECRET not in str(error), "provider error text must never be copied"
+
+
+def test_rate_limit_retry_after_is_read_from_the_response() -> None:
+    exc = litellm.RateLimitError(
+        "slow", "openai", "m", response=_response(429, {"retry-after": "3"})
+    )
+    assert map_exception(exc).retry_after == 3.0
+    exc = litellm.RateLimitError(
+        "slow", "openai", "m", response=_response(429, {"retry-after-ms": "1500"})
+    )
+    assert map_exception(exc).retry_after == 1.5
+
+
+def _retry_after_header(value: str, now: datetime) -> float | None:
+    response = _response(429, {"retry-after": value})
+    exc = litellm.RateLimitError("slow", "openai", "m", response=response)
+    return map_exception(exc, now=now).retry_after
+
+
+def test_an_http_date_retry_after_becomes_the_seconds_left() -> None:
+    now = datetime(2026, 10, 21, 7, 27, 53, tzinfo=UTC)
+    assert _retry_after_header("Wed, 21 Oct 2026 07:28:00 GMT", now) == 7.0
+    # The gateway caps the wait at 20 s; the adapter reports what was asked for.
+    assert _retry_after_header("Wed, 21 Oct 2026 07:29:00 GMT", now) == 67.0
+
+
+def test_an_http_date_in_the_past_means_no_wait_and_garbage_is_ignored() -> None:
+    now = datetime(2026, 10, 21, 7, 30, tzinfo=UTC)
+    assert _retry_after_header("Wed, 21 Oct 2026 07:28:00 GMT", now) == 0.0
+    assert _retry_after_header("soon", now) is None
+
+
+def test_capability_status() -> None:
+    adapter = OpenAIAdapter(key_provider=lambda: None)
+    assert adapter.capability_status("gpt-5.4-mini") == "verified"
+    assert adapter.capability_status("not-a-real-model-name") == "unverified"
+
+
+def test_a_model_that_cannot_stream_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        litellm_common.litellm, "get_model_info", lambda model: {"supports_native_streaming": False}
+    )
+    with pytest.raises(LlmError, match="streaming"):
+        capability_status("openai/x")
+
+
+# --- Through the real LiteLLM, against a loopback fake --------------------------
+
+
+async def _loopback(server: FakeOpenAI) -> list[LlmStreamEvent]:
+    return await _collect(
+        stream_completion(
+            model="openai/gpt-5.4-mini",
+            request=_request(),
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+        )
+    )
+
+
+async def test_loopback_stream_with_provider_usage() -> None:
+    reply = Reply(chunks=(text_chunk("Hel"), text_chunk("lo"), finish_chunk(), usage_chunk(5, 2)))
+    with FakeOpenAI(reply) as server:
+        events = await _loopback(server)
+    assert [e for e in events if isinstance(e, TextDelta)] == [
+        TextDelta(text="Hel"),
+        TextDelta(text="lo"),
+    ]
+    # Exactly what the provider sent: LiteLLM's reasoning_tokens=0 is not taken over.
+    assert UsageReport(usage=Usage(input_tokens=5, output_tokens=2, total_tokens=7)) in events
+    assert events[-1] == StreamEnd(finish_reason="stop", model_reported=PROVIDER_MODEL)
+    assert server.requests[0]["stream_options"] == {"include_usage": True}
+
+
+async def test_loopback_stream_without_provider_usage_reports_none() -> None:
+    """D13, and REA-109 end to end: LiteLLM counts tokens locally here (tiktoken).
+
+    On Windows the bundled tokenizer files are CRLF in the wheel; without the
+    verified cache tiktoken would try to download them and the guard would fail
+    this test.
+    """
+    with FakeOpenAI(Reply(chunks=(text_chunk("Hello"), finish_chunk()))) as server:
+        events = await _loopback(server)
+    assert not any(isinstance(e, UsageReport) for e in events)
+    assert events[0] == TextDelta(text="Hello")
+
+
+@pytest.mark.parametrize(
+    ("reply", "code"),
+    [
+        (error_reply(500, "server_error"), "provider_unavailable"),
+        (error_reply(503, "overloaded"), "provider_unavailable"),
+        (error_reply(429, "rate_limit_exceeded"), "provider_rate_limited"),
+        (error_reply(429, "insufficient_quota"), "provider_quota_exhausted"),
+        (error_reply(401, "invalid_api_key"), "provider_auth_failed"),
+        (error_reply(404, "model_not_found"), "model_not_found"),
+    ],
+)
+async def test_loopback_errors_make_exactly_one_http_attempt(reply: Reply, code: str) -> None:
+    """Retries are off in LiteLLM and in the OpenAI SDK: one request, then the mapped error."""
+    with (
+        FakeOpenAI(reply, Reply(chunks=(text_chunk("never"),))) as server,
+        pytest.raises(LlmError) as raised,
+    ):
+        await _loopback(server)
+    assert len(server.requests) == 1
+    assert raised.value.code == code
+
+
+async def test_loopback_retry_after_header_reaches_the_error() -> None:
+    reply = error_reply(429, "rate_limit_exceeded", {"retry-after": "2"})
+    with FakeOpenAI(reply) as server, pytest.raises(LlmError) as raised:
+        await _loopback(server)
+    assert raised.value.retry_after == 2.0
+
+
+async def test_a_fake_key_call_goes_only_to_api_openai_com_443(
+    monkeypatch: pytest.MonkeyPatch, no_outbound: OutboundGuard
+) -> None:
+    """D19: the only destination is OpenAI's, and the guard blocks it."""
+    resolved: list[tuple[str, int]] = []
+    real_getaddrinfo = socket.getaddrinfo
+
+    def fake_getaddrinfo(host: Any, port: Any, *args: Any, **kwargs: Any) -> Any:
+        if host in {"127.0.0.1", "localhost", "::1"}:
+            return real_getaddrinfo(host, port, *args, **kwargs)
+        resolved.append((host, int(port)))
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.10", int(port)))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
+    adapter = OpenAIAdapter(key_provider=lambda: FAKE_KEY)
+    with pytest.raises(LlmError) as raised:
+        await _collect(adapter.stream(_request()))
+    assert raised.value.code == "provider_unavailable"
+    assert set(resolved) == {("api.openai.com", 443)}
+    assert no_outbound.blocked and all(
+        tuple(a)[:2] == ("203.0.113.10", 443) for a in no_outbound.blocked
+    )
+    no_outbound.blocked.clear()  # provoked on purpose
+
+
+def test_litellm_callbacks_stay_empty() -> None:
+    """D10: no success/failure callbacks, so no call data leaves through a logger."""
+    for name in ("callbacks", "success_callback", "failure_callback", "_async_success_callback"):
+        assert getattr(litellm, name) == [], name
+
+
+# --- Through the gateway: timeouts on provider chunks, usage kept on failure ----
+
+
+def _gateway(records: list[AttemptRecord], timeouts: Timeouts) -> LlmGateway:
+    async def recorder(record: AttemptRecord) -> None:
+        records.append(record)
+
+    return LlmGateway(
+        "openai",
+        OpenAIAdapter(key_provider=lambda: FAKE_KEY),
+        model_config=ModelConfig.single("gpt-5.4-mini"),
+        recorder=recorder,
+        timeouts=timeouts,
+    )
+
+
+def _gateway_request(gateway: LlmGateway) -> LlmRequest:
+    return gateway.build_request(
+        task="baseline_response",
+        messages=[ChatMessage(role="user", content="hello")],
+        prompt_ref=PromptRef(prompt_id="baseline/interviewer", prompt_version="1"),
+    )
+
+
+async def test_provider_chunks_without_text_keep_the_first_chunk_timer_fresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Chunks without text every 50 ms, text after about 650 ms: a 300 ms limit must not fire.
+
+    The margins are wide on purpose: each gap is 6 times shorter than the limit,
+    and the text still arrives after twice the limit, so without the fix the test
+    fails every time, and with it scheduler jitter cannot make it fail.
+    """
+    role_only = {"model": "m", "choices": [{"delta": {"role": "assistant"}}]}
+    chunks = [*([role_only] * 12), _chunk("hi", finish="stop")]
+    _install(monkeypatch, FakeLiteLLMStream(chunks, delay=0.05))
+    records: list[AttemptRecord] = []
+    gateway = _gateway(
+        records, Timeouts(first_chunk_seconds=0.3, idle_seconds=0.3, total_seconds=10)
+    )
+    events = [e async for e in gateway.stream(_gateway_request(gateway))]
+    assert [e for e in events if isinstance(e, TextDelta)] == [TextDelta(text="hi")]
+    assert not any(isinstance(e, ProviderChunk) for e in events), "never passed on"
+    assert [r.status for r in records] == ["succeeded"]
+
+
+async def test_a_provider_that_goes_silent_still_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    _install(monkeypatch, FakeLiteLLMStream([_chunk("a")], hang_after=True))
+    records: list[AttemptRecord] = []
+    gateway = _gateway(records, Timeouts(first_chunk_seconds=1, idle_seconds=0.05, total_seconds=5))
+    with pytest.raises(LlmError) as raised:
+        _ = [e async for e in gateway.stream(_gateway_request(gateway))]
+    assert raised.value.code == "provider_timeout"
+
+
+async def test_usage_received_before_a_failure_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    chunks = [_chunk("a"), _chunk(usage=USAGE), litellm.APIConnectionError("boom", "openai", "m")]
+    _install(monkeypatch, FakeLiteLLMStream(chunks))
+    records: list[AttemptRecord] = []
+    gateway = _gateway(records, Timeouts())
+    with pytest.raises(LlmError, match="interrupted"):
+        _ = [e async for e in gateway.stream(_gateway_request(gateway))]
+    (record,) = records
+    assert record.status == "failed"
+    assert record.usage == Usage(input_tokens=7, output_tokens=2, total_tokens=9)
+
+
+async def test_usage_received_before_a_cancel_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Usage rides on the chunk with the last text; the consumer is cancelled at that text."""
+    chunks = [_chunk("a"), _chunk("b", usage=USAGE)]
+    _install(monkeypatch, FakeLiteLLMStream(chunks, hang_after=True))
+    records: list[AttemptRecord] = []
+    gateway = _gateway(records, Timeouts())
+    reached_b = asyncio.Event()
+
+    async def consume() -> None:
+        # aclosing: a cancelled consumer closes the stream now (see LlmGateway.stream).
+        async with aclosing(gateway.stream(_gateway_request(gateway))) as events:
+            async for event in events:
+                if event == TextDelta(text="b"):
+                    reached_b.set()
+                    await asyncio.sleep(3600)  # the user presses Stop here
+
+    task = asyncio.create_task(consume())
+    await reached_b.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    (record,) = records
+    assert record.status == "cancelled"
+    assert record.usage == Usage(input_tokens=7, output_tokens=2, total_tokens=9)

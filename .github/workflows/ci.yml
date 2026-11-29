@@ -54,6 +54,9 @@ jobs:
           version: "0.13.9"
           python-version: "3.14"
       - run: uv sync --locked
+      # Spikes resolve against the app, so an app dependency change can leave
+      # their lockfiles stale (REA-34).
+      - run: bash scripts/check-spike-locks.sh
       - run: uv run ruff check
       - run: uv run ruff format --check
       - run: uv run mypy
