@@ -110,8 +110,8 @@ def test_bad_database_url_fails_without_leaking_the_password(url: str) -> None:
     assert "APP_DATABASE_URL" in str(excinfo.value)
 
 
-def test_script_head_is_the_baseline_revision() -> None:
-    assert read_script_head() == "0001_baseline"
+def test_script_head_is_the_latest_revision() -> None:
+    assert read_script_head() == "0002_interview_core"
 
 
 async def test_lifespan_creates_and_disposes_the_engine(

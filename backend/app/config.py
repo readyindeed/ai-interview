@@ -52,6 +52,15 @@ class Settings(BaseSettings):
     # No default until the REA-39 recommendation is approved (M01-T09/T10).
     baseten_model: str | None = Field(default=None, min_length=1)
 
+    def model_for(self, provider: str) -> str | None:
+        """The configured model of a provider; ``None`` when it has none (Baseten
+        until REA-39 is approved)."""
+        if provider == "openai":
+            return self.openai_model
+        if provider == "baseten":
+            return self.baseten_model
+        raise ValueError(f"unknown provider {provider!r}")
+
     @field_validator("openai_api_key", "baseten_api_key", "baseten_model", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:

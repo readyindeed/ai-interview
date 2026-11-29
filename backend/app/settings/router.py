@@ -55,12 +55,8 @@ def _credentials(request: Request) -> CredentialStore:
     return store
 
 
-def _model(settings: Settings, provider: str) -> str | None:
-    return settings.openai_model if provider == "openai" else settings.baseten_model
-
-
 async def _status(settings: Settings, store: CredentialStore, provider: str) -> ProviderStatus:
-    model = _model(settings, provider)
+    model = settings.model_for(provider)
     capability = None
     if model is not None:
         # The first check imports LiteLLM (seconds); keep it off the event loop.

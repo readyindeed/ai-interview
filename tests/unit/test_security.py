@@ -466,6 +466,7 @@ def _api_routes(routes: Iterable[Any], prefix: str = "") -> Iterator[tuple[str, 
 APPROVED_MUTATIONS = {
     ("PUT", "/api/settings/providers/{provider}/key"),
     ("DELETE", "/api/settings/providers/{provider}/key"),
+    ("POST", "/api/sessions"),  # M01 D7, REA-59
 }
 
 

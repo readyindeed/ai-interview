@@ -13,10 +13,11 @@ import pytest
 from alembic import command
 from alembic.config import Config
 from sqlalchemy import make_url, text
-from sqlalchemy.ext.asyncio import AsyncEngine
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.persistence.database import build_engine
+from app.persistence.database import build_engine, build_sessionmaker
+from tests.integration.interview_fixtures import clear_interview_tables
 from tests.outbound_guard import OutboundGuard, guarded
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -112,3 +113,11 @@ async def probe_table(engine: AsyncEngine) -> AsyncIterator[str]:
 
 def settings_for(url: str) -> Settings:
     return Settings(database_url=url)  # type: ignore[arg-type]
+
+
+@pytest.fixture
+async def sessionmaker(engine: AsyncEngine) -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    """A session factory on empty interview tables; emptied again afterwards."""
+    await clear_interview_tables(engine)
+    yield build_sessionmaker(engine)
+    await clear_interview_tables(engine)

@@ -41,18 +41,18 @@ async def test_upgrade_downgrade_round_trip(
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0001_baseline",)
+        assert await _revision(engine) == ("0002_interview_core",)
 
         caplog.clear()
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0001_baseline",)
+        assert await _revision(engine) == ("0002_interview_core",)
         assert "Running upgrade" not in caplog.text  # the second run is a no-op
 
         await asyncio.to_thread(command.downgrade, config, "base")
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0001_baseline",)
+        assert await _revision(engine) == ("0002_interview_core",)
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")
 
@@ -89,7 +89,7 @@ def test_alembic_cli_reads_the_url_from_app_settings(
         result = _guarded_alembic(test_database_url, destination, *arguments)
         assert result.returncode == 0, result.stderr
         outputs.append(result.stdout + result.stderr)
-    assert "0001_baseline (head)" in outputs[-1]
+    assert "0002_interview_core (head)" in outputs[-1]
     password = make_url(test_database_url).password
     assert password
     assert all(password not in output for output in outputs)
