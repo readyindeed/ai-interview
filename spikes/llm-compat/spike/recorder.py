@@ -8,8 +8,9 @@ this server, a fetch shows up here as ``CONNECT host:443`` (HTTPS) or
 method, even an unknown or malformed one. Nothing is forwarded: known methods
 get a 503, anything else the standard error reply.
 
-Limit: a client that ignores proxy variables is not seen. The macOS probe
-additionally runs inside ``sandbox-exec`` with outbound network denied.
+Limit: a client that ignores proxy variables is not seen. The import probes
+that let LiteLLM try the network therefore also run behind an OS-level block
+(``spike/containment.py``): macOS ``sandbox-exec`` or a container without network.
 """
 
 import threading

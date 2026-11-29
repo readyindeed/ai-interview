@@ -135,9 +135,70 @@ APP_TEST_DATABASE_URL=postgresql+asyncpg://app_test:app_test@127.0.0.1:55432/app
 cd ../.. && scripts/test-db.sh stop
 ```
 
-Result on litellm 1.111.0: **107 passed in about 22 s.** The two probes that run without the offline env
-need macOS `sandbox-exec` and fail with a message elsewhere. The offline probe runs anywhere. On 1.110.2 the same commands gave 93 passed, also from a fresh `git clone`
+Result on litellm 1.111.0: **107 passed in about 22 s** (macOS, REA-12). The two probes that run without
+the offline env need an OS-level outbound block and fail with a message without one (see "Running the
+contrast probes on any system" below). The offline probe runs anywhere. On 1.110.2 the same commands gave 93 passed, also from a fresh `git clone`
 of the branch, with `uv.lock` unchanged. The clean-clone run was repeated on 1.111.0. A cold first import of the stack takes about 2 s (the subprocess probes).
+
+### Running the contrast probes on any system (REA-107)
+
+Until REA-107 the two probes without the offline env ran only inside macOS `sandbox-exec`. The spike was
+therefore reproducible on macOS, but not independently of the operating system. They now also run in a
+container started with `--network none`:
+
+```sh
+spikes/llm-compat/run-contained-probes.sh    # from the repository root; builds spikes/llm-compat/Dockerfile
+```
+
+`spike/containment.py` picks the block:
+
+- On macOS it is `sandbox-exec`.
+- In the container the probe checks for itself that no interface except loopback is up
+  (`/sys/class/net/<name>/flags`). A Linux network namespace always has some tunnel devices such as `tunl0`
+  and `sit0`, but they are down.
+- The `SPIKE_CONTAINMENT` marker alone is not trusted: the same image started without `--network none` has
+  `eth0` up and is refused. `run-contained-probes.sh` checks this refusal on every run, before the probes
+  (`python -m spike.containment` only, no probe).
+- Loopback must be among the interfaces that are up. An empty or unreadable list, a missing or unparsable
+  `flags` file, or a list without `lo` is refused, so a reader bug cannot look like "only loopback". Tests
+  cover the reader against a fake `/sys/class/net`.
+- The build frontend, the Python image (`python:3.14.10-slim-trixie`) and the uv image (`0.13.9`) are
+  pinned by digest in `spikes/llm-compat/Dockerfile`, so a rebuild of the same commit gets the same Python
+  patch and system packages.
+- Without either block the probes fail with a message; there is no uncontained fallback.
+
+Runs on 2026-11-29, litellm 1.111.0, from the `REA-107` branch:
+
+| Host | Containment | Command | Result |
+|---|---|---|---|
+| Windows 11 Pro (10.0.26200), Docker Desktop 29.1.3; container Linux 6.12.54-linuxkit, Python 3.14.10 | `docker-network-none` | `run-contained-probes.sh` | networked container refused, then **24 passed** (20 containment, 4 import probes) |
+| same | `docker-network-none`; PostgreSQL 18 in a `--network none` container, the probe container sharing its namespace (`--network container:<db>`) | `pytest` (whole spike) | **127 passed** |
+| Windows 11 Pro, host | none | `pytest tests/test_imports.py` | the two contrast probes **fail by design**, naming the script |
+| Linux host | `docker-network-none` | `run-contained-probes.sh` | **deferred** (developer decision, 2026-11-29) |
+| macOS | `sandbox-exec` | `pytest` | **deferred** (developer decision, 2026-11-29) |
+
+**Deferred by developer decision (2026-11-29).** The REA-107 criterion "the two contrast probes pass on
+Linux and on Windows, and still pass on macOS" is met for Windows only. The developers decided to accept
+REA-107 without the Linux-host and macOS runs and to record them as pending. The container image is the
+same on every host, so a Linux host is expected to behave like the Windows run, but that is not verified.
+The macOS path (`sandbox-exec`) was changed only in how it is selected, not in its profile, and has not
+been rerun. Whoever runs either command first adds the result to the table above.
+
+The lockfile was stale on `main`. REA-10 added `structlog` to the app, which the spike resolves, so
+`uv sync --locked` failed. REA-107 relocked it; the only change is `structlog 26.1.0`, the version the app
+already uses.
+
+**The rest of the spike on a Windows host** (outside the scope of REA-107; causes not investigated). Run
+directly on Windows, outside the container, the whole spike gives 10 failures and 2 errors that do not
+occur in the Linux container:
+
+- `pywin32`, a Windows-only dependency, installs `pywin32.pth` and has a PSF license, so the startup-hook
+  and license audits flag it.
+- The checkpointer tests time out in `psycopg_pool` (`PoolTimeout`).
+- The two streaming tests fail because tiktoken tries to download `cl100k_base.tiktoken` from
+  `openaipublic.blob.core.windows.net`. The recording proxy refuses it, so nothing leaves.
+
+On Windows, use the container.
 
 ## Checks
 
@@ -151,8 +212,8 @@ the error.
   `NO_PROXY`. It records and refuses every request from a proxy-aware client, including LiteLLM's Rust code
   (F8).
 
-The import probes add a third layer: on macOS they run inside `sandbox-exec` with outbound networking denied
-except loopback. The proxy records every request line, whatever the method, and forwards none. Evidence lines are printed with `EVIDENCE` (visible with `-s`).
+The import probes add a third layer, an OS-level outbound block: macOS `sandbox-exec` with outbound
+networking denied except loopback, or a container without network (REA-107). The proxy records every request line, whatever the method, and forwards none. Evidence lines are printed with `EVIDENCE` (visible with `-s`).
 
 | # | Check | Result |
 |---|---|---|
@@ -173,7 +234,7 @@ except loopback. The proxy records every request line, whatever the method, and 
 
 A fresh interpreter imports `litellm`, `langchain_litellm`, `langgraph` and
 `langgraph.checkpoint.postgres.aio`. The socket guard is installed before the first import. The process runs
-behind its own recording proxy and, on macOS, inside `sandbox-exec`. With the offline env it waits a fixed 3 s
+behind its own recording proxy and, when there is one, inside the OS-level block. With the offline env it waits a fixed 3 s
 after the import. Without it, it polls LiteLLM's own record (`get_model_cost_map_source_info()`) until the
 background fetch has a result, up to 30 s. Then it reports that record.
 
@@ -199,6 +260,21 @@ EVIDENCE probe env=none proxy=False: {..., 'attempts': [], ..., 'proxy_hits': []
     could not reach the provider: error sending request: client error (Connect): dns error: error resolving DNS:
     failed to lookup address information: nodename nor servname provided, or not known'}}
 ```
+
+The same probe in the container without network (REA-107, 2026-11-29; the report field is now
+`containment`):
+
+```
+EVIDENCE probe env=none proxy=False: {..., 'attempts': [], ..., 'proxy_hits': [], 'containment': 'docker-network-none',
+  'cost_map_source': {..., 'is_env_forced': False, 'fallback_reason': 'Remote fetch failed: error fetching https://raw.githubusercontent.com/...:
+    could not reach the provider: error sending request: client error (Connect): dns error: error resolving DNS:
+    failed to lookup address information: Temporary failure in name resolution'}}
+```
+
+The other two probes give the same result in the container as on macOS:
+
+- with the proxy: `'proxy_hits': ['CONNECT raw.githubusercontent.com:443']` and `'is_env_forced': False`;
+- with the offline env: `'attempts': []`, `'proxy_hits': []` and `'is_env_forced': True`.
 
 So both the resolution and the connection happen outside Python's `socket` module (F8).
 
@@ -397,7 +473,7 @@ Both are harmless now, but M01 will want warning filters so they don't drown rea
 download runs in Rust (`litellm/rust_bridge/_native.abi3.so`) on a background thread, outside Python's
 `socket` module. The D13 `no_outbound` fixture and this spike's socket guard both report **zero** attempts even
 when the fetch happens. The Rust client honors `HTTP(S)_PROXY`, so a recording proxy catches it, and the
-macOS sandbox would block it regardless. The D10 variables still stop it: LiteLLM reports
+OS-level block of the import probes (macOS sandbox or a container without network) would stop it regardless. The D10 variables still stop it: LiteLLM reports
 `is_env_forced: True`, and no layer sees a request.
 
 Consequences for M01:
@@ -449,8 +525,9 @@ The app should also adopt the spike's `exclude-newer` approach, so transitive pa
   and aiohttp, all for providers and features we don't use. LiteLLM includes a compiled Rust extension. It is worth
   revisiting whether a slimmer install is possible, without changing the architecture.
 - **What the guards do not see:** sockets opened in C or Rust by clients that ignore proxy variables (for
-  example libpq inside psycopg), raw UDP `sendto` and subprocesses. The `sandbox-exec` layer covers these
-  only for the import probes, and only on macOS. The checkpointer's psycopg traffic was loopback by configuration, not by guard
+  example libpq inside psycopg), raw UDP `sendto` and subprocesses. The OS-level block covers these
+  only for the import probes: `sandbox-exec` on macOS, a container without network elsewhere
+  (`run-contained-probes.sh`). The checkpointer's psycopg traffic was loopback by configuration, not by guard
   enforcement.
 - **LiteLLM fails open:** without the offline variables, import still succeeds and silently uses bundled
   data after a refused fetch. A missing variable will not be noticed unless a guard test catches it, so
