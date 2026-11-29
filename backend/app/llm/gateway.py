@@ -42,6 +42,7 @@ from app.llm.contracts import (
     AdapterStreamEvent,
     AttemptRecord,
     AttemptStatus,
+    CapabilityStatus,
     ChatMessage,
     Correlation,
     LlmRequest,
@@ -317,3 +318,27 @@ def create_gateway(
     else:
         raise ValueError(f"no LiteLLM adapter for provider {provider!r} yet (Baseten: M01-T10)")
     return LlmGateway(provider, adapter, model_config=model_config, recorder=recorder)
+
+
+def model_capability(settings: Settings, provider: str, model: str) -> CapabilityStatus | None:
+    """What the settings page shows for a model: ``verified``, ``unverified`` or unknown.
+
+    ``None`` when no check exists: in fake mode (LiteLLM is not loaded) and for
+    providers without an adapter yet (Baseten until M01-T10). The check reads
+    LiteLLM's local model map and makes no network call. The first call imports
+    LiteLLM, which takes seconds; callers on the event loop run it in a thread.
+
+    A model the map marks as unable to stream is reported ``unverified`` here;
+    session creation refuses it (D11).
+    """
+    if provider not in SUPPORTED_PROVIDERS:
+        raise ValueError(f"unsupported provider {provider!r}")
+    if settings.llm_adapter == "fake" or provider != "openai":
+        return None
+    from app.llm.adapters.openai import OpenAIAdapter
+
+    try:
+        # No key is needed: the check never calls the provider.
+        return OpenAIAdapter(key_provider=lambda: None).capability_status(model)
+    except LlmError:
+        return "unverified"

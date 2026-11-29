@@ -9,8 +9,8 @@ fixed to OpenAI's, so an ``OPENAI_API_BASE`` variable cannot redirect requests.
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 
-from app.llm.adapters.litellm_common import CapabilityStatus, capability_status, stream_completion
-from app.llm.contracts import AdapterStreamEvent, LlmRequest
+from app.llm.adapters.litellm_common import capability_status, stream_completion
+from app.llm.contracts import AdapterStreamEvent, CapabilityStatus, LlmRequest
 from app.llm.errors import AdapterError, ProviderMismatchError
 
 OPENAI_PROVIDER = "openai"

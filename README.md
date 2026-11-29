@@ -65,9 +65,9 @@ uv sync --locked
 APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log
 ```
 
-Settings come from `APP_*` environment variables: `APP_ENV`, `APP_DATABASE_URL`, `APP_ALLOWED_HOSTS`, `APP_ALLOWED_ORIGINS`, `APP_LOG_LEVEL` and `APP_STATIC_DIR`. `APP_STATIC_DIR` points at a built `frontend/dist`; the image sets it, and in development it stays unset. Lists are JSON, for example `APP_ALLOWED_ORIGINS='["http://127.0.0.1:8000"]'`.
+Settings come from `APP_*` environment variables: `APP_ENV`, `APP_DATABASE_URL`, `APP_ALLOWED_HOSTS`, `APP_ALLOWED_ORIGINS`, `APP_LOG_LEVEL`, `APP_STATIC_DIR`, and for the LLM `APP_LLM_ADAPTER`, `APP_OPENAI_MODEL`, `APP_BASETEN_MODEL`, `APP_OPENAI_API_KEY` and `APP_BASETEN_API_KEY` (see `.env.example`). Provider keys are optional here: a key entered in the app is kept only in memory and takes precedence. `APP_STATIC_DIR` points at a built `frontend/dist`; the image sets it, and in development it stays unset. Lists are JSON, for example `APP_ALLOWED_ORIGINS='["http://127.0.0.1:8000"]'`.
 
-`.env` holds plaintext secrets. Never commit it.
+`.env` holds plaintext secrets. Never commit it. The app masks the secrets it has loaded in its logs; [SECURITY.md](SECURITY.md) lists exactly what is masked and what is not.
 
 ## Tests and checks
 

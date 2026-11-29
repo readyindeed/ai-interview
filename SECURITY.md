@@ -15,8 +15,14 @@ This app is a **single-user tool that runs on your own machine**. Its protection
   - `X-App-Request: 1`
   - `Content-Type: application/json` when there is a body
 
-  Every state-changing request from the frontend must send them, and so must other clients such as curl or scripts. M00 has no state-changing endpoint yet.
+  Every state-changing request from the frontend must send them, and so must other clients such as curl or scripts. Today the only state-changing endpoints are `PUT` and `DELETE /api/settings/providers/{provider}/key`.
 - **No CORS.** The app sends no CORS headers, so other websites cannot read its responses.
+- **Provider keys stay in the backend.** A key entered in the app (`PUT /api/settings/providers/{provider}/key`) is kept only in the app's process memory: it is not written to the database, to files, to browser storage or to the process environment, and it is gone after a restart. A key in `.env` (`APP_OPENAI_API_KEY`, `APP_BASETEN_API_KEY`) is used when no key was entered in the app. The API reports only whether a key is configured and where it comes from (`memory` or `env`), never the key or any part of it. Entering a key makes no network call; the key is checked only by its format (20 to 512 printable ASCII characters, no spaces).
+- **Log redaction.** Every log line passes one redaction step before it is written, including formatted exceptions and tracebacks (chained ones too). This includes the loggers of uvicorn, SQLAlchemy, Alembic and LiteLLM: their own handlers are removed so that they write only through this step, and LiteLLM's loggers are kept at WARNING and above, because its debug lines can contain request payloads. It masks:
+  - values under sensitive field names (`authorization`, `cookie`, `api_key`, `apikey`, `password`, `secret`, `token`, `database_url`, `baseten`, matched anywhere in the name, case-insensitively);
+  - the exact value of every secret the app has loaded: the database URL and its password (in `user:password@` or `?password=`; as written, as SQLAlchemy decodes it for the driver, and percent-decoded), the provider keys from `.env`, and keys entered in the app while they are set;
+  - strings that look like OpenAI keys (`sk-` followed by at least 16 letters, digits, `_` or `-`);
+  - passwords in URLs (`scheme://user:***@host`).
 - **Security headers** on every response: `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a strict `Content-Security-Policy` (scripts, styles and images from the app itself, plus `data:` images; no framing).
 
 ## What it does not protect against
@@ -24,7 +30,8 @@ This app is a **single-user tool that runs on your own machine**. Its protection
 - **Binding to localhost is not authentication.** There are no accounts or passwords.
 - **Other processes on your machine can reach the app.** Any local program or user can call the API directly, without a browser, and set any header it likes. The Host, Origin and CSRF checks stop other *websites* in your browser. They do not stop local software.
 - **Public deployment is unsupported.** Do not expose the app on a network interface, a reverse proxy or the internet. Nothing in it is built for that.
-- **`.env` holds plaintext secrets.** API keys and the database password in `.env` are stored unencrypted. Protect the file with your operating system's permissions and never commit it.
+- **`.env` holds plaintext secrets.** API keys and the database password in `.env` are stored unencrypted. Protect the file with your operating system's permissions and never commit it. With Docker Compose, keys and the database password are also passed to the container as environment variables, so anyone who can run `docker inspect` on your machine can read them.
+- **Redaction covers only what the app knows.** Text a library prints directly instead of logging it is not redacted. A secret the app never loaded (for example a key for another service quoted in an error message) is masked only if it matches a field name or the `sk-` pattern above. A key you deleted in the app is no longer masked in later log lines. Redaction protects the app's own log output; it does not protect process memory, which local administrators and debuggers can read.
 - **The outbound guard is a regression test, not a sandbox.** The test suite fails when code tries to connect to a non-loopback address. This catches mistakes in our code. It does not stop a faulty or malicious dependency at runtime, and it does not see every way a program can open a connection (for example, native extensions or DNS lookups).
 - **Provider retention is outside local control.** Once interview text is sent to an LLM provider, that provider's policies govern it.
 

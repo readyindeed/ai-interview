@@ -45,6 +45,20 @@ class Settings(BaseSettings):
     llm_adapter: Literal["litellm", "fake"] = "litellm"
     # M01 D11: the model for all three profiles of an OpenAI session.
     openai_model: str = Field(default="gpt-5.4-mini", min_length=1)
+    # M01-T03: optional provider keys from ``.env``. A key entered in the UI
+    # (memory only) takes precedence; see ``app.settings.credentials``.
+    openai_api_key: SecretStr | None = None
+    baseten_api_key: SecretStr | None = None
+    # No default until the REA-39 recommendation is approved (M01-T09/T10).
+    baseten_model: str | None = Field(default=None, min_length=1)
+
+    @field_validator("openai_api_key", "baseten_api_key", "baseten_model", mode="before")
+    @classmethod
+    def _blank_is_unset(cls, value: object) -> object:
+        """``.env.example`` has empty placeholders, and Compose passes them on as ``""``."""
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("allowed_hosts", "allowed_origins")
     @classmethod
