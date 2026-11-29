@@ -233,3 +233,51 @@ and open issues/approvals. Do not claim unrun checks passed. Await human review.
 ## Milestone release gate
 
 M00 is complete only when the roadmap's four acceptance bullets are evidenced: fresh source build/UI/API/DB and restart persistence; migration/build/fake adapter/keyless CI; secrets/network/local access checks; documented and reviewed dependency choices/commands/contracts. Neither this document nor a local mock proves provider compatibility, absolute network isolation or actual GitHub CI success. All tasks start pending. No time estimates or fixed developer assignment are imposed.
+
+## Outcome
+
+Recorded when the M00 implementation was finished (REA-15, 2026-11-29). **M00 is not accepted yet:** the human demo and joint review under "Open issues" decide that. The decisions behind it are in the Linear document "M00 Technical Decisions"; this section records what was actually built.
+
+### Versions installed
+
+From `uv.lock`, `frontend/package-lock.json` and the `Dockerfile`:
+
+| Area | Versions |
+|---|---|
+| Toolchain | Python 3.14 (uv-managed), uv 0.13.9 (Docker and CI), Node 26 (`.nvmrc`), PostgreSQL 18 (`postgres:18-trixie`) |
+| Backend runtime | fastapi 0.165.0, uvicorn[standard] 0.54.0, pydantic 2.14.4, pydantic-settings 2.16.3, sqlalchemy[asyncio] 2.1.9, asyncpg 0.32.0, alembic 1.20.1, structlog 26.1.0 |
+| Backend dev | pytest 9.2.0, pytest-asyncio 1.5.0, httpx 0.29.0 (approved exception), ruff 0.17.6, mypy 2.4.1, pyyaml 6.0.4 |
+| Frontend | react / react-dom 19.3.1, vite 8.3.8, @vitejs/plugin-react 6.3.0, typescript 6.0.3, eslint 10.15.0, typescript-eslint 8.73.0, prettier 3.10.1, vitest 5.1.1, jsdom 31.0.1, @testing-library/react 16.3.3, @playwright/test 1.65.1 |
+| Images | `node:26-trixie-slim` (frontend build), `python:3.14-slim-trixie` (builder and runtime), `ghcr.io/astral-sh/uv:0.13.9` |
+| CI actions | checkout v7.0.1, setup-node v7.1.0, setup-uv v10.4.0, setup-buildx-action v4.4.1, upload-artifact v7.0.2, each pinned to a commit SHA in `.github/workflows/ci.yml` |
+
+The LLM stack (litellm 1.111.0, the LangChain family, LangGraph, the Postgres checkpointer) is **not** in the app yet. It was checked in the isolated spike: [`docs/development/experiments/M00-llm-dependency-spike.md`](../experiments/M00-llm-dependency-spike.md). Its recommended pin set needs human approval before M01 adds it.
+
+### Commands
+
+The commands that were run and work are in the [README](../../../README.md) and in `AGENTS.md` §8: Compose install and development mode, `scripts/test-db.sh`, unit and integration tests, `scripts/ci-local.sh`, `scripts/check-migrations.sh`, `scripts/compose-smoke.sh` and `scripts/e2e-smoke.sh`.
+
+### Acceptance evidence
+
+| M00 criterion | Evidence |
+|---|---|
+| A fresh checkout builds and starts with the documented commands; UI → API → DB works; test data survives a container restart | Agent-run fresh clone of `main` at `25dfd1a` (2026-11-29, Windows 11, Docker 29.1.3): the README quick start started all services; `/api/health` was ok and `/api/ready` was ready; the Playwright status-page test passed against it; a probe row survived `docker compose down` and `up`. `scripts/compose-smoke.sh` also proves a row survives a database restart (local and CI). **A fresh-clone run by a developer is still part of the human demo.** |
+| Migration and production frontend build succeed; the fake adapter works without credentials; CI runs without paid calls | CI run [46177200101](https://github.com/readyindeed/ai-interview/actions/runs/46177200101) (PR #11): all five jobs passed, including `migrations` (upgrade, no-op upgrade, downgrade, upgrade) and the frontend build. The workflow references no secrets. Fake adapter and gateway tests run in `tests/unit` with no keys. |
+| No committed credentials, exposed PostgreSQL port, runtime telemetry or remote frontend assets; local access checks cover dev and release modes | Only `.env.example` (placeholders) is tracked. `compose-smoke` fails if `db` publishes a port. `test_import_no_outbound.py` and the D13 outbound guard cover runtime connections. The e2e test fails on any request outside the page's origin, and the CSP blocks remote assets. `tests/unit/test_security.py` runs the Host, Origin and CSRF checks in both `production` and `development` modes. |
+| Dependency choices, commands and initial contracts are documented and reviewed | Decisions D1–D13 and their amendments are in "M00 Technical Decisions"; versions are above; commands are in the README and `AGENTS.md`; the contracts are D6 (HTTP) and D7 (access). **The joint review is part of the human demo.** |
+
+### Known limitations
+
+- The outbound guard is a regression test, not a sandbox, and does not see uvloop's event loop; pytest uses the default asyncio loop (see `SECURITY.md`).
+- There is no production endpoint that changes state yet. The CSRF policy is tested through a route that exists only in tests.
+- The line-ending and script-mode tests need a git checkout and are skipped in the development container. On Windows, the symlink test is skipped; the proactor event-loop tests run only on Windows.
+- vite 8.4 and typescript-eslint 8.74 were deferred, because they were younger than 7 days (D4 amendment).
+- Windows clones made before `.gitattributes` (REA-106) can keep CRLF line endings. The README troubleshooting section describes the fix.
+- Docker Desktop on Windows sometimes returned transient `500 Internal Server Error` answers during local runs; retrying worked. This is a local environment issue, not a project defect.
+
+### Open issues
+
+- **Human demo** (REA-15 checklist): a developer's fresh-clone run, and both developers explaining the AI port, the async engine and session lifecycle, the framework boundary and the CSRF policy.
+- **Branch protection and required checks:** a human repository setting; REA-102 writes the list.
+- **M01 pin set** for the LLM stack: needs human approval (spike findings).
+- **License review (M07):** psycopg is LGPL-3.0. It is not used in the app yet; it arrives with the LangGraph Postgres checkpointer (M06).
