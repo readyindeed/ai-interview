@@ -12,7 +12,7 @@ This repository is a local-first, open-source system design interview simulator.
 **Sources, in order of authority:**
 
 1. `ARCHITECTURE.md`: the source of truth for the approved architectural decisions. Read it before implementing a task.
-2. Approved amendments recorded in the Linear "Mxx Technical Decisions" documents. Example: V1 supports four provider families (`openai`, `baseten`, `anthropic`, `gemini`) instead of the three in `ARCHITECTURE.md`. M01-T11 writes that amendment into `ARCHITECTURE.md`.
+2. Approved amendments recorded in the Linear "Mxx Technical Decisions" documents. Example: V1 supports four provider families (`openai`, `baseten`, `anthropic`, `gemini`) instead of three; M01-T11 recorded it in `ARCHITECTURE.md`.
 3. The Linear issue you are working on and its milestone's "Mxx Technical Decisions" document. **Linear is the source of truth for tasks**: goals, scope, acceptance criteria and task-level decisions.
 4. `docs/development/ROADMAP.md` (milestone scope), `docs/development/milestones/` (background only, not kept in sync with Linear) and module specifications under `docs/development/modules/` when they exist.
 

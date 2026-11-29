@@ -12,7 +12,7 @@ This roadmap proposes sequencing and acceptance criteria; it does not authorize 
 
 ### Release boundaries
 
-- **V1:** text interviews; approximately 8–10 static lessons/scenarios; candidate-owned canvas; structured reports; OpenAI, Anthropic and Gemini; local usage tracking, inspector and eval CLI; source-based Docker Compose installation.
+- **V1:** text interviews; approximately 8–10 static lessons/scenarios; candidate-owned canvas; structured reports; OpenAI, Baseten (Model API only), Anthropic and Gemini; local usage tracking, inspector and eval CLI; source-based Docker Compose installation.
 - **V2.1:** cascaded voice with push-to-talk, sequential baseline then partial streaming.
 - **V2.2:** automatic turn detection (VAD) and streaming audio.
 - **Optional:** full duplex/barge-in, fully streaming voice, prebuilt images if justified. No commitment to these extensions.
