@@ -52,6 +52,9 @@ WORKDIR /app
 COPY --from=builder /app/.venv /app/.venv
 COPY --from=builder /app/backend /app/backend
 COPY --from=builder /app/alembic.ini /app/alembic.ini
+# Scenario content, loaded at startup (M01 D3). app.content.loader finds it
+# next to backend/, as in the repository.
+COPY content/ /app/content/
 COPY --from=frontend-build /frontend/dist /app/static
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \

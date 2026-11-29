@@ -42,6 +42,8 @@ compose up --build -d --wait
 step "3/7 health, readiness and the frontend"
 expect_status /api/health 200
 wait_for_ready
+# The scenario content is part of the image (M01 D3): the app loaded it at startup.
+expect_status /api/scenarios/url-shortener 200
 expect_status / 200
 grep -qi '^content-type: text/html' "${workdir}/headers" || fail "/ is not HTML"
 grep -q '<div id="root">' "${workdir}/body" || fail "/ is not the app's index.html"

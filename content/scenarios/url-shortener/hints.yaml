@@ -1,0 +1,10 @@
+# Hints are validated now and used in a later milestone.
+hints:
+  - id: ask-about-scale
+    text: Before choosing components, how many links are created and opened per day?
+  - id: uniqueness
+    text: How do you make sure two different long URLs never get the same short code?
+  - id: read-heavy
+    text: Redirects far outnumber new links. What does that suggest for the redirect path?
+  - id: redirect-status
+    text: Which HTTP status code would you use for the redirect, and what does it change?

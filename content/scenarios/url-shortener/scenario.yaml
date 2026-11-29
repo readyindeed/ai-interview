@@ -1,0 +1,9 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 1
+id: url-shortener
+version: 1
+title: Design a URL Shortener
+summary: >-
+  Design a service that turns long URLs into short links and redirects visitors
+  to the original address, at a scale of millions of new links per day.
+difficulty: easy
