@@ -28,3 +28,22 @@ This app is a **single-user tool that runs on your own machine**. Its protection
 - **The outbound guard is a regression test, not a sandbox.** The test suite fails when code tries to connect to a non-loopback address. This catches mistakes in our code. It does not stop a faulty or malicious dependency at runtime, and it does not see every way a program can open a connection (for example, native extensions or DNS lookups).
 - **Provider retention is outside local control.** Once interview text is sent to an LLM provider, that provider's policies govern it.
 
+
+## Supply chain: LLM packages
+
+The LLM stack (litellm and the LangChain/LangGraph family) is a supply-chain risk: litellm has had malicious releases on PyPI. The rules, from M00 Technical Decisions D10:
+
+- **Exact pins.** litellm and the LangChain family get exact `==` pins in `pyproject.toml`, not ranges. `uv.lock` records every package with `sha256` hashes, and installs always use `uv sync --locked`.
+- **Reviewed versions only.** A litellm version must be reviewed and at least 7 days old. A younger release is allowed only as a recorded exception, for example to fix a published advisory; litellm 1.111.0 is such an exception (GHSA-w5h5-479w-p5hx).
+- **Known malicious releases are banned:** litellm 1.107.0, 1.82.7 and 1.82.8 must never be installed.
+- **Offline by default.** Code that uses litellm must set its offline variables (local cost map, no update check) before the first import, turn LangSmith tracing off and keep callback lists empty. The spike checks this; the app will from M01.
+- **Not in the app yet.** In M00 these packages live only in the isolated spike project ([`spikes/llm-compat/`](spikes/llm-compat/), findings in [`docs/development/experiments/M00-llm-dependency-spike.md`](docs/development/experiments/M00-llm-dependency-spike.md)). They enter the app manifest in M01, after the pin set is approved.
+
+## Reporting a vulnerability
+
+Please report security problems privately, not in a public issue.
+
+- **Contact:** email the maintainers at zahidtokur@gmail.com and kemalayhan013@gmail.com.
+- Include what you found, how to reproduce it and the affected commit or version.
+
+This is a volunteer project without a support contract or a fixed response time. Remember that the app is meant to run on your own machine only; reports about public deployments are out of scope.

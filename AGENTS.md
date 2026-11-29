@@ -57,7 +57,7 @@ Approval is a human workflow, not a new application subsystem. Repository instru
 
 **Git and Linear workflow**
 
-- Work on a task branch, never directly on `main`. Use the branch name the developer gives; otherwise use Linear's suggested branch name for the issue.
+- Work on a task branch, never directly on `main`. Use the branch name the developer gives; otherwise name it after the issue ID, `REA-<n>` (see `CONTRIBUTING.md`), not Linear's suggested branch name.
 - Commit only when the developer asks. Start the commit subject with the issue ID (for example `REA-6: add FastAPI app factory and health routes`). One coherent change per commit.
 - Do not push, open pull requests, merge or change Linear issue status unless the developer asks.
 - Record task-level decision changes in Linear (the issue or the milestone's decisions document) after human approval, not only in code or chat.

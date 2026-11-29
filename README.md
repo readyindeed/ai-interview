@@ -2,103 +2,92 @@
 
 A local-first, open-source system design interview simulator. It runs on your own machine with Docker Compose, and you bring your own LLM provider key.
 
-> **Status:** early foundation work (milestone M00). Nothing is usable yet.
+## Status
+
+**Milestone M00 (project foundation): implementation complete, human acceptance pending. There are no AI features yet.** The app starts, serves a status page and checks that the API and the database work. Interviews, providers, canvas and reports arrive in later milestones (see the [roadmap](docs/development/ROADMAP.md)).
 
 ## Prerequisites
 
-- [Docker](https://docs.docker.com/get-docker/) with Docker Compose
-- [uv](https://docs.astral.sh/uv/) 0.13.x (installs and manages Python 3.14 for you)
-- Node.js 26 (see `.nvmrc`; for example `nvm use`)
+- [Docker](https://docs.docker.com/get-docker/) with Docker Compose v2 (`docker compose version`)
+- [uv](https://docs.astral.sh/uv/) 0.13.x, for backend development and tests. It installs and manages Python 3.14 for you.
+- Node.js 26 (see `.nvmrc`), for frontend development and tests. `npm ci` warns (`EBADENGINE`) on other versions.
+- For the scripts in `scripts/` (tests, CI checks, smoke tests):
+  - **Bash.** On Windows, use Git Bash (it comes with [Git for Windows](https://git-scm.com/download/win)) and run the commands from it; PowerShell and `cmd` cannot run `.sh` files. Git Bash also brings `awk`, `sed` and the other standard tools the scripts use.
+  - **curl**, used by `scripts/compose-smoke.sh` and `scripts/e2e-smoke.sh`. Git Bash, macOS and most Linux distributions include it.
+  - **A system Python 3 on `PATH`, as `python3` or `python`**, used by the smoke scripts for small helpers (a generated password, JSON checks). The scripts look only for these two names; the Python that uv manages for the project is not on `PATH` under them, so it does not count. Check with `python3 --version` or `python --version`. On Windows, the `python3` from the Microsoft Store alias does not work unless Python is really installed; the scripts then try `python`.
 
-## Run with Docker Compose
+To only run the app, Docker is enough.
 
-This is the supported way to run the app. It builds the image from source, applies the database migrations, and serves the app on `http://127.0.0.1:8000`.
+## Quick start
 
 ```bash
 cp .env.example .env      # then set POSTGRES_PASSWORD in .env
 docker compose up --build -d
 ```
 
+**Choose a URL-safe password.** `POSTGRES_PASSWORD` goes into a database URL, so use only letters, digits, `_` and `-`.
+
 Open `http://127.0.0.1:8000`. The status page should show "API OK" and "Database OK".
 
-Things to know:
+Compose builds the image from source and starts three services:
 
-- **Choose a URL-safe password.** `POSTGRES_PASSWORD` goes into a database URL, so use only letters, digits, `_` and `-`. Without a password, Compose refuses to start: `required variable POSTGRES_PASSWORD is missing a value`.
-- **Services:**
-  - `db`: PostgreSQL 18, with its data in the `pgdata` volume. Its port is not published.
-  - `migrate`: runs `alembic upgrade head` once, then exits.
-  - `app`: starts only after `migrate` succeeds, and is published on `127.0.0.1` only. `APP_HOST_PORT` in `.env` changes the host port.
-- **If the app does not start, check the migration.** For example, after changing `POSTGRES_PASSWORD` for an existing database, `migrate` exits with `password authentication failed` and `app` is never started. Read the reason with `docker compose logs migrate`. The password only takes effect when the database is first created; to change it later, change it inside PostgreSQL too.
-- **`docker compose down` stops the app and keeps your data. `docker compose down -v` deletes the database volume and all interview data.**
-- Logs: `docker compose logs -f app`. Each service keeps at most 3 log files of 10 MB.
+- `db`: PostgreSQL 18, with its data in the `pgdata` volume. Its port is not published.
+- `migrate`: runs `alembic upgrade head` once, then exits.
+- `app`: starts only after `migrate` succeeds, and is published on `127.0.0.1` only.
 
-### Development mode
+Logs: `docker compose logs -f app`. Each service keeps at most 3 log files of 10 MB.
+
+## Stop vs delete
+
+```bash
+docker compose down       # stops the app; your data stays in the pgdata volume
+```
+
+> [!WARNING]
+> `docker compose down -v` **deletes the database volume and all interview data.** Use it only when you want to start from an empty database.
+
+## Development mode
 
 The backend runs in a container with hot reload, and the frontend runs on your machine:
 
 ```bash
 docker compose -f compose.yaml -f compose.dev.yaml up --build -d
-cd frontend && npm run dev      # then open http://127.0.0.1:5173
+npm --prefix frontend ci               # once
+npm --prefix frontend run dev          # then open http://127.0.0.1:5173
 ```
 
-The override bind-mounts `backend/` into the container and runs uvicorn with `--reload` and `APP_ENV=development`. The app serves no frontend; Vite serves it and forwards `/api` to `127.0.0.1:8000`. The database port stays unpublished.
+The override bind-mounts `backend/` into the container and runs uvicorn with `--reload` and `APP_ENV=development`. The app serves no frontend; Vite serves it on `127.0.0.1:5173` and forwards `/api` to `127.0.0.1:8000`. The database port stays unpublished.
 
-You can also run the unit tests inside the development container, without installing Python locally:
+To run the API directly on your machine instead, against a database you provide (the URL must use the `postgresql+asyncpg` driver):
 
 ```bash
-docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps \
-  -v ./tests:/app/tests \
-  -v ./scripts:/app/scripts:ro \
-  -v ./.github:/app/.github:ro \
-  -v ./Dockerfile:/app/Dockerfile:ro \
-  app pytest tests/unit
+uv sync --locked
+APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log
 ```
 
-The image contains only the backend, so the command also mounts, read-only, what the unit tests check besides it: the scripts, the CI workflow and the `Dockerfile`. The line-ending and script-mode tests are skipped there, because the container has no git checkout. Integration tests need the disposable `app_test` database described below, so run them on the host.
+Settings come from `APP_*` environment variables: `APP_ENV`, `APP_DATABASE_URL`, `APP_ALLOWED_HOSTS`, `APP_ALLOWED_ORIGINS`, `APP_LOG_LEVEL` and `APP_STATIC_DIR`. `APP_STATIC_DIR` points at a built `frontend/dist`; the image sets it, and in development it stays unset. Lists are JSON, for example `APP_ALLOWED_ORIGINS='["http://127.0.0.1:8000"]'`.
 
-### Compose smoke test
+`.env` holds plaintext secrets. Never commit it.
 
-`scripts/compose-smoke.sh` checks the whole install end to end:
+## Tests and checks
 
-- the effective config: app on loopback only, no database port
-- health, readiness and the built frontend
-- a JSON 404 for unknown API paths
-- a database row that survives a database restart
+Run everything CI runs for the backend, the migrations and the frontend with one command:
 
-It uses its own project (`ready-indeed-smoke`), port 18000 and a generated password. It never reads your `.env`, and ignores `POSTGRES_*` and `APP_*` variables exported in your shell. It removes its containers and volumes when it finishes, also on failure. If that teardown fails or leaves anything behind, the run fails too. Its images stay, so the next run builds faster.
+```bash
+scripts/ci-local.sh
+```
 
-## Backend development setup
+It starts the disposable test database if it is not running (and stops it again afterwards), and stops at the first failing check. CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`. It needs no provider keys and makes no paid LLM calls. Its jobs are `backend`, `migrations`, `frontend`, `compose-smoke` and `e2e`.
+
+### Backend
 
 ```bash
 uv sync --locked          # create .venv with Python 3.14 and the dev tools
 uv run ruff check         # lint
 uv run ruff format --check
 uv run mypy               # strict type check of backend/app
-uv run pytest tests/unit  # unit tests (no database or network needed)
+uv run pytest tests/unit  # unit tests: no database, no network, no provider keys
 ```
-
-Start the API on your machine. `APP_DATABASE_URL` must use the `postgresql+asyncpg` driver:
-
-```bash
-APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log
-curl http://127.0.0.1:8000/api/health   # {"status":"ok"}, never touches the database
-curl http://127.0.0.1:8000/api/ready    # {"status":"ready"} or 503 {"status":"not_ready"}
-```
-
-`/api/ready` answers `ready` only when PostgreSQL responds within 2 seconds **and** the database is at the latest migration. The reason for `not_ready` (`db_unreachable`, `db_timeout` or `migration_pending`) goes to the server log.
-
-### Migrations
-
-The app never migrates the database itself. Run Alembic yourself; it reads the database URL from `APP_DATABASE_URL`, not from `alembic.ini`:
-
-```bash
-APP_DATABASE_URL=<url> uv run alembic upgrade head
-APP_DATABASE_URL=<url> uv run alembic current
-```
-
-Revision files are named `NNNN_short_slug.py`, and the revision id is the file name. Create a new one with an explicit id, for example `uv run alembic revision -m "add sessions" --rev-id 0002_add_sessions`.
-
-### Integration tests
 
 Integration tests run against a disposable PostgreSQL container: `postgres:18-trixie`, data in memory (tmpfs), no volume, published on `127.0.0.1:55432` only. They never use your own database.
 
@@ -111,13 +100,22 @@ scripts/test-db.sh stop    # removes the container and its data
 
 Without `APP_TEST_DATABASE_URL` the integration tests fail with a message; they never skip. They also refuse to run against any database not named `app_test`.
 
-Settings come from `APP_*` environment variables (`APP_ENV`, `APP_DATABASE_URL`, `APP_ALLOWED_HOSTS`, `APP_ALLOWED_ORIGINS`, `APP_LOG_LEVEL`, `APP_STATIC_DIR`). `APP_STATIC_DIR` points at a built `frontend/dist`; the image sets it, and in development it stays unset. Lists are JSON, for example `APP_ALLOWED_ORIGINS='["http://127.0.0.1:8000"]'`.
+You can also run the unit tests inside the development container, without installing Python locally. The image contains only the backend, so the command also mounts, read-only, what the unit tests check besides it:
 
-Copy `.env.example` to `.env` and replace the placeholders. `.env` holds plaintext secrets. Never commit it.
+```bash
+docker compose -f compose.yaml -f compose.dev.yaml run --rm --no-deps \
+  -v ./tests:/app/tests \
+  -v ./scripts:/app/scripts:ro \
+  -v ./.github:/app/.github:ro \
+  -v ./Dockerfile:/app/Dockerfile:ro \
+  app pytest tests/unit
+```
 
-## Frontend development setup
+The line-ending and script-mode tests are skipped there, because the container has no git checkout.
 
-The frontend is a React + TypeScript app built with Vite. Run these commands in `frontend/`:
+### Frontend
+
+Run these in `frontend/`:
 
 ```bash
 npm ci                  # install exactly from package-lock.json
@@ -128,35 +126,83 @@ npm test                # Vitest unit tests (no backend needed)
 npm run build           # production build into frontend/dist
 ```
 
-`npm run dev` starts the dev server on `http://127.0.0.1:5173` and forwards `/api` requests to the backend on `http://127.0.0.1:8000`, so start the API first, either locally or with the Compose development mode. The status page shows whether the API and the database are available.
-
-The page loads no remote fonts, scripts or other assets; everything is bundled from `frontend/`.
-
-## Continuous integration
-
-`.github/workflows/ci.yml` runs on every pull request and on pushes to `main`. It needs no provider keys and makes no paid LLM calls. Its jobs are `backend`, `migrations`, `frontend`, `compose-smoke` and `e2e` (a Playwright browser test of the status page).
-
-Run the same backend, migration and frontend checks locally, in that order:
+### Compose smoke test and browser test
 
 ```bash
-scripts/ci-local.sh
+scripts/compose-smoke.sh                            # the whole install, end to end
+(cd frontend && npx playwright install chromium)    # once, for the browser test
+scripts/e2e-smoke.sh                                # Playwright test of the status page
 ```
 
-It starts the disposable test database if it is not running (and stops it again afterwards), and stops at the first failing check. The migration check (`scripts/check-migrations.sh`) runs upgrade, a second no-op upgrade, downgrade to base and upgrade again; point it only at a throwaway database. The Docker-based checks are separate:
+`scripts/compose-smoke.sh` checks:
+
+- the effective config: app on loopback only, no database port
+- health, readiness and the built frontend
+- a JSON 404 for unknown API paths
+- a database row that survives a database restart
+
+Both scripts use their own Compose project (`ready-indeed-smoke`), port 18000 and a generated password. They never read your `.env`, and ignore `POSTGRES_*` and `APP_*` variables exported in your shell. They remove their containers and volumes when they finish, also on failure; a teardown that fails or leaves anything behind fails the run. Their images stay, so the next run builds faster.
+
+The Playwright test checks that the status page shows API and database OK and requests nothing outside its own origin. Set `E2E_BASE_URL` to run `npx playwright test` against another running instance.
+
+## Migrations
+
+The app never migrates the database itself. In Compose, the one-shot `migrate` service runs `alembic upgrade head` before `app` starts, so `docker compose up --build -d` also applies new migrations after a `git pull`.
+
+Outside Compose, run Alembic yourself. It reads the database URL from `APP_DATABASE_URL`, not from `alembic.ini`:
 
 ```bash
-scripts/compose-smoke.sh             # the Compose smoke test described above
-(cd frontend && npx playwright install chromium)   # once
-scripts/e2e-smoke.sh                 # starts the smoke project, runs frontend/e2e/, tears it down
+APP_DATABASE_URL=<url> uv run alembic upgrade head
+APP_DATABASE_URL=<url> uv run alembic current
 ```
 
-`scripts/e2e-smoke.sh` uses the same project, port and teardown as the smoke test. The Playwright spec checks that the page shows API and database OK and requests nothing outside its own origin. Set `E2E_BASE_URL` to run `npx playwright test` against another running instance.
+Revision files are named `NNNN_short_slug.py`, and the revision id is the file name. History is linear: each revision revises the previous number. Create a new one with an explicit id:
+
+```bash
+uv run alembic revision -m "add sessions" --rev-id 0002_add_sessions
+```
+
+`scripts/check-migrations.sh` runs a full round trip (upgrade, a no-op second upgrade, downgrade to base, upgrade). It drops every table the migrations own, so point it only at a throwaway database.
+
+## Health URLs
+
+```bash
+curl http://127.0.0.1:8000/api/health   # 200 {"status":"ok"}; never touches the database
+curl http://127.0.0.1:8000/api/ready    # 200 {"status":"ready"} or 503 {"status":"not_ready"}
+```
+
+`/api/ready` answers `ready` only when PostgreSQL responds within 2 seconds **and** the database is at the latest migration. The reason for `not_ready` goes to the server log, never to the response.
+
+## Troubleshooting
+
+- **Port 8000 is already in use.** Set another host port in `.env` and allow its origins too, as `.env.example` shows, then run `docker compose up -d` again and open `http://127.0.0.1:8080`:
+
+  ```bash
+  APP_HOST_PORT=8080
+  APP_ALLOWED_ORIGINS=["http://127.0.0.1:8080","http://localhost:8080"]
+  ```
+- **Compose refuses to start: `required variable POSTGRES_PASSWORD is missing a value`.** Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`.
+- **The app does not start after changing the database password.** The password only takes effect when the database is first created. With an existing volume, `migrate` exits with `password authentication failed` and `app` is never started. Read it with `docker compose logs migrate`. Either put the old password back, or change it inside PostgreSQL too.
+- **PostgreSQL 18 volume path.** `compose.yaml` mounts `pgdata` at `/var/lib/postgresql`; PostgreSQL 18 keeps its data in a versioned directory below it (`/var/lib/postgresql/18/docker`). Do not change the mount to `/var/lib/postgresql/data`, the layout of older images: the PostgreSQL 18 container then refuses to start and names that path in its log (`docker compose logs db`).
+- **The status page shows "Database: Unavailable".** Read the reason in the app log: `docker compose logs app | grep readiness_failed`. The `reason` is one of `db_unreachable`, `db_timeout` or `migration_pending`. For `migration_pending`, check `docker compose logs migrate`.
+- **Windows: Prettier fails on files you did not touch, bash scripts fail with `$'\r'`, or `git status` lists many files while `git diff` is empty.** Your clone predates `.gitattributes` and still has CRLF line endings. Check with `git ls-files --eol | grep -E 'w/(crlf|mixed)'`. To fix it, first commit or stash your work (the next command discards uncommitted changes to tracked files), then run `git rm --cached -r -q . && git reset --hard`.
+- **`scripts/<name>.sh: Permission denied`.** Run it as `bash scripts/<name>.sh`. Scripts added from Windows need `git add --chmod=+x`; `tests/unit/test_script_modes.py` checks this.
+
+## Security and privacy
+
+The app is a single-user tool for your own machine:
+
+- It is published on `127.0.0.1` only, and PostgreSQL is not published.
+- Host and Origin allowlists and a CSRF policy protect it from other websites in your browser.
+- It sends no telemetry and loads no remote assets.
+
+It has no accounts or authentication, and public deployment is not supported. Local programs can still reach it, `.env` stores secrets in plaintext, and once interview text reaches an LLM provider, that provider's policies apply. Read [SECURITY.md](SECURITY.md) for the details, the limits and how to report a vulnerability.
 
 ## Documentation
 
 - [ARCHITECTURE.md](ARCHITECTURE.md): approved architecture decisions (source of truth)
 - [AGENTS.md](AGENTS.md): rules for coding agents
-- [SECURITY.md](SECURITY.md): the local security model and its limits
+- [CONTRIBUTING.md](CONTRIBUTING.md): how we work on changes
 - [docs/development/ROADMAP.md](docs/development/ROADMAP.md): milestones and acceptance criteria
 - [docs/development/milestones/](docs/development/milestones/): milestone background documents
 
