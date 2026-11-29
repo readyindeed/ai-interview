@@ -1,0 +1,510 @@
+"""Session and turn persistence (REA-59, M01 D4/D6/D7).
+
+A turn runs in two short transactions with the model call between them:
+
+* **Tx1** ``begin_turn`` (or ``begin_retry``): lock the session row, apply the
+  idempotency rules, store a ``running`` turn and the candidate message, commit.
+  The candidate input is durable before any model call.
+* **Tx2** ``complete_turn``: store the assistant message, mark the turn
+  ``completed`` and bump ``state_version``, all in one commit. Only now is the
+  assistant reply part of the session.
+* Otherwise ``fail_turn`` / ``cancel_turn`` record why the turn ended. No
+  assistant message is written; partial text is discarded by the caller.
+
+Locking: ``SELECT ... FOR UPDATE`` on the session row serialises every Tx1 of
+one session, so the checks below see each other's commits. The partial unique
+index on running turns is the database's own guarantee on top of that; its
+violation maps to ``turn_in_progress``, never to a 500.
+
+Every function opens its own session and transaction (M00 D8); none of them
+takes a caller's transaction.
+"""
+
+import asyncio
+import uuid
+from collections.abc import Coroutine
+from dataclasses import dataclass
+from importlib import metadata
+from typing import Any, Literal
+
+import structlog
+from pydantic import ValidationError
+from sqlalchemy import case, func, select, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import Settings
+from app.content.loader import ScenarioCatalog
+from app.content.projection import ScenarioSnapshot
+from app.interview.models import ONE_RUNNING_TURN_INDEX, InterviewSession, Message, Turn
+from app.llm.contracts import ModelConfig
+from app.settings.credentials import PROVIDERS, CredentialStore
+
+logger = structlog.stdlib.get_logger(__name__)
+
+type Sessionmaker = async_sessionmaker[AsyncSession]
+
+# D16: the M01 baseline workflow. Recorded on every turn.
+WORKFLOW_VERSION = "baseline-single-pass@1"
+# D7: candidate content is 1 to 8000 characters after trimming.
+MAX_CONTENT_CHARS = 8000
+
+CANCELLED_BY_CLIENT = "cancelled_by_client"
+PROCESS_RESTARTED = "process_restarted"
+
+type ErrorCode = Literal[
+    "validation_error",
+    "scenario_not_found",
+    "provider_key_missing",
+    "model_not_configured",
+    "session_not_found",
+    "idempotency_conflict",
+    "turn_in_progress",
+    "turn_already_completed",
+    "turn_retry_required",
+    "turn_not_retryable",
+    "turn_not_running",
+]
+
+_MESSAGES: dict[ErrorCode, str] = {
+    "validation_error": "Request validation failed.",
+    "scenario_not_found": "Scenario not found.",
+    "provider_key_missing": "No API key is configured for this provider.",
+    "model_not_configured": "No model is configured for this provider.",
+    "session_not_found": "Session not found.",
+    "idempotency_conflict": "This turn was already submitted with different content.",
+    "turn_in_progress": "A turn is already running in this session.",
+    "turn_already_completed": "This turn is already completed.",
+    "turn_retry_required": "This turn failed or was cancelled. Use retry.",
+    "turn_not_retryable": "Only the latest failed or cancelled turn can be retried.",
+    "turn_not_running": "This turn is no longer running.",
+}
+
+
+class InterviewError(Exception):
+    """A refusal the client can act on. ``code`` is the D7 error code; the
+    message is fixed text and never contains input."""
+
+    def __init__(self, code: ErrorCode) -> None:
+        super().__init__(_MESSAGES[code])
+        self.code: ErrorCode = code
+        self.message = _MESSAGES[code]
+
+
+class StoredDataError(ValueError):
+    """A JSONB column failed validation on read. Not a client error."""
+
+
+@dataclass(frozen=True)
+class BegunTurn:
+    turn: Turn
+    candidate: Message
+
+
+@dataclass(frozen=True)
+class HistoryMessage:
+    role: Literal["candidate", "assistant"]
+    content: str
+
+
+@dataclass(frozen=True)
+class SessionView:
+    session: InterviewSession
+    model_config: ModelConfig
+    messages: list[Message]
+    turns: list[Turn]
+
+
+def app_version() -> str:
+    return metadata.version("ai-interview")
+
+
+def is_running_turn_violation(exc: IntegrityError) -> bool:
+    """True when ``exc`` comes from the one-running-turn partial index.
+
+    asyncpg's exception (the DBAPI error's cause) names the violated constraint.
+    """
+    cause = getattr(exc.orig, "__cause__", None)
+    return getattr(cause, "constraint_name", None) == ONE_RUNNING_TURN_INDEX
+
+
+def _clean_content(content: str) -> str:
+    cleaned = content.strip()
+    if not 1 <= len(cleaned) <= MAX_CONTENT_CHARS:
+        raise InterviewError("validation_error")
+    return cleaned
+
+
+def _model_config(row: InterviewSession) -> ModelConfig:
+    try:
+        return ModelConfig.model_validate(row.model_config)
+    except ValidationError:
+        raise StoredDataError("interview_sessions.model_config failed validation") from None
+
+
+# --- Sessions ---------------------------------------------------------------------
+
+
+async def create_session(
+    sessionmaker: Sessionmaker,
+    *,
+    catalog: ScenarioCatalog,
+    settings: Settings,
+    credentials: CredentialStore,
+    scenario_id: str,
+    provider: str,
+) -> InterviewSession:
+    """Snapshots the scenario and freezes the provider and its models (D4, D11).
+
+    The key check is skipped in ``fake`` mode, where no provider is called (D15).
+    """
+    if provider not in PROVIDERS:
+        raise InterviewError("validation_error")
+    scenario = catalog.get(scenario_id)
+    if scenario is None:
+        raise InterviewError("scenario_not_found")
+    model = settings.model_for(provider)
+    if model is None:
+        raise InterviewError("model_not_configured")
+    if settings.llm_adapter != "fake" and credentials.key(provider) is None:
+        raise InterviewError("provider_key_missing")
+
+    snapshot = ScenarioSnapshot.from_scenario(scenario)
+    row = InterviewSession(
+        scenario_id=scenario.meta.id,
+        scenario_version=scenario.meta.version,
+        scenario_content_hash=scenario.content_hash,
+        scenario_snapshot=snapshot.model_dump(mode="json"),
+        snapshot_schema_version=snapshot.snapshot_schema_version,
+        provider=provider,
+        model_config=ModelConfig.single(model).model_dump(),
+        app_version=app_version(),
+    )
+    async with sessionmaker() as db, db.begin():
+        db.add(row)
+    async with sessionmaker() as db:
+        # Re-read for the server defaults (status, state_version, timestamps).
+        return await _get_session(db, row.id)
+
+
+async def _get_session(
+    db: AsyncSession, session_id: uuid.UUID, *, lock: bool = False
+) -> InterviewSession:
+    query = select(InterviewSession).where(InterviewSession.id == session_id)
+    if lock:
+        query = query.with_for_update()
+    row = (await db.execute(query)).scalar_one_or_none()
+    if row is None:
+        raise InterviewError("session_not_found")
+    return row
+
+
+async def load_snapshot(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> ScenarioSnapshot:
+    async with sessionmaker() as db:
+        row = await _get_session(db, session_id)
+    try:
+        return ScenarioSnapshot.model_validate(row.scenario_snapshot)
+    except ValidationError:
+        raise StoredDataError("interview_sessions.scenario_snapshot failed validation") from None
+
+
+async def get_session_view(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> SessionView:
+    """The session, its whole transcript and its turns, in turn order."""
+    async with sessionmaker() as db:
+        row = await _get_session(db, session_id)
+        turns = list(
+            (await db.execute(select(Turn).where(Turn.session_id == session_id).order_by(Turn.seq)))
+            .scalars()
+            .all()
+        )
+        messages = list(
+            (
+                await db.execute(
+                    select(Message)
+                    .join(Turn, Message.turn_id == Turn.id)
+                    .where(Message.session_id == session_id)
+                    .order_by(Turn.seq, _role_order())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    return SessionView(session=row, model_config=_model_config(row), messages=messages, turns=turns)
+
+
+def _role_order() -> Any:
+    """Within a turn the candidate message comes before the assistant reply."""
+    return case((Message.role == "candidate", 0), else_=1)
+
+
+# --- Tx1: begin a turn ---------------------------------------------------------------
+
+
+async def begin_turn(
+    sessionmaker: Sessionmaker,
+    *,
+    session_id: uuid.UUID,
+    client_turn_id: uuid.UUID,
+    content: str,
+) -> BegunTurn:
+    """Stores a ``running`` turn and its candidate message (Tx1, D6).
+
+    Idempotency (D7), checked under the session lock:
+
+    * same ``client_turn_id``, different content -> ``idempotency_conflict``
+    * same ``client_turn_id`` and running -> ``turn_in_progress``
+    * same ``client_turn_id`` and completed -> ``turn_already_completed``
+    * same ``client_turn_id`` and failed/cancelled -> ``turn_retry_required``
+    * another turn running -> ``turn_in_progress``
+    """
+    cleaned = _clean_content(content)
+    try:
+        async with sessionmaker() as db, db.begin():
+            await _get_session(db, session_id, lock=True)
+            existing = (
+                await db.execute(
+                    select(Turn, Message.content)
+                    .join(Message, (Message.turn_id == Turn.id) & (Message.role == "candidate"))
+                    .where(Turn.session_id == session_id, Turn.client_turn_id == client_turn_id)
+                )
+            ).one_or_none()
+            if existing is not None:
+                turn, stored_content = existing
+                raise InterviewError(_duplicate_code(turn.status, stored_content == cleaned))
+
+            running = await db.execute(
+                select(Turn.id).where(Turn.session_id == session_id, Turn.status == "running")
+            )
+            if running.first() is not None:
+                raise InterviewError("turn_in_progress")
+
+            last_seq = (
+                await db.execute(
+                    select(func.coalesce(func.max(Turn.seq), 0)).where(
+                        Turn.session_id == session_id
+                    )
+                )
+            ).scalar_one()
+            turn = Turn(
+                session_id=session_id,
+                seq=last_seq + 1,
+                client_turn_id=client_turn_id,
+                status="running",
+                attempt_count=1,
+                workflow_version=WORKFLOW_VERSION,
+            )
+            db.add(turn)
+            await db.flush()  # the message's FK needs the turn row first
+            candidate = Message(
+                session_id=session_id, turn_id=turn.id, role="candidate", content=cleaned
+            )
+            db.add(candidate)
+            await db.flush()
+    except IntegrityError as exc:
+        if is_running_turn_violation(exc):
+            raise InterviewError("turn_in_progress") from None
+        raise
+    return BegunTurn(turn=turn, candidate=candidate)
+
+
+def _duplicate_code(status: str, same_content: bool) -> ErrorCode:
+    if not same_content:
+        return "idempotency_conflict"
+    if status == "running":
+        return "turn_in_progress"
+    if status == "completed":
+        return "turn_already_completed"
+    return "turn_retry_required"
+
+
+async def begin_retry(
+    sessionmaker: Sessionmaker, *, session_id: uuid.UUID, turn_id: uuid.UUID
+) -> BegunTurn:
+    """Sets the session's latest turn back to ``running`` when it failed or was
+    cancelled, and counts the attempt. The stored candidate message is reused."""
+    try:
+        async with sessionmaker() as db, db.begin():
+            await _get_session(db, session_id, lock=True)
+            latest = (
+                await db.execute(
+                    select(Turn)
+                    .where(Turn.session_id == session_id)
+                    .order_by(Turn.seq.desc())
+                    .limit(1)
+                    .with_for_update()
+                )
+            ).scalar_one_or_none()
+            if (
+                latest is None
+                or latest.id != turn_id
+                or latest.status
+                not in {
+                    "failed",
+                    "cancelled",
+                }
+            ):
+                raise InterviewError("turn_not_retryable")
+            retried = (
+                await db.execute(
+                    update(Turn)
+                    .where(Turn.id == turn_id)
+                    .values(
+                        status="running",
+                        attempt_count=Turn.attempt_count + 1,
+                        error_code=None,
+                        finished_at=None,
+                        updated_at=func.now(),
+                    )
+                    .returning(Turn)
+                    .execution_options(populate_existing=True)
+                )
+            ).scalar_one()
+            candidate = (
+                await db.execute(
+                    select(Message).where(Message.turn_id == turn_id, Message.role == "candidate")
+                )
+            ).scalar_one()
+    except IntegrityError as exc:
+        if is_running_turn_violation(exc):
+            raise InterviewError("turn_in_progress") from None
+        raise
+    return BegunTurn(turn=retried, candidate=candidate)
+
+
+# --- Tx2 and terminal states ----------------------------------------------------------
+
+
+async def complete_turn(
+    sessionmaker: Sessionmaker, *, turn_id: uuid.UUID, attempt: int, content: str
+) -> Message:
+    """Stores the assistant reply and completes the turn in one commit (Tx2, D6).
+
+    ``attempt`` is the ``attempt_count`` the caller began with. Refused with
+    ``turn_not_running`` when the turn already ended (for example the startup
+    sweep marked it failed) or a retry started a newer attempt: a late writer
+    from an earlier attempt never completes the turn.
+
+    Lock order is session, then turn, as in ``begin_retry``, so the two cannot
+    deadlock.
+    """
+    async with sessionmaker() as db, db.begin():
+        session_id = (
+            await db.execute(select(Turn.session_id).where(Turn.id == turn_id))
+        ).scalar_one_or_none()
+        if session_id is None:
+            raise InterviewError("turn_not_running")
+        await _get_session(db, session_id, lock=True)
+        turn = (
+            await db.execute(select(Turn).where(Turn.id == turn_id).with_for_update())
+        ).scalar_one()
+        if turn.status != "running" or turn.attempt_count != attempt:
+            raise InterviewError("turn_not_running")
+        assistant = Message(
+            session_id=turn.session_id, turn_id=turn.id, role="assistant", content=content
+        )
+        db.add(assistant)
+        await db.execute(
+            update(Turn)
+            .where(Turn.id == turn_id)
+            .values(status="completed", finished_at=func.now(), updated_at=func.now())
+        )
+        await db.execute(
+            update(InterviewSession)
+            .where(InterviewSession.id == turn.session_id)
+            .values(state_version=InterviewSession.state_version + 1, updated_at=func.now())
+        )
+        await db.flush()
+    return assistant
+
+
+async def _end_turn(
+    sessionmaker: Sessionmaker, turn_id: uuid.UUID, attempt: int, status: str, code: str
+) -> None:
+    async with sessionmaker() as db, db.begin():
+        # Only the caller's own running attempt changes: a completed turn is
+        # never downgraded, and a late write cannot end a newer retry.
+        await db.execute(
+            update(Turn)
+            .where(Turn.id == turn_id, Turn.status == "running", Turn.attempt_count == attempt)
+            .values(status=status, error_code=code, finished_at=func.now(), updated_at=func.now())
+        )
+
+
+# Shielded writes still running after their caller was cancelled. Holding the
+# task here keeps it from being garbage collected before it finishes.
+_shielded_writes: set[asyncio.Task[None]] = set()
+
+
+def _log_shielded_failure(task: asyncio.Task[None]) -> None:
+    _shielded_writes.discard(task)
+    if not task.cancelled() and (exc := task.exception()) is not None:
+        # The type only: driver messages can quote connection details.
+        logger.error("turn_status_write_failed", error_type=type(exc).__name__)
+
+
+async def _shielded(write: Coroutine[Any, Any, None]) -> None:
+    """Runs ``write`` so that cancelling the caller does not cancel it (D6).
+
+    The caller still gets ``CancelledError`` immediately and must re-raise it.
+    """
+    task = asyncio.ensure_future(write)
+    _shielded_writes.add(task)
+    task.add_done_callback(_log_shielded_failure)
+    await asyncio.shield(task)
+
+
+async def fail_turn(
+    sessionmaker: Sessionmaker, *, turn_id: uuid.UUID, attempt: int, code: str
+) -> None:
+    """Marks attempt ``attempt`` of a running turn ``failed`` with ``code``.
+    Shielded from cancellation."""
+    await _shielded(_end_turn(sessionmaker, turn_id, attempt, "failed", code))
+
+
+async def cancel_turn(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID, attempt: int) -> None:
+    """Marks attempt ``attempt`` of a running turn ``cancelled`` (client stop or
+    disconnect). Shielded."""
+    await _shielded(_end_turn(sessionmaker, turn_id, attempt, "cancelled", CANCELLED_BY_CLIENT))
+
+
+async def sweep_running_turns(sessionmaker: Sessionmaker) -> int:
+    """Startup: no turn can still be running in a fresh process (D6). Marks
+    every ``running`` turn ``failed`` with ``process_restarted``; returns the count."""
+    async with sessionmaker() as db, db.begin():
+        result = await db.execute(
+            update(Turn)
+            .where(Turn.status == "running")
+            .values(
+                status="failed",
+                error_code=PROCESS_RESTARTED,
+                finished_at=func.now(),
+                updated_at=func.now(),
+            )
+            .returning(Turn.id)
+        )
+        return len(result.all())
+
+
+# --- History ------------------------------------------------------------------------
+
+
+async def load_history(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) -> list[HistoryMessage]:
+    """What the model sees for ``turn_id`` (D6): the messages of completed turns
+    before it, then its own candidate message. Failed and cancelled turns stay
+    in the transcript but are left out here."""
+    async with sessionmaker() as db:
+        current = (await db.execute(select(Turn).where(Turn.id == turn_id))).scalar_one()
+        rows = await db.execute(
+            select(Message.role, Message.content)
+            .join(Turn, Message.turn_id == Turn.id)
+            .where(
+                Message.session_id == current.session_id,
+                ((Turn.status == "completed") & (Turn.seq < current.seq))
+                | ((Turn.id == current.id) & (Message.role == "candidate")),
+            )
+            .order_by(Turn.seq, _role_order())
+        )
+        return [
+            HistoryMessage(role="candidate" if role == "candidate" else "assistant", content=text)
+            for role, text in rows
+        ]

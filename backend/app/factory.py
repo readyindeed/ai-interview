@@ -11,12 +11,15 @@ from pathlib import Path
 
 import structlog
 from fastapi import FastAPI
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api import health, scenarios
 from app.api.errors import install_error_handlers
 from app.api.frontend import install_frontend
 from app.config import Settings
 from app.content.loader import CONTENT_DIR, ScenarioContentError, load_catalog
+from app.interview import router as interview_router
+from app.interview.service import sweep_running_turns
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.observability.middleware import RequestIdMiddleware
 from app.persistence.database import build_engine, build_sessionmaker, safe_url
@@ -31,6 +34,27 @@ from app.settings.credentials import CredentialStore
 logger = structlog.stdlib.get_logger(__name__)
 
 API_PREFIX = "/api"
+
+# The sweep shares the readiness budget: a database that does not answer within
+# it is reported by /api/ready instead of holding up startup.
+STARTUP_SWEEP_TIMEOUT_SECONDS = 2.0
+
+
+async def _sweep_stale_turns(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    """D6: a turn still ``running`` from an earlier process can never finish.
+
+    Best effort (user decision on REA-59, 2026-11-29): if the database cannot be
+    reached, log and start anyway. A stale turn then keeps its session busy
+    (``turn_in_progress``) until the next startup sweeps it.
+    """
+    try:
+        async with asyncio.timeout(STARTUP_SWEEP_TIMEOUT_SECONDS):
+            swept = await sweep_running_turns(sessionmaker)
+    except Exception as exc:
+        # The type only: driver messages can quote connection details.
+        logger.warning("startup_sweep_failed", error_type=type(exc).__name__)
+        return
+    logger.info("startup_sweep_done", failed_turns=swept)
 
 
 @asynccontextmanager
@@ -61,6 +85,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     logger.info("database_engine_created", url=safe_url(engine.url))
     app.state.engine = engine
     app.state.sessionmaker = build_sessionmaker(engine)
+    await _sweep_stale_turns(app.state.sessionmaker)
     uses_database_readiness = app.state.readiness_check is None
     if uses_database_readiness:
         app.state.readiness_check = DatabaseReadiness(engine, read_script_head())
@@ -112,6 +137,7 @@ def create_app(
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(scenarios.router, prefix=API_PREFIX)
     app.include_router(settings_router.router, prefix=API_PREFIX)
+    app.include_router(interview_router.router, prefix=API_PREFIX)
     if settings.static_dir is not None:
         install_frontend(app, settings.static_dir)
     # Each add_middleware call wraps the ones before it, so the last one added is
