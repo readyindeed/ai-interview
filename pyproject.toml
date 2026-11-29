@@ -12,6 +12,7 @@ dependencies = [
     "fastapi>=0.165.0,<1",
     "pydantic>=2.14.4,<3",
     "pydantic-settings>=2.16.3,<3",
+    "pyyaml>=6.0.4,<7",
     "sqlalchemy[asyncio]>=2.1.9,<3",
     "structlog>=26.1.0,<26.2",
     "uvicorn[standard]>=0.54.0,<1",
@@ -24,7 +25,6 @@ dev = [
     "pytest>=9.2.0,<10",
     "pytest-asyncio>=1.5.0,<2",
     "httpx>=0.29.0,<1",
-    "pyyaml>=6.0.4,<7",
 ]
 
 [build-system]
@@ -54,6 +54,13 @@ python_version = "3.14"
 files = ["backend/app"]
 mypy_path = "backend"
 explicit_package_bases = true
+
+# PyYAML ships no type hints, and types-PyYAML is not an approved dependency
+# (M01 D2). Its only caller, app.content.loader, treats the result as Any and
+# validates it with Pydantic.
+[[tool.mypy.overrides]]
+module = ["yaml"]
+ignore_missing_imports = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

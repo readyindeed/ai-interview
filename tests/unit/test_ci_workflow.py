@@ -9,7 +9,7 @@ small edit, so they are also checked on every run:
 * a 15-minute timeout on every job;
 * no ``actions/setup-python`` (uv provides Python).
 
-PyYAML is a dev dependency for this file. It reads YAML 1.1, where the bare key
+PyYAML (also a runtime dependency, for scenario content) reads YAML 1.1, where the bare key
 ``on`` means ``True``; ``_triggers`` accounts for that.
 """
 

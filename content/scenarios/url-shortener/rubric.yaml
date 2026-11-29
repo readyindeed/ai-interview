@@ -1,0 +1,39 @@
+# Minimal M01 rubric (M01 Technical Decisions D3). M06 refines the criteria and
+# scoring anchors. Weights are relative; M06 decides how they are aggregated.
+criteria:
+  - id: requirements
+    title: Requirements and scope
+    description: >-
+      Clarifies functional and non-functional requirements, states assumptions
+      and keeps the scope deliberate.
+    weight: 1
+  - id: capacity
+    title: Capacity estimation
+    description: >-
+      Estimates write and read rates, storage and key space with a clear,
+      consistent method, and uses the numbers in the design.
+    weight: 1
+  - id: code-generation
+    title: Short code generation
+    description: >-
+      Chooses a code generation approach and explains how uniqueness and
+      collisions are handled.
+    weight: 1
+  - id: architecture
+    title: High-level architecture
+    description: >-
+      Describes the main components and the create and redirect paths, with a
+      storage choice that fits the access pattern.
+    weight: 1
+  - id: scaling
+    title: Scaling and reliability
+    description: >-
+      Addresses caching for a read-heavy load, replication, partitioning and
+      what happens when a component fails.
+    weight: 1
+  - id: trade-offs
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as 301 versus 302
+      redirects or guessable versus random codes, and justifies the choices.
+    weight: 1
