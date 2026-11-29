@@ -1,0 +1,40 @@
+# Isolated M01-T09 spike (REA-39). Never imported by the app (M00 D1).
+[project]
+name = "m01-baseten-eligibility-spike"
+version = "0.0.0"
+description = "M01 Baseten Model API eligibility spike (throwaway)."
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    # M01 D2 candidate: T02 has not merged a pin yet, so this is the version
+    # the M00 spike recommended (approved exception, GHSA-w5h5-479w-p5hx).
+    "litellm==1.111.0",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.uv]
+required-version = ">=0.13,<0.14"
+package = false
+# Same cutoff as spikes/llm-compat, so both spikes resolve the reviewed set.
+exclude-newer = "2026-11-21T00:00:00Z"
+# - litellm 1.111.0 (2026-11-25 01:41 UTC): security fix, GHSA-w5h5-479w-p5hx
+#   (M00 D10 exception). tests/test_supply_chain.py pins the exact version.
+exclude-newer-package = { litellm = "2026-11-25T02:00:00Z" }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = ["--strict-markers", "--strict-config"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+src = ["."]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
