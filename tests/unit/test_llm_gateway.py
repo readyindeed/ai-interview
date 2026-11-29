@@ -20,7 +20,7 @@ from app.llm.contracts import (
     UsageReport,
 )
 from app.llm.errors import AdapterError, LlmError, ProviderMismatchError
-from app.llm.fake import FakeLlmAdapter, FakePause, FakeStream
+from app.llm.fake import DEMO_ANSWER, FakeLlmAdapter, FakePause, FakeStream
 from app.llm.gateway import LlmGateway, Timeouts, create_gateway
 from tests.conftest import SENTINEL_DATABASE_URL
 
@@ -334,14 +334,40 @@ def test_fake_mode_serves_the_provider_with_a_fake_adapter() -> None:
     assert (gateway.session_provider, gateway.adapter_name) == ("openai", "fake")
 
 
-def test_fake_mode_needs_a_script() -> None:
-    with pytest.raises(ValueError, match="script"):
-        create_gateway(
-            settings=_settings(llm_adapter="fake"),
-            provider="openai",
-            model_config=CONFIG,
-            key_provider=lambda: None,
-        )
+async def test_fake_mode_without_a_script_plays_the_built_in_demo_answer() -> None:
+    # REA-66: the running app in fake mode (Compose, E2E) has no test fixtures.
+    gateway = create_gateway(
+        settings=_settings(llm_adapter="fake"),
+        provider="openai",
+        model_config=CONFIG,
+        key_provider=lambda: None,
+    )
+    events = await collect(gateway)
+    assert "".join(e.text for e in events if isinstance(e, TextDelta)) == DEMO_ANSWER
+    assert isinstance(events[-1], StreamEnd)
+
+
+async def test_context_fit_passes_when_the_window_is_unknown() -> None:
+    gateway = make_gateway(FakeLlmAdapter("openai", script=[]))
+    await gateway.check_context_fit(request_for(gateway))
+
+
+async def test_context_fit_passes_when_the_adapter_says_it_fits() -> None:
+    gateway = make_gateway(FakeLlmAdapter("openai", script=[], fits_context=True))
+    await gateway.check_context_fit(request_for(gateway))
+
+
+async def test_context_fit_refuses_a_request_that_does_not_fit() -> None:
+    adapter = FakeLlmAdapter("openai", script=[], fits_context=False)
+    gateway = make_gateway(adapter)
+    with pytest.raises(LlmError) as caught:
+        await gateway.check_context_fit(request_for(gateway))
+    assert (caught.value.code, caught.value.retryable, caught.value.user_action) == (
+        "context_too_large",
+        False,
+        "edit_input",
+    )
+    assert adapter.requests == ()  # nothing was sent
 
 
 def test_litellm_mode_builds_the_openai_adapter() -> None:

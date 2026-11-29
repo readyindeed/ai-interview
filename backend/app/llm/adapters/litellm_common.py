@@ -41,6 +41,8 @@ from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from typing import Any
 
+import structlog
+
 from app.llm.offline import configure_offline_env
 
 configure_offline_env()
@@ -66,6 +68,8 @@ from app.llm.contracts import (  # noqa: E402
     UsageReport,
 )
 from app.llm.errors import AdapterError, ErrorCode  # noqa: E402
+
+logger = structlog.get_logger(__name__)
 
 _MESSAGES: dict[ErrorCode, str] = {
     "provider_key_missing": "no API key is configured for this provider",
@@ -299,3 +303,32 @@ def capability_status(model: str) -> CapabilityStatus:
     if info.get("supports_native_streaming") is False:
         raise AdapterError("the model does not support streaming", code="provider_bad_request")
     return "verified"
+
+
+def fits_context(model: str, request: LlmRequest) -> bool | None:
+    """The M01 D16 pre-call check: estimated input tokens + ``max_output_tokens``
+    must fit the model's input window (``max_input_tokens`` in LiteLLM's local map).
+
+    ``None`` (no pre-check) only when the model or its window is unknown. When the
+    window is known but the local token count fails (a broken tokenizer or
+    cache), the check is not skipped: it raises ``internal_error`` and no call is
+    made. The count is an estimate from LiteLLM's tokenizer; it is used only for
+    this check and never stored as usage (D13). No network.
+    """
+    try:
+        window = litellm.get_model_info(model).get("max_input_tokens")
+    except Exception:
+        return None
+    if not isinstance(window, int) or window <= 0:
+        return None
+    try:
+        estimate = litellm.token_counter(
+            model=model, messages=[message.model_dump() for message in request.messages]
+        )
+    except Exception as exc:
+        # The type only: the message could quote request content.
+        logger.error("token_count_failed", error_type=type(exc).__name__)
+        raise AdapterError(
+            "the local token count for the context check failed", code="internal_error"
+        ) from None
+    return int(estimate) + request.max_output_tokens <= window

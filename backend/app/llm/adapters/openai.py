@@ -9,7 +9,7 @@ fixed to OpenAI's, so an ``OPENAI_API_BASE`` variable cannot redirect requests.
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 
-from app.llm.adapters.litellm_common import capability_status, stream_completion
+from app.llm.adapters.litellm_common import capability_status, fits_context, stream_completion
 from app.llm.contracts import AdapterStreamEvent, CapabilityStatus, LlmRequest
 from app.llm.errors import AdapterError, ProviderMismatchError
 
@@ -35,6 +35,9 @@ class OpenAIAdapter:
 
     def capability_status(self, model: str) -> CapabilityStatus:
         return capability_status(self.litellm_model(model))
+
+    def fits_context(self, request: LlmRequest) -> bool | None:
+        return fits_context(self.litellm_model(request.model), request)
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[AdapterStreamEvent]:
         if request.provider != OPENAI_PROVIDER:

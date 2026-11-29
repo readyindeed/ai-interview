@@ -35,3 +35,12 @@ class LlmAdapter(Protocol):
         owns retries and timeouts.
         """
         ...
+
+    def fits_context(self, request: LlmRequest) -> bool | None:
+        """Whether the request's messages plus ``max_output_tokens`` fit the model window.
+
+        ``None`` when the window (or the token count) is unknown: then there is no
+        pre-check and a provider error maps to ``context_too_large`` (M01 D16).
+        Synchronous and CPU-bound; the gateway runs it in a thread.
+        """
+        ...

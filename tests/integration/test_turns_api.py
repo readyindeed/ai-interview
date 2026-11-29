@@ -1,0 +1,697 @@
+"""Turn routes over SSE (REA-66, M01 D6/D7/D8/D10/D16), keyless in fake mode.
+
+Each test builds the app with a gateway factory that plays a scripted
+``FakeLlmAdapter`` per turn and keeps the adapters, so tests can assert on the
+requests the "provider" received.
+"""
+
+import asyncio
+import json
+import uuid
+from collections.abc import Iterator
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from sqlalchemy import func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.config import Settings
+from app.content.loader import CANARY_PATTERN
+from app.factory import create_app
+from app.interview import baseline, service
+from app.interview.models import Message, Turn
+from app.llm.contracts import ModelConfig, StreamEnd, TextDelta
+from app.llm.errors import AdapterError
+from app.llm.fake import (
+    DEMO_ANSWER,
+    FakeLlmAdapter,
+    FakePause,
+    FakeStream,
+    ScriptEntry,
+    load_stream_fixture,
+)
+from app.llm.gateway import LlmGateway
+from tests.conftest import serve
+from tests.content_fixtures import SCENARIO_ID
+from tests.integration.interview_fixtures import fake_mode
+
+type Maker = async_sessionmaker[AsyncSession]
+
+FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "llm_streams"
+MUTATION = {"Origin": "http://127.0.0.1:8000", "X-App-Request": "1"}
+TERMINAL = {"turn_completed", "error"}
+
+
+def fixture(name: str) -> list[ScriptEntry]:
+    return load_stream_fixture(FIXTURES / f"{name}.yaml")
+
+
+@dataclass
+class ScriptedGateways:
+    """A gateway factory: each turn attempt gets a fake adapter with the next script."""
+
+    scripts: list[list[ScriptEntry]]
+    fits_context: bool | None = None
+    adapters: list[FakeLlmAdapter] = field(default_factory=list)
+
+    def __call__(self, provider: str, model_config: ModelConfig, recorder: Any) -> LlmGateway:
+        adapter = FakeLlmAdapter(
+            provider, script=self.scripts.pop(0), fits_context=self.fits_context
+        )
+        self.adapters.append(adapter)
+        return LlmGateway(provider, adapter, model_config=model_config, recorder=recorder)
+
+
+@dataclass
+class Sse:
+    event: str
+    id: str
+    payload: dict[str, Any]
+
+
+def parse_sse(body: str) -> list[Sse]:
+    events = []
+    for block in body.replace("\r\n", "\n").split("\n\n"):
+        fields: dict[str, list[str]] = {}
+        for line in block.split("\n"):
+            if not line or line.startswith(":"):
+                continue  # keep-alive comments
+            name, _, value = line.partition(": ")
+            fields.setdefault(name, []).append(value)
+        if fields:
+            events.append(
+                Sse(fields["event"][0], fields["id"][0], json.loads("\n".join(fields["data"])))
+            )
+    return events
+
+
+def app_with(test_settings: Settings, gateways: ScriptedGateways) -> FastAPI:
+    return create_app(fake_mode(test_settings), gateway_factory=gateways)
+
+
+async def new_session(client: httpx.AsyncClient) -> uuid.UUID:
+    created = await client.post(
+        "/api/sessions", json={"scenario_id": SCENARIO_ID, "provider": "openai"}, headers=MUTATION
+    )
+    assert created.status_code == 201
+    return uuid.UUID(created.json()["id"])
+
+
+async def post_turn(
+    client: httpx.AsyncClient,
+    session_id: uuid.UUID,
+    content: str = "I would start with the requirements.",
+    client_turn_id: uuid.UUID | None = None,
+) -> httpx.Response:
+    return await client.post(
+        f"/api/sessions/{session_id}/turns",
+        json={"client_turn_id": str(client_turn_id or uuid.uuid4()), "content": content},
+        headers=MUTATION,
+    )
+
+
+async def post_retry(
+    client: httpx.AsyncClient, session_id: uuid.UUID, turn_id: str
+) -> httpx.Response:
+    return await client.post(f"/api/sessions/{session_id}/turns/{turn_id}/retry", headers=MUTATION)
+
+
+def assert_well_ordered(events: list[Sse]) -> None:
+    """D8: turn_started, deltas, usage, exactly one terminal; seq 1, 2, 3, ..."""
+    types = [e.event for e in events]
+    assert types[0] == "turn_started"
+    assert types[-1] in TERMINAL
+    assert sum(t in TERMINAL for t in types) == 1
+    rank = {"turn_started": 0, "message_delta": 1, "usage_updated": 2, "turn_completed": 3}
+    rank["error"] = 3
+    assert [rank[t] for t in types] == sorted(rank[t] for t in types)
+    seqs = [e.payload["seq"] for e in events]
+    assert seqs == list(range(1, len(events) + 1))
+    for e in events:
+        assert e.event == e.payload["type"]
+        assert e.id == str(e.payload["seq"])
+        assert set(e.payload) == {"type", "seq", "turn_id", "data"}
+    assert len({e.payload["turn_id"] for e in events}) == 1
+
+
+async def turn_row(sessionmaker: Maker, turn_id: str) -> Turn:
+    async with sessionmaker() as db:
+        return (await db.execute(select(Turn).where(Turn.id == uuid.UUID(turn_id)))).scalar_one()
+
+
+async def messages_of(sessionmaker: Maker, turn_id: str) -> list[tuple[str, str]]:
+    async with sessionmaker() as db:
+        rows = await db.execute(
+            select(Message.role, Message.content).where(Message.turn_id == uuid.UUID(turn_id))
+        )
+        return sorted((role, content) for role, content in rows)
+
+
+# --- Success --------------------------------------------------------------------
+
+
+async def test_a_turn_streams_ordered_events_and_commits_the_reply(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways([fixture("baseline_ok")])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        response = await post_turn(client, session_id)
+
+    assert response.status_code == 200
+    assert response.headers["content-type"].startswith("text/event-stream")
+    events = parse_sse(response.text)
+    assert_well_ordered(events)
+    assert [e.event for e in events] == [
+        "turn_started",
+        "message_delta",
+        "message_delta",
+        "usage_updated",
+        "turn_completed",
+    ]
+    started, usage, completed = events[0], events[3], events[4]
+    assert started.payload["data"] == {"session_id": str(session_id), "attempt": 1}
+    reply = "".join(e.payload["data"]["text"] for e in events if e.event == "message_delta")
+    call = usage.payload["data"]["call"]
+    assert (call["input_tokens"], call["output_tokens"]) == (412, 15)
+    assert call["estimated_cost_usd"] is None  # no pricing before T06 (D13)
+    uuid.UUID(call["llm_call_id"])
+    assert usage.payload["data"]["session_totals"] is None
+
+    turn_id = started.payload["turn_id"]
+    turn = await turn_row(sessionmaker, turn_id)
+    assert (turn.status, turn.error_code, turn.attempt_count) == ("completed", None, 1)
+    assert turn.workflow_version == "baseline-single-pass@1"
+    async with sessionmaker() as db:
+        assistant = (
+            await db.execute(
+                select(Message).where(Message.turn_id == turn.id, Message.role == "assistant")
+            )
+        ).scalar_one()
+    assert assistant.content == reply
+    assert completed.payload["data"] == {"assistant_message_id": str(assistant.id)}
+
+    # What the provider received: the session's provider and balanced model, the
+    # baseline prompt version, and the candidate text in the user role only.
+    (request,) = gateways.adapters[0].requests
+    assert (request.provider, request.model, request.profile) == (
+        "openai",
+        "gpt-5.4-mini",
+        "balanced",
+    )
+    assert (request.task, request.max_output_tokens) == ("baseline_response", 1024)
+    assert request.prompt_ref == baseline.PROMPT_REF
+    assert request.correlation.session_id == session_id
+    assert str(request.correlation.turn_id) == turn_id
+    assert [m.role for m in request.messages] == ["system", "user"]
+    assert request.messages[1].content == "I would start with the requirements."
+
+
+async def test_the_next_turn_sees_the_completed_history(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways([[FakeStream.ok("first reply")], [FakeStream.ok("second")]])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        await post_turn(client, session_id, "one")
+        await post_turn(client, session_id, "two")
+    second = gateways.adapters[1].requests[0]
+    assert [(m.role, m.content) for m in second.messages[1:]] == [
+        ("user", "one"),
+        ("assistant", "first reply"),
+        ("user", "two"),
+    ]
+
+
+# --- Failure and retry ----------------------------------------------------------
+
+
+async def test_a_stream_that_fails_after_text_ends_with_stream_interrupted(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways([fixture("interrupted")])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        events = parse_sse((await post_turn(client, session_id)).text)
+
+    assert_well_ordered(events)
+    assert [e.event for e in events] == ["turn_started", "message_delta", "usage_updated", "error"]
+    assert events[-1].payload["data"] == {
+        "code": "stream_interrupted",
+        "message": events[-1].payload["data"]["message"],
+        "retryable": True,
+        "user_action": "retry",
+    }
+    turn_id = events[0].payload["turn_id"]
+    turn = await turn_row(sessionmaker, turn_id)
+    assert (turn.status, turn.error_code) == ("failed", "stream_interrupted")
+    # The candidate message stays; the partial reply is discarded.
+    assert await messages_of(sessionmaker, turn_id) == [
+        ("candidate", "I would start with the requirements.")
+    ]
+
+
+async def test_retry_reuses_the_candidate_message_provider_and_model(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways([fixture("interrupted"), fixture("baseline_ok")])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        failed = parse_sse((await post_turn(client, session_id)).text)
+        turn_id = failed[0].payload["turn_id"]
+        retried = await post_retry(client, session_id, turn_id)
+
+    assert retried.status_code == 200
+    events = parse_sse(retried.text)
+    assert_well_ordered(events)
+    assert events[0].payload["turn_id"] == turn_id
+    assert events[0].payload["data"]["attempt"] == 2
+    assert events[-1].event == "turn_completed"
+
+    first, second = (adapter.requests[0] for adapter in gateways.adapters)
+    assert (second.provider, second.model) == (first.provider, first.model)
+    assert second.messages == first.messages
+    turn = await turn_row(sessionmaker, turn_id)
+    assert (turn.status, turn.attempt_count, turn.error_code) == ("completed", 2, None)
+    async with sessionmaker() as db:
+        candidates = (
+            await db.execute(
+                select(func.count()).select_from(Message).where(Message.role == "candidate")
+            )
+        ).scalar_one()
+    assert candidates == 1
+
+
+@pytest.mark.parametrize(
+    ("code", "retryable", "user_action"),
+    [
+        ("provider_auth_failed", False, "configure_key"),
+        ("provider_quota_exhausted", False, "check_provider_account"),
+        ("content_policy", False, "edit_input"),
+        ("provider_rate_limited", True, "wait_and_retry"),
+    ],
+)
+async def test_a_provider_refusal_becomes_an_error_event(
+    sessionmaker: Maker, test_settings: Settings, code: str, retryable: bool, user_action: str
+) -> None:
+    refusal = AdapterError("scripted", code=code)  # type: ignore[arg-type]  # not transient
+    gateways = ScriptedGateways([[refusal]])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        events = parse_sse((await post_turn(client, session_id)).text)
+
+    assert_well_ordered(events)
+    assert [e.event for e in events] == ["turn_started", "usage_updated", "error"]
+    error = events[-1].payload["data"]
+    assert (error["code"], error["retryable"], error["user_action"]) == (
+        code,
+        retryable,
+        user_action,
+    )
+    turn = await turn_row(sessionmaker, events[0].payload["turn_id"])
+    assert (turn.status, turn.error_code) == ("failed", code)
+
+
+async def test_a_context_that_does_not_fit_is_refused_before_any_call(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways([[FakeStream.ok("never")]], fits_context=False)
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        events = parse_sse((await post_turn(client, session_id)).text)
+
+    assert [e.event for e in events] == ["turn_started", "error"]
+    error = events[-1].payload["data"]
+    assert (error["code"], error["user_action"]) == ("context_too_large", "edit_input")
+    assert gateways.adapters[0].requests == ()
+
+
+async def test_a_failing_commit_yields_error_not_turn_completed(
+    sessionmaker: Maker, test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def broken_commit(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(service, "complete_turn", broken_commit)
+    gateways = ScriptedGateways([fixture("baseline_ok")])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        events = parse_sse((await post_turn(client, session_id)).text)
+
+    assert_well_ordered(events)
+    assert events[-1].event == "error"
+    assert events[-1].payload["data"]["code"] == "internal_error"
+    turn_id = events[0].payload["turn_id"]
+    turn = await turn_row(sessionmaker, turn_id)
+    assert (turn.status, turn.error_code) == ("failed", "internal_error")
+    assert [role for role, _ in await messages_of(sessionmaker, turn_id)] == ["candidate"]
+
+
+async def test_an_empty_answer_is_not_committed(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways([[FakeStream((StreamEnd(finish_reason="stop"),))]])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        events = parse_sse((await post_turn(client, session_id)).text)
+
+    assert events[-1].event == "error"
+    turn_id = events[0].payload["turn_id"]
+    assert (await turn_row(sessionmaker, turn_id)).status == "failed"
+    assert [role for role, _ in await messages_of(sessionmaker, turn_id)] == ["candidate"]
+
+
+# --- Pre-stream errors (JSON, D7) ---------------------------------------------------
+
+
+async def test_pre_stream_errors_are_json_with_d7_status_codes(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways([fixture("baseline_ok"), fixture("interrupted")])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+
+        async def code_of(response: httpx.Response) -> tuple[int, str]:
+            assert response.headers["content-type"].startswith("application/json")
+            return response.status_code, response.json()["error"]["code"]
+
+        assert await code_of(await post_turn(client, uuid.uuid4())) == (404, "session_not_found")
+        assert await code_of(await post_turn(client, session_id, "   ")) == (
+            422,
+            "validation_error",
+        )
+        assert await code_of(await post_turn(client, session_id, "x" * 8001)) == (
+            422,
+            "validation_error",
+        )
+
+        done_id = uuid.uuid4()
+        ok = parse_sse((await post_turn(client, session_id, "hi", done_id)).text)
+        assert ok[-1].event == "turn_completed"
+        assert await code_of(await post_turn(client, session_id, "hi", done_id)) == (
+            409,
+            "turn_already_completed",
+        )
+        assert await code_of(await post_turn(client, session_id, "other", done_id)) == (
+            422,
+            "idempotency_conflict",
+        )
+        assert await code_of(await post_retry(client, session_id, ok[0].payload["turn_id"])) == (
+            409,
+            "turn_not_retryable",
+        )
+
+        failed_id = uuid.uuid4()
+        failed = parse_sse((await post_turn(client, session_id, "again", failed_id)).text)
+        assert failed[-1].event == "error"
+        assert await code_of(await post_turn(client, session_id, "again", failed_id)) == (
+            409,
+            "turn_retry_required",
+        )
+
+        # A turn left running by someone else keeps the session busy.
+        await service.begin_turn(
+            sessionmaker, session_id=session_id, client_turn_id=uuid.uuid4(), content="busy"
+        )
+        assert await code_of(await post_turn(client, session_id)) == (409, "turn_in_progress")
+        assert await code_of(
+            await post_retry(client, session_id, failed[0].payload["turn_id"])
+        ) == (409, "turn_not_retryable")
+
+
+async def test_unknown_body_fields_are_rejected(
+    test_settings: Settings, sessionmaker: Maker
+) -> None:
+    async with serve(app_with(test_settings, ScriptedGateways([]))) as client:
+        session_id = await new_session(client)
+        response = await client.post(
+            f"/api/sessions/{session_id}/turns",
+            json={"client_turn_id": str(uuid.uuid4()), "content": "hi", "role": "system"},
+            headers=MUTATION,
+        )
+    assert response.status_code == 422
+
+
+# --- Leaks ------------------------------------------------------------------------
+
+
+def _prompt_lines() -> Iterator[str]:
+    for line in baseline.system_prompt().splitlines():
+        if len(line.strip()) >= 20:
+            yield line.strip()
+
+
+async def test_no_event_or_body_contains_the_prompt_or_the_canary(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways(
+        [fixture("baseline_ok"), fixture("interrupted"), fixture("baseline_ok")]
+    )
+    bodies: list[str] = []
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        bodies.append((await post_turn(client, session_id)).text)
+        failed = await post_turn(client, session_id)
+        bodies.append(failed.text)
+        bodies.append(
+            (
+                await post_retry(client, session_id, parse_sse(failed.text)[0].payload["turn_id"])
+            ).text
+        )
+        bodies.append((await post_turn(client, session_id, "")).text)
+        bodies.append((await client.get(f"/api/sessions/{session_id}")).text)
+
+    prompt_lines = list(_prompt_lines())
+    assert prompt_lines, "the prompt has no line long enough to check"
+    for body in bodies:
+        assert not CANARY_PATTERN.search(body)
+        assert baseline.system_prompt().strip() not in body
+        for line in prompt_lines:
+            assert line not in body
+    for adapter in gateways.adapters:
+        for request in adapter.requests:
+            assert not CANARY_PATTERN.search(request.model_dump_json())
+
+
+# --- Disconnect --------------------------------------------------------------------
+
+
+async def _stream_then_disconnect(app: FastAPI, path: str, body: dict[str, str]) -> bytes:
+    """Drive the app as uvicorn does (ASGI spec 2.3): the client goes away after
+    the first ``message_delta``. httpx's ASGITransport cannot do this."""
+    raw = json.dumps(body).encode()
+    gone = asyncio.Event()
+    received = bytearray()
+    body_sent = False
+
+    async def receive() -> dict[str, Any]:
+        nonlocal body_sent
+        if not body_sent:
+            body_sent = True
+            return {"type": "http.request", "body": raw, "more_body": False}
+        await gone.wait()
+        return {"type": "http.disconnect"}
+
+    async def send(message: dict[str, Any]) -> None:
+        if message["type"] == "http.response.body":
+            received.extend(message.get("body", b""))
+            if b"event: message_delta" in received:
+                gone.set()
+
+    headers = [
+        (b"host", b"127.0.0.1:8000"),
+        (b"origin", b"http://127.0.0.1:8000"),
+        (b"x-app-request", b"1"),
+        (b"content-type", b"application/json"),
+        (b"content-length", str(len(raw)).encode()),
+    ]
+    scope = {
+        "type": "http",
+        "asgi": {"version": "3.0", "spec_version": "2.3"},
+        "http_version": "1.1",
+        "method": "POST",
+        "scheme": "http",
+        "path": path,
+        "raw_path": path.encode(),
+        "query_string": b"",
+        "root_path": "",
+        "headers": headers,
+        "client": ("127.0.0.1", 50000),
+        "server": ("127.0.0.1", 8000),
+        "state": {},
+    }
+    await asyncio.wait_for(app(scope, receive, send), timeout=10)
+    return bytes(received)
+
+
+async def _wait_until_not_running(sessionmaker: Maker, turn_id: str) -> Turn:
+    """The cancel write is shielded and may finish just after the response ends."""
+    for _ in range(100):
+        turn = await turn_row(sessionmaker, turn_id)
+        if turn.status != "running":
+            return turn
+        await asyncio.sleep(0.02)
+    return turn
+
+
+async def test_a_client_disconnect_cancels_the_turn(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    slow = FakeStream((TextDelta(text="Hello"), FakePause(30), TextDelta(text="never")))
+    gateways = ScriptedGateways([[slow]])
+    app = app_with(test_settings, gateways)
+    async with serve(app) as client:
+        session_id = await new_session(client)
+        received = await _stream_then_disconnect(
+            app,
+            f"/api/sessions/{session_id}/turns",
+            {"client_turn_id": str(uuid.uuid4()), "content": "please wait"},
+        )
+    events = parse_sse(received.decode())
+    assert [e.event for e in events] == ["turn_started", "message_delta"]
+    turn_id = events[0].payload["turn_id"]
+
+    turn = await _wait_until_not_running(sessionmaker, turn_id)
+    assert (turn.status, turn.error_code) == ("cancelled", "cancelled_by_client")
+    assert await messages_of(sessionmaker, turn_id) == [("candidate", "please wait")]
+    # The provider stream was closed, not left running for 30 s.
+    assert gateways.adapters[0].closed_streams == 1
+
+
+async def test_the_default_factory_in_fake_mode_streams_the_demo_answer(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    # What Compose and the browser E2E run: fake mode, no injected factory, no key.
+    async with serve(create_app(fake_mode(test_settings))) as client:
+        session_id = await new_session(client)
+        events = parse_sse((await post_turn(client, session_id)).text)
+    assert_well_ordered(events)
+    assert events[-1].event == "turn_completed"
+    reply = "".join(e.payload["data"]["text"] for e in events if e.event == "message_delta")
+    assert reply == DEMO_ANSWER
+    usage = next(e for e in events if e.event == "usage_updated").payload["data"]["call"]
+    assert usage["input_tokens"] is None  # the demo reports no usage: unknown, not zero
+
+
+# --- Review fixes (REA-66 review) ---------------------------------------------------
+
+
+async def test_closing_the_stream_right_after_turn_started_cancels_the_turn(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    gateways = ScriptedGateways([fixture("baseline_ok")])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+    begun = await service.begin_turn(
+        sessionmaker, session_id=session_id, client_turn_id=uuid.uuid4(), content="hi"
+    )
+    config = await service.load_llm_config(sessionmaker, session_id)
+    stream = baseline.run_turn(
+        sessionmaker,
+        gateway_factory=gateways,
+        provider=config.provider,
+        model_config=config.model_config,
+        begun=begun,
+    )
+    first = await anext(stream)
+    assert first.type == "turn_started"
+    await stream.aclose()  # the client went away while turn_started was being sent
+
+    turn = await _wait_until_not_running(sessionmaker, str(begun.turn.id))
+    assert (turn.status, turn.error_code) == ("cancelled", "cancelled_by_client")
+
+
+async def test_a_config_failure_never_leaves_a_running_turn(
+    sessionmaker: Maker, test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    gateways = ScriptedGateways([fixture("baseline_ok")])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        original = service.load_llm_config
+
+        async def broken(*args: object, **kwargs: object) -> None:
+            raise RuntimeError("the database went away")
+
+        monkeypatch.setattr(service, "load_llm_config", broken)
+        failed = await post_turn(client, session_id)
+        monkeypatch.setattr(service, "load_llm_config", original)
+        assert failed.status_code == 500
+        assert failed.json()["error"]["code"] == "internal_error"
+        async with sessionmaker() as db:
+            running = (
+                await db.execute(
+                    select(func.count()).select_from(Turn).where(Turn.status == "running")
+                )
+            ).scalar_one()
+        assert running == 0
+        # The session is not left busy: the next turn goes through.
+        events = parse_sse((await post_turn(client, session_id)).text)
+    assert events[-1].event == "turn_completed"
+
+
+@pytest.mark.parametrize("script", ["baseline_ok", "interrupted"])
+async def test_a_failing_failure_write_still_ends_with_one_error_event(
+    sessionmaker: Maker, test_settings: Settings, monkeypatch: pytest.MonkeyPatch, script: str
+) -> None:
+    async def broken(*args: object, **kwargs: object) -> None:
+        raise RuntimeError("the database went away")
+
+    monkeypatch.setattr(service, "complete_turn", broken)
+    monkeypatch.setattr(service, "fail_turn", broken)
+    gateways = ScriptedGateways([fixture(script)])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        response = await post_turn(client, session_id)
+
+    assert response.status_code == 200
+    events = parse_sse(response.text)
+    assert_well_ordered(events)
+    expected = "internal_error" if script == "baseline_ok" else "stream_interrupted"
+    assert events[-1].payload["data"]["code"] == expected
+
+
+@pytest.mark.parametrize("route", ["new", "retry"])
+async def test_closing_the_route_dependency_cancels_the_turn_at_once(
+    sessionmaker: Maker,
+    test_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    """Cleanup is tied to the request's end, not to the event loop's
+    async-generator finalizer (REA-66 review)."""
+    from starlette.requests import Request
+
+    from app.interview import router
+
+    cancelled: list[uuid.UUID] = []
+    real_cancel = service.cancel_turn
+
+    async def spy(maker: Maker, *, turn_id: uuid.UUID, attempt: int) -> None:
+        cancelled.append(turn_id)
+        await real_cancel(maker, turn_id=turn_id, attempt=attempt)
+
+    monkeypatch.setattr(service, "cancel_turn", spy)
+    gateways = ScriptedGateways([fixture("interrupted"), fixture("baseline_ok")])
+    app = app_with(test_settings, gateways)
+    async with serve(app) as client:
+        session_id = await new_session(client)
+        request = Request({"type": "http", "app": app, "headers": []})
+        if route == "new":
+            body = router.PostTurnBody(client_turn_id=uuid.uuid4(), content="hi")
+            dependency = router._new_turn(session_id, body, request)
+        else:
+            failed = parse_sse((await post_turn(client, session_id)).text)
+            turn_id = uuid.UUID(failed[0].payload["turn_id"])
+            dependency = router._retry_turn(session_id, turn_id, request)
+
+        stream = await anext(dependency)
+        first = await anext(stream)
+        assert first.type == "turn_started"
+        await dependency.aclose()  # what FastAPI does when the request ends
+
+        # No extra event-loop turns: the cancel already ran.
+        assert cancelled == [first.turn_id]

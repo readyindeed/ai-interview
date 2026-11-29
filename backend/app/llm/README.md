@@ -13,11 +13,11 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 |---|---|---|
 | `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord` | yes |
 | `errors.py` | `LlmError` with a D10 `code`, `retryable`, `user_action`, `transient`, `retry_after`; the code table `ERROR_TABLE`; `ProviderMismatchError`; `AdapterError` | yes |
-| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator) | yes |
-| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records. `create_gateway(...)` builds one per session; `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
+| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `fits_context(request)` (D16 pre-check; `None` = unknown window) | yes |
+| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records. `check_context_fit(request)` raises `context_too_large` before any call (D16). `GatewayFactory` is the type the app builds a gateway per turn attempt with. `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
 | `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
 | `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109) | no |
-| `adapters/litellm_common.py` | The only `import litellm`: streaming loop, exception mapping, capability check | no |
+| `adapters/litellm_common.py` | The only `import litellm`: streaming loop, exception mapping, capability check, context fit (`token_counter` estimate + `max_output_tokens` ≤ `max_input_tokens`) | no |
 | `adapters/openai.py` | `OpenAIAdapter` on LiteLLM | no |
 | `fake.py` | `FakeLlmAdapter`, scripted, plus the YAML fixture loader | no, only tests and wiring |
 
@@ -29,13 +29,17 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 1. The caller builds the request with `gateway.build_request(task=..., messages=..., prompt_ref=...)`.
    The task picks the profile (`baseline_response` → `balanced`), and the session's `ModelConfig` picks
    the model for that profile. By default one model serves all three profiles.
-2. `gateway.stream(request)` checks that provider, profile and model are the session's. Anything else
+2. Optionally `await gateway.check_context_fit(request)` (the baseline does): the adapter estimates the
+   input tokens locally; if they plus `max_output_tokens` exceed the model's window it raises
+   `context_too_large`. Unknown window → no pre-check. Known window but the local token count fails →
+   `internal_error` (the check is never skipped silently).
+3. `gateway.stream(request)` checks that provider, profile and model are the session's. Anything else
    is rejected before a call: no rerouting, no model swap, no fallback provider.
-3. The adapter streams `TextDelta` and `UsageReport` events, then `StreamEnd`. Usage is sent as soon
+4. The adapter streams `TextDelta` and `UsageReport` events, then `StreamEnd`. Usage is sent as soon
    as the provider reports it (before that chunk's text; again only if it changes, the last one counts),
    so an attempt that fails or is cancelled afterwards still records it. A provider chunk with neither
    text nor new usage becomes `ProviderChunk`, which only the gateway sees.
-4. The gateway passes `TextDelta`, `UsageReport` and `StreamEnd` through and writes one `AttemptRecord`
+5. The gateway passes `TextDelta`, `UsageReport` and `StreamEnd` through and writes one `AttemptRecord`
    per attempt to its `recorder`. Callers iterate inside `contextlib.aclosing(...)`, so a cancelled
    caller closes the provider stream at once.
 

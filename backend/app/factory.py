@@ -20,6 +20,8 @@ from app.config import Settings
 from app.content.loader import CONTENT_DIR, ScenarioContentError, load_catalog
 from app.interview import router as interview_router
 from app.interview.service import sweep_running_turns
+from app.llm.contracts import ModelConfig
+from app.llm.gateway import AttemptRecorder, GatewayFactory, LlmGateway, create_gateway
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.observability.middleware import RequestIdMiddleware
 from app.persistence.database import build_engine, build_sessionmaker, safe_url
@@ -102,16 +104,37 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("app_shutdown")
 
 
+def default_gateway_factory(settings: Settings, credentials: CredentialStore) -> GatewayFactory:
+    """One gateway per turn attempt, for the session's provider and frozen models (D9).
+
+    The key is read from ``credentials`` on every provider call, so a key
+    entered after the session was created is used by its next turn.
+    """
+
+    def build(provider: str, model_config: ModelConfig, recorder: AttemptRecorder) -> LlmGateway:
+        return create_gateway(
+            settings=settings,
+            provider=provider,
+            model_config=model_config,
+            key_provider=credentials.key_provider(provider),
+            recorder=recorder,
+        )
+
+    return build
+
+
 def create_app(
     settings: Settings,
     *,
     readiness_check: ReadinessCheck | None = None,
     content_dir: Path = CONTENT_DIR,
+    gateway_factory: GatewayFactory | None = None,
 ) -> FastAPI:
     """Builds the app. Without ``readiness_check``, the lifespan installs the
     database check; tests pass their own to stay independent of PostgreSQL.
     ``content_dir`` holds ``scenarios/``; the lifespan loads it, so building the
-    app reads no files."""
+    app reads no files. ``gateway_factory`` replaces the default
+    (``create_gateway``); tests pass one that plays scripted fake streams."""
     configure_logging(settings)
     # Before anything can log: the database URL, its password and the env keys
     # are scrubbed from every log line from here on (REA-108).
@@ -133,7 +156,12 @@ def create_app(
         {"openai": settings.openai_api_key, "baseten": settings.baseten_api_key}
     )
 
+    app.state.gateway_factory = gateway_factory or default_gateway_factory(
+        settings, app.state.credentials
+    )
+
     install_error_handlers(app)
+    interview_router.install_error_handler(app)
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(scenarios.router, prefix=API_PREFIX)
     app.include_router(settings_router.router, prefix=API_PREFIX)

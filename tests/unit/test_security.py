@@ -467,6 +467,8 @@ APPROVED_MUTATIONS = {
     ("PUT", "/api/settings/providers/{provider}/key"),
     ("DELETE", "/api/settings/providers/{provider}/key"),
     ("POST", "/api/sessions"),  # M01 D7, REA-59
+    ("POST", "/api/sessions/{session_id}/turns"),  # M01 D7, REA-66
+    ("POST", "/api/sessions/{session_id}/turns/{turn_id}/retry"),  # M01 D7, REA-66
 }
 
 

@@ -23,8 +23,13 @@ One gateway serves one interview session and its one selected provider and
 The adapter's stream is always closed (``aclosing``), also on cancellation and
 when the caller stops reading early. ``CancelledError`` is never swallowed.
 
+**Context fit (D16).** ``check_context_fit`` asks the adapter whether the
+request fits the model window before any call; it raises ``context_too_large``
+when it does not. Callers run it before ``stream``.
+
 ``create_gateway`` builds the gateway for a session from the settings:
-``APP_LLM_ADAPTER=fake`` serves the provider with ``FakeLlmAdapter`` (D15).
+``APP_LLM_ADAPTER=fake`` serves the provider with ``FakeLlmAdapter`` (D15),
+playing the built-in demo answer unless a script is given.
 """
 
 import asyncio
@@ -57,7 +62,7 @@ from app.llm.contracts import (
     UsageReport,
 )
 from app.llm.errors import LlmError, ProviderMismatchError
-from app.llm.fake import FakeLlmAdapter, ScriptEntry
+from app.llm.fake import FakeLlmAdapter, ScriptEntry, demo_script
 from app.llm.ports import LlmAdapter
 from app.llm.profiles import profile_for
 from app.llm.retry import RetryPolicy
@@ -69,6 +74,9 @@ SUPPORTED_PROVIDERS = ("openai", "baseten")  # D11; M07 adds anthropic and gemin
 
 type AttemptRecorder = Callable[[AttemptRecord], Awaitable[None]]
 type KeyProvider = Callable[[], str | None]
+# Builds the gateway of one turn attempt for a session's provider and frozen
+# ``ModelConfig``. The app's default wraps ``create_gateway``; tests pass their own.
+type GatewayFactory = Callable[[str, ModelConfig, AttemptRecorder], LlmGateway]
 
 
 @dataclass(frozen=True)
@@ -164,6 +172,17 @@ class LlmGateway:
                 code="internal_error",
                 retryable=False,
             )
+
+    async def check_context_fit(self, request: LlmRequest) -> None:
+        """Raises ``context_too_large`` when the adapter knows the request cannot fit.
+
+        An unknown window means no pre-check (D16). The token count is CPU work
+        (and loads the tokenizer the first time), so it runs in a thread.
+        """
+        self._check(request)
+        fits = await asyncio.to_thread(self._adapter.fits_context, request)
+        if fits is False:
+            raise LlmError("the conversation is too long for this model", code="context_too_large")
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[LlmStreamEvent]:
         """Stream the call, retrying transient failures until the first text delta.
@@ -300,16 +319,15 @@ def create_gateway(
 
     ``key_provider`` is called before every provider call (M01-T03 supplies the
     in-memory credential store). In fake mode (``APP_LLM_ADAPTER=fake``) the
-    provider is served by ``FakeLlmAdapter`` playing ``fake_script``; LiteLLM is
-    then never imported.
+    provider is served by ``FakeLlmAdapter`` playing ``fake_script``, or the
+    demo answer without one; LiteLLM is then never imported.
     """
     if provider not in SUPPORTED_PROVIDERS:
         raise ValueError(f"unsupported provider {provider!r}")
     adapter: LlmAdapter
     if settings.llm_adapter == "fake":
-        if fake_script is None:
-            raise ValueError("fake mode needs a fake script")
-        adapter = FakeLlmAdapter(provider, script=fake_script)
+        script = demo_script() if fake_script is None else fake_script
+        adapter = FakeLlmAdapter(provider, script=script)
     elif provider == "openai":
         # Imported here, so fake mode and code that never calls a provider do not load LiteLLM.
         from app.llm.adapters.openai import OpenAIAdapter
