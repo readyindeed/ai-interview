@@ -371,6 +371,55 @@ def test_a_model_that_cannot_stream_is_refused(monkeypatch: pytest.MonkeyPatch) 
         capability_status("openai/x")
 
 
+def _with_window(monkeypatch: pytest.MonkeyPatch, info: dict[str, Any] | Exception) -> None:
+    def fake_info(model: str) -> dict[str, Any]:
+        if isinstance(info, Exception):
+            raise info
+        return info
+
+    monkeypatch.setattr(litellm_common.litellm, "get_model_info", fake_info)
+    monkeypatch.setattr(litellm_common.litellm, "token_counter", lambda **kwargs: 1000)
+
+
+def test_fits_context_counts_the_input_plus_the_output_reserve(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = _request()  # max_output_tokens=64; the stubbed count is 1000
+    _with_window(monkeypatch, {"max_input_tokens": 1064})
+    assert litellm_common.fits_context("openai/x", request) is True
+    _with_window(monkeypatch, {"max_input_tokens": 1063})
+    assert litellm_common.fits_context("openai/x", request) is False
+
+
+def test_fits_context_is_unknown_without_a_window(monkeypatch: pytest.MonkeyPatch) -> None:
+    _with_window(monkeypatch, {"max_input_tokens": None})
+    assert litellm_common.fits_context("openai/x", _request()) is None
+    _with_window(monkeypatch, Exception("not in the map"))
+    assert litellm_common.fits_context("openai/x", _request()) is None
+
+
+def test_a_token_count_failure_with_a_known_window_is_a_controlled_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # A broken tokenizer or cache must not silently skip the check (REA-66 review).
+    _with_window(monkeypatch, {"max_input_tokens": 100_000})
+
+    def broken(**kwargs: object) -> int:
+        raise RuntimeError("tokenizer file missing: <request text>")
+
+    monkeypatch.setattr(litellm_common.litellm, "token_counter", broken)
+    with pytest.raises(LlmError) as caught:
+        litellm_common.fits_context("openai/x", _request())
+    assert caught.value.code == "internal_error"
+    assert "request text" not in str(caught.value)
+
+
+def test_fits_context_with_the_real_token_counter_runs_offline(no_outbound: OutboundGuard) -> None:
+    # The real tokenizer (REA-109 verified cache) and the real model map; no network.
+    adapter = OpenAIAdapter(key_provider=lambda: None)
+    assert adapter.fits_context(_request()) is True
+
+
 # --- Through the real LiteLLM, against a loopback fake --------------------------
 
 

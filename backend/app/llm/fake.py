@@ -16,6 +16,10 @@ Its ``name`` is always ``fake``, and every attempt is recorded with
 
 Scripts can be loaded from the YAML fixtures in ``tests/fixtures/llm_streams/``
 with ``load_stream_fixture``; the format is documented there.
+
+**Demo answer (REA-66).** The running app in fake mode (Compose, browser E2E)
+has no test fixtures, so ``demo_script`` gives it a short, synthetic answer for
+every turn. It reports no usage: unknown, never invented.
 """
 
 import asyncio
@@ -41,6 +45,14 @@ from app.llm.errors import AdapterError, ErrorCode, LlmError, ProviderMismatchEr
 
 FAKE_ADAPTER_NAME = "fake"
 FAKE_PROVIDER = "fake"
+
+# The demo answer, split into deltas so the UI sees a stream. Synthetic text.
+DEMO_DELTAS = (
+    "This is a fake interviewer answer. ",
+    "No provider was called. ",
+    "What are the main requirements of the system?",
+)
+DEMO_ANSWER = "".join(DEMO_DELTAS)
 
 
 @dataclass(frozen=True)
@@ -68,8 +80,19 @@ class FakeStream:
 type ScriptEntry = FakeStream | LlmError
 
 
+def demo_script() -> list[ScriptEntry]:
+    """One successful stream of ``DEMO_DELTAS``, without usage."""
+    return [FakeStream.ok(*DEMO_DELTAS)]
+
+
 class FakeLlmAdapter:
-    def __init__(self, provider: str = FAKE_PROVIDER, *, script: Iterable[ScriptEntry]) -> None:
+    def __init__(
+        self,
+        provider: str = FAKE_PROVIDER,
+        *,
+        script: Iterable[ScriptEntry],
+        fits_context: bool | None = None,
+    ) -> None:
         if not provider:
             raise ValueError("provider must not be empty")
         entries = list(script)
@@ -78,6 +101,7 @@ class FakeLlmAdapter:
                 raise TypeError("script entries must be FakeStream or LlmError instances")
         self._provider = provider
         self._script = entries
+        self._fits_context = fits_context
         self._next = 0
         self._requests: list[LlmRequest] = []
         self.closed_streams = 0
@@ -94,6 +118,10 @@ class FakeLlmAdapter:
     def requests(self) -> tuple[LlmRequest, ...]:
         """Every request received, in order, including those that failed."""
         return tuple(self._requests)
+
+    def fits_context(self, request: LlmRequest) -> bool | None:
+        """Scripted answer to the context check; unknown (``None``) by default."""
+        return self._fits_context
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[AdapterStreamEvent]:
         self._requests.append(request.model_copy(deep=True))

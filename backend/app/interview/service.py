@@ -208,6 +208,20 @@ async def load_snapshot(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> Sc
         raise StoredDataError("interview_sessions.scenario_snapshot failed validation") from None
 
 
+@dataclass(frozen=True)
+class SessionLlmConfig:
+    """What a turn needs to build the session's gateway: frozen at creation (D11)."""
+
+    provider: str
+    model_config: ModelConfig
+
+
+async def load_llm_config(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> SessionLlmConfig:
+    async with sessionmaker() as db:
+        row = await _get_session(db, session_id)
+    return SessionLlmConfig(provider=row.provider, model_config=_model_config(row))
+
+
 async def get_session_view(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> SessionView:
     """The session, its whole transcript and its turns, in turn order."""
     async with sessionmaker() as db:

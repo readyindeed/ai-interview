@@ -1,24 +1,49 @@
-"""Session routes (M01 D7). Turn routes and SSE arrive with M01-T05.
+"""Session and turn routes (M01 D7, D8).
 
 * ``POST /sessions`` creates a session for a scenario and provider (201).
 * ``GET /sessions/{id}`` returns the session, its transcript and its turns.
+* ``POST /sessions/{id}/turns`` stores the candidate message (Tx1) and streams
+  the turn as SSE (REA-66).
+* ``POST /sessions/{id}/turns/{turn_id}/retry`` sets the latest failed or
+  cancelled turn running again and streams it.
 
 The scenario snapshot is never returned: it holds the reference design.
 POST is an unsafe method, so ``OriginMiddleware`` applies the M00 D7 checks first.
+
+**How a turn route streams.** FastAPI's native SSE (``EventSourceResponse``)
+streams whatever a generator path operation yields and adds a keep-alive
+comment every 15 s. Once the generator runs, the 200 status is already sent, so
+everything that can still be refused with a JSON error must happen before it:
+that is the ``_new_turn`` / ``_retry_turn`` dependency. It runs Tx1; an
+``InterviewError`` there becomes the M00 D6 JSON body with the D7 status code
+(``install_error_handler``). After Tx1 every outcome is an SSE event.
+
+**Disconnect.** Uvicorn reports the client going away; Starlette then cancels
+the response, and FastAPI cancels the task that pulls events from the path
+operation. The workflow sees ``CancelledError`` and marks the turn
+``cancelled``. The dependency also closes the workflow's generator when the
+request ends, and cancels a turn whose generator never started, so no turn is
+left ``running``.
 """
 
+import inspect
 import uuid
+from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
-from typing import Literal
+from typing import Annotated, Literal
 
-from fastapi import APIRouter, Request
+import structlog
+from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, Field, StrictStr
 
 from app.api.errors import ErrorBody, error_response
-from app.interview import service
+from app.interview import baseline, service
+from app.interview.events import TurnEvent
 from app.interview.models import InterviewSession, Message, Turn
-from app.interview.service import ErrorCode, InterviewError
+from app.interview.service import BegunTurn, ErrorCode, InterviewError
 from app.llm.contracts import ModelConfig
 
 router = APIRouter(tags=["sessions"])
@@ -29,6 +54,9 @@ _STATUS: dict[ErrorCode, int] = {
     "session_not_found": 404,
     "provider_key_missing": 409,
     "model_not_configured": 409,
+    "idempotency_conflict": 422,
+    # Everything else is 409: turn_in_progress, turn_already_completed,
+    # turn_retry_required, turn_not_retryable.
 }
 
 
@@ -143,3 +171,128 @@ async def get_session(session_id: uuid.UUID, request: Request) -> JSONResponse:
             "usage_totals": None,
         }
     )
+
+
+# --- Turns (REA-66) ---------------------------------------------------------------
+
+
+class PostTurnBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    client_turn_id: uuid.UUID
+    # 1-8000 characters after trimming; checked by the service (D7).
+    content: StrictStr
+
+
+type TurnStream = AsyncGenerator[TurnEvent]
+
+
+@asynccontextmanager
+async def _owned_stream(
+    request: Request, config: service.SessionLlmConfig, begun: BegunTurn
+) -> AsyncIterator[TurnStream]:
+    """The workflow's event stream, owned for the length of the request.
+
+    Entered right after Tx1 commits. Nothing here awaits before the ``try``, so
+    from the moment Tx1 returns the ``finally`` owns the running turn. A context
+    manager, not a generator the dependency iterates: ``async with`` runs the
+    ``finally`` when the request ends, not when the event loop's async-generator
+    finalizer gets to it (REA-66 review).
+    """
+    state = request.app.state
+    request_id = structlog.contextvars.get_contextvars().get("request_id")
+    stream = baseline.run_turn(
+        state.sessionmaker,
+        gateway_factory=state.gateway_factory,
+        provider=config.provider,
+        model_config=config.model_config,
+        begun=begun,
+        request_id=request_id if isinstance(request_id, str) else None,
+    )
+    try:
+        yield stream
+    finally:
+        never_started = inspect.getasyncgenstate(stream) == inspect.AGEN_CREATED
+        # A generator left at a ``yield`` (the response was cancelled while it
+        # waited to send) gets GeneratorExit and cancels its turn now.
+        await stream.aclose()
+        if never_started:
+            # Its body never ran, so nothing else would end the running turn.
+            await service.cancel_turn(
+                state.sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count
+            )
+
+
+async def _new_turn(
+    session_id: uuid.UUID, body: PostTurnBody, request: Request
+) -> AsyncIterator[TurnStream]:
+    """Tx1 for a new turn. Refusals here are JSON, before any SSE byte.
+
+    The session config is read before Tx1: a failure there leaves no turn behind.
+    """
+    config = await service.load_llm_config(request.app.state.sessionmaker, session_id)
+    begun = await service.begin_turn(
+        request.app.state.sessionmaker,
+        session_id=session_id,
+        client_turn_id=body.client_turn_id,
+        content=body.content,
+    )
+    async with _owned_stream(request, config, begun) as stream:
+        yield stream
+
+
+async def _retry_turn(
+    session_id: uuid.UUID, turn_id: uuid.UUID, request: Request
+) -> AsyncIterator[TurnStream]:
+    """Tx1 for a retry: the stored candidate message, the session's provider and models."""
+    config = await service.load_llm_config(request.app.state.sessionmaker, session_id)
+    begun = await service.begin_retry(
+        request.app.state.sessionmaker, session_id=session_id, turn_id=turn_id
+    )
+    async with _owned_stream(request, config, begun) as stream:
+        yield stream
+
+
+def _sse(event: TurnEvent) -> ServerSentEvent:
+    # D8: SSE ``event`` = type, ``id`` = seq, data = the whole envelope.
+    return ServerSentEvent(raw_data=event.model_dump_json(), event=event.type, id=str(event.seq))
+
+
+_TURN_ERRORS: dict[int | str, dict[str, object]] = {
+    404: {"model": ErrorBody},
+    409: {"model": ErrorBody},
+    422: {"model": ErrorBody},
+}
+
+
+@router.post(
+    "/sessions/{session_id}/turns", response_class=EventSourceResponse, responses=_TURN_ERRORS
+)
+async def post_turn(
+    stream: Annotated[TurnStream, Depends(_new_turn)],
+) -> AsyncIterable[ServerSentEvent]:
+    async for event in stream:
+        yield _sse(event)
+
+
+@router.post(
+    "/sessions/{session_id}/turns/{turn_id}/retry",
+    response_class=EventSourceResponse,
+    responses=_TURN_ERRORS,
+)
+async def retry_turn(
+    stream: Annotated[TurnStream, Depends(_retry_turn)],
+) -> AsyncIterable[ServerSentEvent]:
+    async for event in stream:
+        yield _sse(event)
+
+
+async def _interview_error_handler(request: Request, exc: Exception) -> JSONResponse:
+    if not isinstance(exc, InterviewError):  # registered only for this type
+        raise exc
+    return _error(exc)
+
+
+def install_error_handler(app: FastAPI) -> None:
+    """Refusals raised in the turn dependencies become D7 JSON errors."""
+    app.add_exception_handler(InterviewError, _interview_error_handler)
