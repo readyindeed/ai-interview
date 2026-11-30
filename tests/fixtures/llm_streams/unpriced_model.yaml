@@ -1,0 +1,7 @@
+schema_version: 1
+description: Full usage, but the model has no price (no pricing section). The cost stays unknown.
+streams:
+  - events:
+      - text: "Who are the main users of the URL shortener?"
+      - usage: {input_tokens: 1000, output_tokens: 200, cached_input_tokens: 0, total_tokens: 1200}
+      - end: {finish_reason: stop}

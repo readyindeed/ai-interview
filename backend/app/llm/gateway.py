@@ -17,8 +17,13 @@ One gateway serves one interview session and its one selected provider and
   transient (retried); after text it is not.
 * **Attempt metadata.** Every attempt, including failed, cancelled and retried
   ones, is passed to the ``recorder`` callback as an ``AttemptRecord``
-  (M01-T06 persists it). The record is written even when the caller is
-  cancelled (``asyncio.shield``); a failing recorder is logged, never fatal.
+  (M01-T06 persists it). The record carries the cost estimate (D13): the
+  adapter's local prices (``LlmAdapter.pricing``) applied to the reported
+  usage by ``app.llm.usage``. It is computed here, inside ``app.llm``, because
+  code outside the package may not import ``usage`` or an adapter. A failing
+  price lookup leaves the cost unknown; it never fails the call. The record is
+  written even when the caller is cancelled (``asyncio.shield``); a failing
+  recorder is logged, never fatal.
 
 The adapter's stream is always closed (``aclosing``), also on cancellation and
 when the caller stops reading early. ``CancelledError`` is never swallowed.
@@ -33,6 +38,8 @@ playing the built-in demo answer unless a script is given.
 """
 
 import asyncio
+import contextlib
+import functools
 import random
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
@@ -48,12 +55,14 @@ from app.llm.contracts import (
     AdapterStreamEvent,
     AttemptRecord,
     AttemptStatus,
+    CallParams,
     CapabilityStatus,
     ChatMessage,
     Correlation,
     LlmRequest,
     LlmStreamEvent,
     ModelConfig,
+    ModelPricing,
     PromptRef,
     ProviderChunk,
     StreamEnd,
@@ -67,6 +76,7 @@ from app.llm.fake import FakeLlmAdapter, ScriptEntry, demo_script
 from app.llm.ports import LlmAdapter
 from app.llm.profiles import profile_for
 from app.llm.retry import RetryPolicy
+from app.llm.usage import estimate_cost
 
 if TYPE_CHECKING:  # the adapters import LiteLLM; only their types are needed here
     from app.llm.adapters.baseten import BasetenAdapter
@@ -283,9 +293,27 @@ class LlmGateway:
             first = False
             yield event
 
+    def _pricing(self, model: str) -> ModelPricing | None:
+        try:
+            return self._adapter.pricing(model)
+        except Exception as exc:
+            logger.warning("llm_pricing_lookup_failed", error_type=type(exc).__name__)
+            return None
+
+    def _params(self, request: LlmRequest) -> CallParams:
+        return CallParams(
+            max_output_tokens=request.max_output_tokens,
+            stream=True,
+            first_chunk_timeout_s=self._timeouts.first_chunk_seconds,
+            idle_timeout_s=self._timeouts.idle_seconds,
+            total_timeout_s=self._timeouts.total_seconds,
+        )
+
     async def _record(self, request: LlmRequest, attempt: _Attempt) -> None:
         if self._recorder is None:
             return
+        pricing = self._pricing(request.model)
+        cost = estimate_cost(attempt.usage, pricing)
         record = AttemptRecord(
             attempt=attempt.number,
             status=attempt.status,
@@ -298,17 +326,38 @@ class LlmGateway:
             profile=request.profile,
             prompt_ref=request.prompt_ref,
             correlation=request.correlation,
+            params=self._params(request),
             usage=attempt.usage,
+            estimated_cost_usd=cost,
+            # The source of an estimate that exists; nothing when the cost is unknown.
+            pricing_source=pricing.source if pricing is not None and cost is not None else None,
             ttft_ms=attempt.ttft_ms,
             latency_ms=(self._clock() - attempt.started_clock) * 1000,
             started_at=attempt.started_at,
             finished_at=datetime.now(UTC),
         )
-        try:
-            # Shielded: a cancelled turn must still record its attempt (D6).
-            await asyncio.shield(self._recorder(record))
-        except Exception:
-            logger.warning("llm_attempt_record_failed", attempt=attempt.number, exc_info=True)
+        # Shielded: a cancelled turn must still record its attempt (D6). The write
+        # runs as its own task. If the caller is cancelled again while waiting, the
+        # write goes on alone, so its failure is logged by the done callback, not
+        # here: ``shield`` would otherwise swallow it unseen.
+        task = asyncio.ensure_future(self._recorder(record))
+        _pending_records.add(task)
+        task.add_done_callback(functools.partial(_record_done, attempt=attempt.number))
+        with contextlib.suppress(Exception):  # logged by ``_record_done``
+            await asyncio.shield(task)
+
+
+# Record writes that may outlive their caller. Holding them here keeps them from
+# being garbage collected before they finish.
+_pending_records: set[asyncio.Task[None]] = set()
+
+
+def _record_done(task: asyncio.Task[None], *, attempt: int) -> None:
+    _pending_records.discard(task)
+    if task.cancelled():
+        return
+    if (exc := task.exception()) is not None:
+        logger.warning("llm_attempt_record_failed", attempt=attempt, exc_info=exc)
 
 
 def create_gateway(

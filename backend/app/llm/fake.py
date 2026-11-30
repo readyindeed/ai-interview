@@ -15,7 +15,13 @@ Its ``name`` is always ``fake``, and every attempt is recorded with
 ``adapter = "fake"``, so a fake call can never pass for a real one.
 
 Scripts can be loaded from the YAML fixtures in ``tests/fixtures/llm_streams/``
-with ``load_stream_fixture``; the format is documented there.
+with ``load_stream_fixture`` (the script) or ``load_fixture`` (script and
+pricing); the format is documented there.
+
+**Pricing (REA-74).** Fake mode never imports LiteLLM, so it has no cost map.
+The fake is unpriced unless it is given a ``ModelPricing``; a fixture can carry
+one under ``pricing``. Such prices are labelled ``fake-fixture``, never
+``litellm-local``, so they cannot pass for a real estimate.
 
 **Demo answer (REA-66).** The running app in fake mode (Compose, browser E2E)
 has no test fixtures, so ``demo_script`` gives it a short, synthetic answer for
@@ -25,6 +31,7 @@ every turn. It reports no usage: unknown, never invented.
 import asyncio
 from collections.abc import AsyncGenerator, Iterable
 from dataclasses import dataclass
+from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -35,6 +42,7 @@ from app.llm.contracts import (
     AdapterStreamEvent,
     FinishReason,
     LlmRequest,
+    ModelPricing,
     ProviderChunk,
     StreamEnd,
     TextDelta,
@@ -45,6 +53,7 @@ from app.llm.errors import AdapterError, ErrorCode, LlmError, ProviderMismatchEr
 
 FAKE_ADAPTER_NAME = "fake"
 FAKE_PROVIDER = "fake"
+FAKE_PRICING_SOURCE = "fake-fixture"
 
 # The demo answer, split into deltas so the UI sees a stream. Synthetic text.
 DEMO_DELTAS = (
@@ -92,6 +101,7 @@ class FakeLlmAdapter:
         *,
         script: Iterable[ScriptEntry],
         fits_context: bool | None = None,
+        pricing: ModelPricing | None = None,
     ) -> None:
         if not provider:
             raise ValueError("provider must not be empty")
@@ -102,6 +112,7 @@ class FakeLlmAdapter:
         self._provider = provider
         self._script = entries
         self._fits_context = fits_context
+        self._pricing = pricing
         self._next = 0
         self._requests: list[LlmRequest] = []
         self.closed_streams = 0
@@ -122,6 +133,10 @@ class FakeLlmAdapter:
     def fits_context(self, request: LlmRequest) -> bool | None:
         """Scripted answer to the context check; unknown (``None``) by default."""
         return self._fits_context
+
+    def pricing(self, model: str) -> ModelPricing | None:
+        """Scripted prices for every model; unpriced (``None``) by default."""
+        return self._pricing
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[AdapterStreamEvent]:
         self._requests.append(request.model_copy(deep=True))
@@ -216,16 +231,48 @@ class _Entry(_Fixture):
         return FakeStream(tuple(step.build() for step in self.events or ()))
 
 
+class _PricingSpec(_Fixture):
+    """USD per token. Strings keep the decimal exact (``"7.5e-7"``)."""
+
+    input_per_token: Decimal = Field(ge=0)
+    output_per_token: Decimal = Field(ge=0)
+    cached_input_per_token: Decimal | None = Field(default=None, ge=0)
+
+    def build(self) -> ModelPricing:
+        return ModelPricing(**self.model_dump(), source=FAKE_PRICING_SOURCE)
+
+
 class _File(_Fixture):
     schema_version: Literal[1]
     description: str = ""
+    # Absent: the fake model is unpriced, as an unknown model would be (D13).
+    pricing: _PricingSpec | None = None
     streams: list[_Entry] = Field(min_length=1)
 
 
+@dataclass(frozen=True)
+class StreamFixture:
+    script: list[ScriptEntry]
+    pricing: ModelPricing | None
+
+
+def parse_fixture(data: Any) -> StreamFixture:
+    parsed = _File.model_validate(data)
+    return StreamFixture(
+        script=[entry.build() for entry in parsed.streams],
+        pricing=parsed.pricing.build() if parsed.pricing is not None else None,
+    )
+
+
 def parse_stream_fixture(data: Any) -> list[ScriptEntry]:
-    return [entry.build() for entry in _File.model_validate(data).streams]
+    return parse_fixture(data).script
+
+
+def load_fixture(path: Path) -> StreamFixture:
+    """A fixture's script and pricing, validated (``yaml.safe_load`` only)."""
+    return parse_fixture(yaml.safe_load(path.read_text(encoding="utf-8")))
 
 
 def load_stream_fixture(path: Path) -> list[ScriptEntry]:
     """A script from a YAML fixture, validated (``yaml.safe_load`` only)."""
-    return parse_stream_fixture(yaml.safe_load(path.read_text(encoding="utf-8")))
+    return load_fixture(path).script

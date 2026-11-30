@@ -5,7 +5,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import Settings
 
-INTERVIEW_TABLES = ("messages", "turns", "interview_sessions")
+INTERVIEW_TABLES = ("llm_calls", "messages", "turns", "interview_sessions")
 
 
 async def clear_interview_tables(engine: AsyncEngine) -> None:

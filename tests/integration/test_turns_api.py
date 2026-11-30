@@ -178,9 +178,16 @@ async def test_a_turn_streams_ordered_events_and_commits_the_reply(
     reply = "".join(e.payload["data"]["text"] for e in events if e.event == "message_delta")
     call = usage.payload["data"]["call"]
     assert (call["input_tokens"], call["output_tokens"]) == (412, 15)
-    assert call["estimated_cost_usd"] is None  # no pricing before T06 (D13)
+    assert call["estimated_cost_usd"] is None  # the fixture has no pricing: unknown (D13)
     uuid.UUID(call["llm_call_id"])
-    assert usage.payload["data"]["session_totals"] is None
+    # No cached count and no price: the totals say they are incomplete (REA-74).
+    assert usage.payload["data"]["session_totals"] == {
+        "input_tokens": 412,
+        "output_tokens": 15,
+        "cached_input_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "incomplete": True,
+    }
 
     turn_id = started.payload["turn_id"]
     turn = await turn_row(sessionmaker, turn_id)

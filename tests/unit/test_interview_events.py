@@ -11,6 +11,7 @@ from app.interview.events import (
     CallUsage,
     EventSequencer,
     TurnEvent,
+    UsageTotals,
     error_data,
 )
 from app.llm.errors import ERROR_TABLE, ErrorCode
@@ -36,6 +37,15 @@ D10: dict[str, tuple[bool, str]] = {
 }
 
 
+TOTALS = UsageTotals(
+    input_tokens=10,
+    output_tokens=3,
+    cached_input_tokens=0,
+    estimated_cost_usd=0.0,
+    incomplete=True,
+)
+
+
 def _usage() -> CallUsage:
     return CallUsage(
         llm_call_id=uuid.uuid4(),
@@ -54,7 +64,7 @@ def test_sequencer_numbers_events_from_one_and_sets_the_envelope() -> None:
     events = [
         seq.turn_started(session_id=SESSION_ID, attempt=1),
         seq.message_delta("Hello"),
-        seq.usage_updated(_usage()),
+        seq.usage_updated(_usage(), TOTALS),
         seq.turn_completed(assistant_message_id=uuid.uuid4()),
     ]
     assert [e.seq for e in events] == [1, 2, 3, 4]
@@ -77,11 +87,17 @@ def test_envelope_json_shape() -> None:
     }
 
 
-def test_usage_updated_carries_unknown_session_totals_until_t06() -> None:
-    event = EventSequencer(TURN_ID).usage_updated(_usage())
+def test_usage_updated_carries_the_session_totals() -> None:
+    event = EventSequencer(TURN_ID).usage_updated(_usage(), TOTALS)
     data = event.model_dump(mode="json")["data"]
     assert set(data) == {"call", "session_totals"}
-    assert data["session_totals"] is None
+    assert data["session_totals"] == {
+        "input_tokens": 10,
+        "output_tokens": 3,
+        "cached_input_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "incomplete": True,
+    }
     assert set(data["call"]) == {
         "llm_call_id",
         "input_tokens",

@@ -1,0 +1,10 @@
+schema_version: 1
+description: Two transient failures before any text, then a successful third attempt.
+pricing: {input_per_token: "7.5e-7", cached_input_per_token: "7.5e-8", output_per_token: "4.5e-6"}
+streams:
+  - error: {code: provider_rate_limited, transient: true, retry_after: 1}
+  - error: {code: provider_unavailable, transient: true}
+  - events:
+      - text: "Who are the main users of the URL shortener?"
+      - usage: {input_tokens: 1000, output_tokens: 200, cached_input_tokens: 0, total_tokens: 1200}
+      - end: {finish_reason: stop}

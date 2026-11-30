@@ -1,0 +1,7 @@
+schema_version: 1
+description: A priced model whose provider reports no usage. Tokens and cost stay unknown.
+pricing: {input_per_token: "7.5e-7", cached_input_per_token: "7.5e-8", output_per_token: "4.5e-6"}
+streams:
+  - events:
+      - text: "Who are the main users of the URL shortener?"
+      - end: {finish_reason: stop}

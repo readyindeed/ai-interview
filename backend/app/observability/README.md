@@ -31,6 +31,28 @@ Redaction is a safety net, not permission. Never log request or response bodies,
 
 Logs go to stdout only; there are no log files and no external sinks. With Docker Compose, the `json-file` driver with `max-size: 10m` and `max-file: 3` bounds what is kept (configured in M00-T09).
 
+## LLM call metadata (M01, REA-74)
+
+Every provider attempt (succeeded, failed, cancelled or retried) becomes one `llm_calls` row
+(migration `0003_llm_calls`, mapping in `models.py`). `llm_calls.py` holds the recorder:
+
+- `record_llm_call(sessionmaker, record)` writes the gateway's `AttemptRecord` in **its own
+  transaction**, so the row survives a failed or cancelled turn, then logs `llm_call_finished`.
+- The row holds ids (`session_id`, `turn_id`, `request_id`, `parent_execution_id`), versions
+  (`prompt_id`, `prompt_version`, provider, adapter, requested and reported model), `params`
+  (only `max_output_tokens`, `stream` and the timeouts), usage, cost and timings. Never messages,
+  prompt text or keys.
+- Usage is what the provider reported; `NULL` is unknown, never 0. `estimated_cost_usd` is `NULL`
+  for an unpriced model or incomplete usage, and `pricing_source` names the price table
+  (`litellm-local@<version>`, or `fake-fixture` for fake-mode fixture prices).
+- `session_usage_totals(sessionmaker, session_id)` sums the known `input_tokens`, `output_tokens`,
+  `cached_input_tokens` and `estimated_cost_usd`, and sets `incomplete: true` when any row has one of
+  them unknown. Served as `usage_totals` by `GET /api/sessions/{id}` and as
+  `usage_updated.session_totals`.
+- In `llm_call_finished`, token counts are logged as `usage={"input": ..., "output": ...,
+  "cached_input": ..., "reasoning": ..., "total": ...}`: a key containing `token` would be masked
+  by the redaction pattern.
+
 ## Not yet
 
-No execution or LLM-call metadata tables (M01), no debug tracing, prompt storage or inspector (M03/M07).
+No debug tracing, prompt storage or inspector (M03/M07).

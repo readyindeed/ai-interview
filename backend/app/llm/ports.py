@@ -7,7 +7,7 @@ and the gateway depend on this port, never on a concrete adapter or SDK.
 from collections.abc import AsyncGenerator
 from typing import Protocol
 
-from app.llm.contracts import AdapterStreamEvent, LlmRequest
+from app.llm.contracts import AdapterStreamEvent, LlmRequest, ModelPricing
 
 
 class LlmAdapter(Protocol):
@@ -42,5 +42,12 @@ class LlmAdapter(Protocol):
         ``None`` when the window (or the token count) is unknown: then there is no
         pre-check and a provider error maps to ``context_too_large`` (M01 D16).
         Synchronous and CPU-bound; the gateway runs it in a thread.
+        """
+        ...
+
+    def pricing(self, model: str) -> ModelPricing | None:
+        """The model's prices from a local table, or ``None`` when it is unpriced (D13).
+
+        Local only, no network. An unpriced model is never treated as free.
         """
         ...

@@ -24,6 +24,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.llm.errors import ERROR_TABLE, ErrorCode, UserAction
+from app.observability.llm_calls import UsageTotals
 
 
 class _Model(BaseModel):
@@ -43,10 +44,10 @@ class MessageDeltaData(_Model):
 
 
 class CallUsage(_Model):
-    """One provider attempt. ``None`` means unknown, never zero (D13).
+    """One provider attempt, as its committed ``llm_calls`` row has it.
 
-    ``llm_call_id`` is generated per attempt; M01-T06 uses it as the
-    ``llm_calls`` row id. Until then no cost is known.
+    ``llm_call_id`` is the row id. ``None`` means unknown, never zero (D13):
+    ``estimated_cost_usd`` is ``None`` for an unpriced model or incomplete usage.
     """
 
     llm_call_id: uuid.UUID
@@ -61,8 +62,8 @@ class CallUsage(_Model):
 
 class UsageUpdatedData(_Model):
     call: CallUsage
-    # M01-T06 adds the session totals. Unknown until then: null, never zero.
-    session_totals: None = None
+    # The session's totals right after this call's row committed (D13).
+    session_totals: UsageTotals
 
 
 class TurnCompletedData(_Model):
@@ -171,9 +172,11 @@ class EventSequencer:
             seq=self._next(), turn_id=self._turn_id, data=MessageDeltaData(text=text)
         )
 
-    def usage_updated(self, call: CallUsage) -> UsageUpdated:
+    def usage_updated(self, call: CallUsage, session_totals: UsageTotals) -> UsageUpdated:
         return UsageUpdated(
-            seq=self._next(), turn_id=self._turn_id, data=UsageUpdatedData(call=call)
+            seq=self._next(),
+            turn_id=self._turn_id,
+            data=UsageUpdatedData(call=call, session_totals=session_totals),
         )
 
     def turn_completed(self, *, assistant_message_id: uuid.UUID) -> TurnCompleted:

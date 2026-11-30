@@ -10,8 +10,13 @@ from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from typing import Any
 
-from app.llm.adapters.litellm_common import capability_status, fits_context, stream_completion
-from app.llm.contracts import AdapterStreamEvent, CapabilityStatus, LlmRequest
+from app.llm.adapters.litellm_common import (
+    capability_status,
+    fits_context,
+    model_pricing,
+    stream_completion,
+)
+from app.llm.contracts import AdapterStreamEvent, CapabilityStatus, LlmRequest, ModelPricing
 from app.llm.errors import AdapterError, ProviderMismatchError
 
 OPENAI_PROVIDER = "openai"
@@ -44,6 +49,9 @@ class OpenAIAdapter:
 
     def fits_context(self, request: LlmRequest) -> bool | None:
         return fits_context(self.litellm_model(request.model), request)
+
+    def pricing(self, model: str) -> ModelPricing | None:
+        return model_pricing(self.litellm_model(model))
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[AdapterStreamEvent]:
         if request.provider != OPENAI_PROVIDER:
