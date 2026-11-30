@@ -169,6 +169,8 @@ Backend commands, run from the repository root:
 | Migration round trip on a throwaway database (upgrade, no-op upgrade, downgrade base, upgrade, current = head) | `APP_DATABASE_URL=<url> scripts/check-migrations.sh` |
 | Check that every spike lockfile is current (spikes depend on the app; fix with `uv lock` in the spike) | `scripts/check-spike-locks.sh` |
 | Local equivalent of the CI backend, migration and frontend jobs (starts/stops the test database itself) | `scripts/ci-local.sh` |
+| Keyless eval run (fake mode, migrated database; writes `evals/results/`) | `APP_DATABASE_URL=<url> uv run python -m evals run evals/experiments/m01_baseline.yaml` |
+| Live eval run (PAID: needs approval, `--allow-paid`, a key and an interactive `yes`) | `APP_DATABASE_URL=<url> uv run python -m evals run evals/experiments/m01_baseline_baseten_live.yaml --allow-paid` |
 
 Frontend commands, run from `frontend/`:
 

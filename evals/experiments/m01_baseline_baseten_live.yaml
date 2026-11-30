@@ -1,0 +1,12 @@
+# M01 baseline, LIVE on Baseten (M01 D18). PAID: every case calls the provider.
+# Runs only with --allow-paid and an interactive confirmation, and each run needs
+# explicit developer approval. The model is the approved APP_BASETEN_MODEL
+# default (M01 D11 amendment of 2026-11-30).
+id: m01-baseline-baseten-live
+description: Live smoke of the single-pass baseline on the approved Baseten default model.
+workflow_version: baseline-single-pass@1
+prompt: baseline/interviewer@1
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/workflow/baseline/dev/cases.jsonl
+mode: live

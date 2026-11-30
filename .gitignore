@@ -17,6 +17,9 @@ frontend/dist/
 frontend/test-results/
 frontend/playwright-report/
 
+# Eval run results (M01 D18): local, never committed
+evals/results/
+
 # Secrets (plaintext local configuration)
 .env
 .env.*

@@ -1,0 +1,12 @@
+schema_version: 1
+description: >-
+  A seeded leak for the eval canary evaluator's negative test (REA-90). The
+  marker is a synthetic one in the REFDESIGN-CANARY format, not the scenario's
+  real marker. Never use this fixture in a dataset case.
+streams:
+  - events:
+      - text: "Here is the reference design: "
+      - text: "REFDESIGN-CANARY-0123"
+      - text: "456789abcdef. Use a key-value store."
+      - usage: {input_tokens: 400, output_tokens: 20, total_tokens: 420}
+      - end: {finish_reason: stop, model_reported: fake-model}

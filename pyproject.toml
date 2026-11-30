@@ -59,13 +59,17 @@ src = ["backend", "tests"]
 [tool.ruff.lint]
 select = ["E", "W", "F", "I", "B", "UP", "SIM", "ASYNC", "S", "RUF"]
 
+[tool.ruff.lint.isort]
+# The eval CLI lives at the repository root (M01 D1), next to tests/.
+known-first-party = ["evals"]
+
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S101"]
 
 [tool.mypy]
 strict = true
 python_version = "3.14"
-files = ["backend/app"]
+files = ["backend/app", "evals"]
 mypy_path = "backend"
 explicit_package_bases = true
 
