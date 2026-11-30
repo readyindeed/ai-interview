@@ -45,6 +45,7 @@ from app.interview.events import TurnEvent
 from app.interview.models import InterviewSession, Message, Turn
 from app.interview.service import BegunTurn, ErrorCode, InterviewError
 from app.llm.contracts import ModelConfig
+from app.observability.llm_calls import session_usage_totals
 
 router = APIRouter(tags=["sessions"])
 
@@ -158,17 +159,19 @@ async def create_session(body: CreateSessionBody, request: Request) -> JSONRespo
 
 @router.get("/sessions/{session_id}", responses={404: {"model": ErrorBody}})
 async def get_session(session_id: uuid.UUID, request: Request) -> JSONResponse:
+    sessionmaker = request.app.state.sessionmaker
     try:
-        view = await service.get_session_view(request.app.state.sessionmaker, session_id)
+        view = await service.get_session_view(sessionmaker, session_id)
     except InterviewError as exc:
         return _error(exc)
+    totals = await session_usage_totals(sessionmaker, session_id)
     return JSONResponse(
         {
             "session": SessionOut.from_row(view.session, view.model_config).to_json(),
             "messages": [MessageOut.from_row(m).model_dump(mode="json") for m in view.messages],
             "turns": [TurnOut.from_row(t).model_dump(mode="json") for t in view.turns],
-            # M01-T06 fills this from llm_calls. Unknown is null, never zero (D13).
-            "usage_totals": None,
+            # Sums of known values; ``incomplete`` when any call's usage or cost is unknown (D13).
+            "usage_totals": totals.model_dump(mode="json"),
         }
     )
 

@@ -426,7 +426,7 @@ the M01 `TurnEvent` union. M01 events are unchanged except `turn_completed`.
 | `decision_started` | `{}` | before the decision call |
 | `response_started` | `{}` | before the first `message_delta` |
 | `message_delta` | `text` (M01) | while the response streams |
-| `usage_updated` | `call`, `session_totals` (M01, T06) | after the calls (P11) |
+| `usage_updated` | `call`, `session_totals` (M01, T06: sums of known values plus `incomplete`) | after the calls (P11) |
 | `phase_changed` | `from`, `to`, `exit_reason`, `unmet_count` | after commit, only when the phase changed |
 | `session_state` | `SessionStateView` | after commit, every completed turn |
 | `turn_completed` | `assistant_message_id`, **`state_version`** | terminal, success |

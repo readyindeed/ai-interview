@@ -13,7 +13,12 @@ One turn attempt, as ``run_turn`` performs it:
    ``message_delta`` at once.
 5. ``usage_updated`` for every attempt the gateway recorded (retries included),
    after the stream and before the terminal event, so the D8 order holds even
-   when a retried attempt was recorded before the first delta.
+   when a retried attempt was recorded before the first delta. The recorder
+   writes each attempt's ``llm_calls`` row in its own transaction and reads the
+   session totals right after; the event is built only from that committed row
+   (REA-74). If either step fails, the attempt gets no event and the gateway
+   logs ``llm_attempt_record_failed``; a row that did commit stays, and the
+   next totals (event or ``GET``) include it.
 6. Tx2 (``complete_turn``), and only after it returns, ``turn_completed``.
 
 Failure paths:
@@ -37,9 +42,9 @@ stream at any ``yield`` cancels the turn.
 """
 
 import asyncio
-import uuid
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
+from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Literal
@@ -54,6 +59,8 @@ from app.llm.contracts import AttemptRecord, ChatMessage, Correlation, ModelConf
 from app.llm.contracts import TextDelta as LlmTextDelta
 from app.llm.errors import ErrorCode, LlmError
 from app.llm.gateway import GatewayFactory
+from app.observability.llm_calls import UsageTotals, record_llm_call, session_usage_totals
+from app.observability.models import LlmCall
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -91,17 +98,24 @@ def build_messages(
     return messages
 
 
-def _call_usage(record: AttemptRecord) -> CallUsage:
-    usage = record.usage
+@dataclass(frozen=True)
+class _RecordedCall:
+    row: LlmCall
+    session_totals: UsageTotals
+
+
+def _call_usage(row: LlmCall) -> CallUsage:
     return CallUsage(
-        llm_call_id=uuid.uuid4(),
-        input_tokens=usage.input_tokens if usage else None,
-        output_tokens=usage.output_tokens if usage else None,
-        cached_input_tokens=usage.cached_input_tokens if usage else None,
-        reasoning_tokens=usage.reasoning_tokens if usage else None,
-        estimated_cost_usd=None,  # pricing arrives with M01-T06
-        ttft_ms=record.ttft_ms,
-        latency_ms=record.latency_ms,
+        llm_call_id=row.id,
+        input_tokens=row.input_tokens,
+        output_tokens=row.output_tokens,
+        cached_input_tokens=row.cached_input_tokens,
+        reasoning_tokens=row.reasoning_tokens,
+        estimated_cost_usd=None
+        if row.estimated_cost_usd is None
+        else float(row.estimated_cost_usd),
+        ttft_ms=row.ttft_ms,
+        latency_ms=row.latency_ms,
     )
 
 
@@ -123,14 +137,17 @@ async def run_turn(
     turn = begun.turn
     attempt = turn.attempt_count
     events = EventSequencer(turn.id)
-    records: list[AttemptRecord] = []
+    recorded: list[_RecordedCall] = []
 
     async def record(attempt_record: AttemptRecord) -> None:
-        records.append(attempt_record)  # M01-T06 also persists it to llm_calls
+        # Its own transaction (D6): the row stays even if the turn fails.
+        row = await record_llm_call(sessionmaker, attempt_record)
+        totals = await session_usage_totals(sessionmaker, turn.session_id)
+        recorded.append(_RecordedCall(row, totals))
 
     def usage_events() -> list[UsageUpdated]:
-        drained = [events.usage_updated(_call_usage(r)) for r in records]
-        records.clear()
+        drained = [events.usage_updated(_call_usage(r.row), r.session_totals) for r in recorded]
+        recorded.clear()
         return drained
 
     async def record_failure(code: ErrorCode) -> None:

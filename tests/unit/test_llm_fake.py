@@ -1,5 +1,6 @@
 """The scripted fake adapter and its YAML fixtures (M01 D15)."""
 
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -9,6 +10,7 @@ from app.llm.contracts import (
     ChatMessage,
     LlmRequest,
     LlmStreamEvent,
+    ModelPricing,
     PromptRef,
     ProviderChunk,
     StreamEnd,
@@ -18,10 +20,12 @@ from app.llm.contracts import (
 )
 from app.llm.errors import AdapterError, LlmError, ProviderMismatchError
 from app.llm.fake import (
+    FAKE_PRICING_SOURCE,
     FakeLlmAdapter,
     FakePause,
     FakeStream,
     load_stream_fixture,
+    parse_fixture,
     parse_stream_fixture,
 )
 
@@ -150,3 +154,38 @@ def test_a_keepalive_step_becomes_a_provider_chunk() -> None:
     )
     assert isinstance(stream, FakeStream)
     assert stream.steps == (ProviderChunk(), TextDelta(text="a"))
+
+
+def test_a_fixture_without_pricing_is_unpriced() -> None:
+    fixture = parse_fixture({"schema_version": 1, "streams": [{"events": [{"text": "a"}]}]})
+    assert fixture.pricing is None
+
+
+def test_a_fixture_can_price_its_calls_and_says_they_are_fake_prices() -> None:
+    fixture = parse_fixture(
+        {
+            "schema_version": 1,
+            "pricing": {
+                "input_per_token": "7.5e-7",
+                "cached_input_per_token": "7.5e-8",
+                "output_per_token": "4.5e-6",
+            },
+            "streams": [{"events": [{"text": "a"}]}],
+        }
+    )
+    assert fixture.pricing == ModelPricing(
+        input_per_token=Decimal("7.5e-7"),
+        cached_input_per_token=Decimal("7.5e-8"),
+        output_per_token=Decimal("4.5e-6"),
+        source=FAKE_PRICING_SOURCE,
+    )
+    assert FAKE_PRICING_SOURCE == "fake-fixture"
+    assert len(fixture.script) == 1
+
+
+def test_the_fake_adapter_answers_with_its_scripted_pricing() -> None:
+    pricing = ModelPricing(
+        input_per_token=Decimal(1), output_per_token=Decimal(2), source=FAKE_PRICING_SOURCE
+    )
+    assert FakeLlmAdapter("openai", script=[]).pricing("any") is None
+    assert FakeLlmAdapter("openai", script=[], pricing=pricing).pricing("any") == pricing

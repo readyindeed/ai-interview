@@ -38,7 +38,9 @@ import asyncio
 import contextlib
 from collections.abc import AsyncGenerator, Mapping
 from datetime import UTC, datetime
+from decimal import Decimal
 from email.utils import parsedate_to_datetime
+from importlib import metadata
 from typing import Any
 
 import structlog
@@ -61,6 +63,7 @@ from app.llm.contracts import (  # noqa: E402
     CapabilityStatus,
     FinishReason,
     LlmRequest,
+    ModelPricing,
     ProviderChunk,
     StreamEnd,
     TextDelta,
@@ -70,6 +73,9 @@ from app.llm.contracts import (  # noqa: E402
 from app.llm.errors import AdapterError, ErrorCode  # noqa: E402
 
 logger = structlog.get_logger(__name__)
+
+# D13: where a cost estimate's prices come from. Pinned with the litellm version.
+PRICING_SOURCE = f"litellm-local@{metadata.version('litellm')}"
 
 _MESSAGES: dict[ErrorCode, str] = {
     "provider_key_missing": "no API key is configured for this provider",
@@ -332,3 +338,35 @@ def fits_context(model: str, request: LlmRequest) -> bool | None:
             "the local token count for the context check failed", code="internal_error"
         ) from None
     return int(estimate) + request.max_output_tokens <= window
+
+
+def _price(value: Any) -> Decimal | None:
+    """A per-token price from the map: a number, or ``None`` when absent or unusable."""
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return None
+    return Decimal(str(value))
+
+
+def model_pricing(model: str) -> ModelPricing | None:
+    """The model's prices from LiteLLM's local cost map (D13). No network.
+
+    ``None`` (unpriced) when the map does not know the model (``get_model_info``
+    raises) or its input or output price is missing or zero: LiteLLM reports 0.0
+    for prices it does not have, and an unknown price is never treated as free.
+    A missing cached-input price stays ``None``; the cost rule then uses the
+    input price for cached tokens.
+    """
+    try:
+        info = litellm.get_model_info(model)
+    except Exception:
+        return None
+    input_price = _price(info.get("input_cost_per_token"))
+    output_price = _price(info.get("output_cost_per_token"))
+    if not input_price or not output_price:  # None or zero
+        return None
+    return ModelPricing(
+        input_per_token=input_price,
+        output_per_token=output_price,
+        cached_input_per_token=_price(info.get("cache_read_input_token_cost")),
+        source=PRICING_SOURCE,
+    )

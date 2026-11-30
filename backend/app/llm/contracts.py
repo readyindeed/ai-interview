@@ -18,6 +18,7 @@ to reset its chunk timeouts and never passes it on.
 """
 
 from datetime import datetime
+from decimal import Decimal
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -130,6 +131,30 @@ type AdapterStreamEvent = Annotated[
 type AttemptStatus = Literal["succeeded", "failed", "cancelled"]
 
 
+class ModelPricing(_Contract):
+    """A model's prices in USD per token, from a local price table (D13).
+
+    ``source`` names the table, such as ``litellm-local@1.111.0``. A missing
+    cached-input price means the provider's map has none; the input price then
+    applies to cached tokens too.
+    """
+
+    input_per_token: Decimal = Field(ge=0)
+    output_per_token: Decimal = Field(ge=0)
+    cached_input_per_token: Decimal | None = Field(default=None, ge=0)
+    source: str = Field(min_length=1)
+
+
+class CallParams(_Contract):
+    """The non-sensitive parameters of one call (D5): never messages, prompts or keys."""
+
+    max_output_tokens: int = Field(ge=1)
+    stream: bool = True
+    first_chunk_timeout_s: float
+    idle_timeout_s: float
+    total_timeout_s: float
+
+
 class AttemptRecord(_Contract):
     """One provider attempt, as the gateway saw it. Retries are separate records.
 
@@ -147,7 +172,11 @@ class AttemptRecord(_Contract):
     profile: Profile
     prompt_ref: PromptRef
     correlation: Correlation
+    params: CallParams
     usage: Usage | None = None
+    # D13: ``None`` when the model is unpriced or the usage is incomplete; never 0 for unknown.
+    estimated_cost_usd: Decimal | None = None
+    pricing_source: str | None = None
     ttft_ms: float | None = None
     latency_ms: float
     started_at: datetime

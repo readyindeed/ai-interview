@@ -24,7 +24,7 @@ config = context.config
 if config.config_file_name is not None and config.attributes.get("configure_logger", True):
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
-# No ORM models yet, so there is no metadata for autogenerate.
+# Migrations are written by hand (no autogenerate), so no ORM metadata is wired here.
 target_metadata = None
 
 

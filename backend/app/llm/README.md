@@ -16,6 +16,7 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 | `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `fits_context(request)` (D16 pre-check; `None` = unknown window) | yes |
 | `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records. `check_context_fit(request)` raises `context_too_large` before any call (D16). `GatewayFactory` is the type the app builds a gateway per turn attempt with. `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
 | `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
+| `usage.py` | `estimate_cost(usage, pricing)`: the D13 cost rule (REA-74) | no, used by the gateway |
 | `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109) | no |
 | `adapters/litellm_common.py` | The only `import litellm`: streaming loop, exception mapping, capability check, context fit (`token_counter` estimate + `max_output_tokens` ≤ `max_input_tokens`) | no |
 | `adapters/openai.py` | `OpenAIAdapter` on LiteLLM | no |
@@ -75,6 +76,29 @@ one. The adapter therefore reads usage from the provider's own chunks
 (`CustomStreamWrapper.chunks`) and the model from `_provider_response_model`. Both are internal to
 litellm 1.111.0; tests fail if they change. When either is missing the value is unknown (`None`), never
 an estimate. Unknown is not zero.
+
+## Cost estimate (D13, REA-74)
+
+Each adapter answers `pricing(model)` from a local table: the LiteLLM adapters read LiteLLM's local
+cost map (`litellm_common.model_pricing`, no network), the fake returns the prices it was given (a
+fixture's `pricing` section) or none. A model missing from the map, or whose input or output price
+is missing or zero, is **unpriced** (`None`), never free.
+
+The gateway applies `usage.estimate_cost` to every attempt and puts `estimated_cost_usd` and
+`pricing_source` on its `AttemptRecord`:
+
+```
+(input − cached) × input price + cached × cached price + output × output price
+```
+
+Cached tokens are part of `input_tokens` and reasoning tokens part of `output_tokens`, so neither is
+added twice. Without a cached price the input price applies. Any missing count (including cached),
+no usage or no price gives `None`. The result is rounded half up to 6 decimals (`numeric(12,6)`).
+
+Why here and not in the recorder: code outside `app.llm` may import only `contracts`, `errors`,
+`ports` and `gateway`, and only `litellm_common` may import LiteLLM. Why not `litellm.cost_per_token`:
+it can return 0.0 for an unknown model and hides the formula; the explicit rule is testable without
+LiteLLM and works in fake mode, where LiteLLM is never imported.
 
 ## Errors never carry provider text
 

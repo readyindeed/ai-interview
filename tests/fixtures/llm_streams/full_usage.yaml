@@ -1,0 +1,8 @@
+schema_version: 1
+description: One successful answer with full provider usage and a priced model.
+pricing: {input_per_token: "7.5e-7", cached_input_per_token: "7.5e-8", output_per_token: "4.5e-6"}
+streams:
+  - events:
+      - text: "Who are the main users of the URL shortener?"
+      - usage: {input_tokens: 1000, output_tokens: 200, cached_input_tokens: 0, total_tokens: 1200}
+      - end: {finish_reason: stop, model_reported: fake-model-2026-01-01}

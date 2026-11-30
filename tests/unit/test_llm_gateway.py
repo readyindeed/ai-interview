@@ -2,8 +2,10 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from decimal import Decimal
 
 import pytest
+import structlog
 
 from app.config import Settings
 from app.llm.contracts import (
@@ -12,6 +14,7 @@ from app.llm.contracts import (
     LlmRequest,
     LlmStreamEvent,
     ModelConfig,
+    ModelPricing,
     PromptRef,
     ProviderChunk,
     StreamEnd,
@@ -316,6 +319,80 @@ async def test_a_failing_recorder_does_not_fail_the_call() -> None:
     assert (await collect(gateway))[0] == TextDelta(text="ok")
 
 
+PRICING = ModelPricing(
+    input_per_token=Decimal("7.5E-7"),
+    cached_input_per_token=Decimal("7.5E-8"),
+    output_per_token=Decimal("4.5E-6"),
+    source="test-prices",
+)
+FULL_USAGE = Usage(input_tokens=1000, output_tokens=200, cached_input_tokens=400, total_tokens=1200)
+
+
+async def test_a_priced_attempt_records_its_estimated_cost_and_source() -> None:
+    records: list[AttemptRecord] = []
+    adapter = FakeLlmAdapter(
+        "openai", script=[FakeStream.ok("ok", usage=FULL_USAGE)], pricing=PRICING
+    )
+    await collect(make_gateway(adapter, records=records))
+    (record,) = records
+    assert record.estimated_cost_usd == Decimal("0.001380")
+    assert record.pricing_source == "test-prices"
+
+
+async def test_an_unpriced_model_records_no_cost_and_no_source() -> None:
+    records: list[AttemptRecord] = []
+    adapter = FakeLlmAdapter("openai", script=[FakeStream.ok("ok", usage=FULL_USAGE)])
+    await collect(make_gateway(adapter, records=records))
+    (record,) = records
+    assert (record.estimated_cost_usd, record.pricing_source) == (None, None)
+
+
+async def test_an_attempt_without_usage_records_no_cost_even_when_priced() -> None:
+    records: list[AttemptRecord] = []
+    adapter = FakeLlmAdapter(
+        "openai", script=[transient(), FakeStream.ok("ok", usage=FULL_USAGE)], pricing=PRICING
+    )
+    await collect(make_gateway(adapter, records=records))
+    failed, succeeded = records
+    assert (failed.estimated_cost_usd, failed.pricing_source) == (None, None)
+    assert succeeded.estimated_cost_usd == Decimal("0.001380")
+
+
+async def test_a_failing_price_lookup_records_no_cost_and_does_not_fail_the_call() -> None:
+    class BrokenPricing(FakeLlmAdapter):
+        def pricing(self, model: str) -> ModelPricing | None:
+            raise RuntimeError("cost map broken")
+
+    records: list[AttemptRecord] = []
+    adapter = BrokenPricing("openai", script=[FakeStream.ok("ok", usage=FULL_USAGE)])
+    events = await collect(make_gateway(adapter, records=records))
+    assert events[0] == TextDelta(text="ok")
+    (record,) = records
+    assert (record.status, record.estimated_cost_usd, record.pricing_source) == (
+        "succeeded",
+        None,
+        None,
+    )
+
+
+async def test_the_record_carries_the_non_sensitive_call_parameters() -> None:
+    records: list[AttemptRecord] = []
+    adapter = FakeLlmAdapter("openai", script=[FakeStream.ok("ok")])
+    gateway = make_gateway(adapter, records=records)
+    request = gateway.build_request(
+        task="baseline_response", messages=MESSAGES, prompt_ref=PROMPT, max_output_tokens=321
+    )
+    await collect(gateway, request)
+    (record,) = records
+    assert record.params.model_dump() == {
+        "max_output_tokens": 321,
+        "stream": True,
+        "first_chunk_timeout_s": FAST.first_chunk_seconds,
+        "idle_timeout_s": FAST.idle_seconds,
+        "total_timeout_s": FAST.total_seconds,
+    }
+
+
 # --- Factory (D9, D15) -------------------------------------------------------------
 
 
@@ -394,3 +471,57 @@ async def test_keepalive_chunks_reset_the_first_chunk_timer_and_are_not_passed_o
     )
     events = await collect(make_gateway(adapter, timeouts=Timeouts(0.3, 0.3, 10)))
     assert events == [TextDelta(text="hi"), StreamEnd(finish_reason="stop")]
+
+
+async def test_a_recorder_failure_after_the_caller_was_cancelled_is_still_logged() -> None:
+    """The record write outlives a cancelled caller (shield); its failure must not vanish."""
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def slow_then_broken(_: AttemptRecord) -> None:
+        started.set()
+        await release.wait()
+        raise RuntimeError("database down")
+
+    gateway = LlmGateway(
+        "openai",
+        FakeLlmAdapter("openai", script=[FakeStream((TextDelta(text="a"), FakePause(30)))]),
+        model_config=CONFIG,
+        recorder=slow_then_broken,
+    )
+
+    async def consume() -> None:
+        await collect(gateway)
+
+    with structlog.testing.capture_logs() as logs:
+        task = asyncio.create_task(consume())
+        await asyncio.sleep(0.01)
+        task.cancel()
+        await asyncio.wait_for(started.wait(), timeout=2)
+        # A second cancel while the shielded write runs, as Starlette's cancel scope does:
+        # the caller stops waiting and the write goes on alone.
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(task, timeout=2)
+        release.set()
+        for _ in range(50):
+            await asyncio.sleep(0)
+    failures = [log for log in logs if log["event"] == "llm_attempt_record_failed"]
+    assert len(failures) == 1
+    assert failures[0]["attempt"] == 1
+
+
+async def test_a_failing_recorder_is_logged_once() -> None:
+    async def broken(_: AttemptRecord) -> None:
+        raise RuntimeError("database down")
+
+    gateway = LlmGateway(
+        "openai",
+        FakeLlmAdapter("openai", script=[FakeStream.ok("ok")]),
+        model_config=CONFIG,
+        recorder=broken,
+    )
+    with structlog.testing.capture_logs() as logs:
+        await collect(gateway)
+        await asyncio.sleep(0)
+    assert [log["event"] for log in logs].count("llm_attempt_record_failed") == 1

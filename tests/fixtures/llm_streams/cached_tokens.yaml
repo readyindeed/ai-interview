@@ -1,0 +1,13 @@
+schema_version: 1
+description: Part of the input is cached and the output includes reasoning tokens.
+pricing: {input_per_token: "7.5e-7", cached_input_per_token: "7.5e-8", output_per_token: "4.5e-6"}
+streams:
+  - events:
+      - text: "Who are the main users of the URL shortener?"
+      - usage:
+          input_tokens: 1000
+          output_tokens: 200
+          cached_input_tokens: 400
+          reasoning_tokens: 50
+          total_tokens: 1200
+      - end: {finish_reason: stop}

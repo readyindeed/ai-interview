@@ -70,7 +70,14 @@ async def test_create_and_read_a_session(
             "error_code": None,
         }
     ]
-    assert view["usage_totals"] is None  # filled by M01-T06
+    # No calls yet: nothing used, and nothing unknown (REA-74).
+    assert view["usage_totals"] == {
+        "input_tokens": 0,
+        "output_tokens": 0,
+        "cached_input_tokens": 0,
+        "estimated_cost_usd": 0.0,
+        "incomplete": False,
+    }
     # The snapshot (with the reference design) is never part of the response.
     assert "REFDESIGN-CANARY" not in read.text
 
