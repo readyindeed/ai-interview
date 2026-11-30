@@ -13,6 +13,7 @@ from app.llm.gateway import LlmGateway, create_gateway, model_capability
 from app.observability.logging import known_secrets
 from app.settings.credentials import PROVIDERS, CredentialStore
 from tests.conftest import SENTINEL_DATABASE_URL
+from tests.outbound_guard import OutboundGuard
 
 ENV_KEY = "SENTINEL-env-key-aaaaaaaaaaaaaaaaaaaa"
 MEMORY_KEY = "SENTINEL-memory-key-bbbbbbbbbbbbbbbbbb"
@@ -141,6 +142,13 @@ def test_model_capability_for_openai_uses_the_local_model_map() -> None:
     assert model_capability(_settings("litellm"), "openai", "not-a-real-model") == "unverified"
 
 
-def test_model_capability_is_unknown_in_fake_mode_and_for_baseten_until_t10() -> None:
+def test_model_capability_is_unknown_in_fake_mode() -> None:
     assert model_capability(_settings("fake"), "openai", "gpt-5.4-mini") is None
-    assert model_capability(_settings("litellm"), "baseten", "some-model") is None
+    assert model_capability(_settings("fake"), "baseten", "some-model") is None
+
+
+def test_model_capability_of_baseten_models(no_outbound: OutboundGuard) -> None:
+    # REA-76: the Baseten branch reads LiteLLM's local map, like OpenAI's.
+    default = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
+    assert model_capability(_settings("litellm"), "baseten", default) == "verified"
+    assert model_capability(_settings("litellm"), "baseten", "some-model") == "unverified"

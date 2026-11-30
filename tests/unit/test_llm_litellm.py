@@ -1,4 +1,10 @@
-"""The LiteLLM streaming loop and the OpenAI adapter (M01 D9, D10, D13, D19).
+"""The LiteLLM streaming loop and its two adapters, OpenAI and Baseten (M01 D9,
+D10, D13, D19; Baseten REA-76).
+
+Tests that touch an adapter, the wire or the gateway run for both providers
+(``provider`` fixture), as M01-T10 asks: retries, timeouts, ``stream_interrupted``
+and the error mapping must behave the same. Baseten-only behaviour (the L1
+retries workaround, ``reasoning_effort``) is in ``test_llm_baseten.py``.
 
 Two kinds of tests:
 
@@ -13,15 +19,18 @@ documentation address (TEST-NET-3), and the ``no_outbound`` guard blocks it.
 
 import asyncio
 import socket
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
 from contextlib import aclosing
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 import httpx
 import pytest
 
+from app.config import DEFAULT_BASETEN_MODEL
 from app.llm.adapters import litellm_common
+from app.llm.adapters.baseten import BASETEN_API_BASE, BasetenAdapter
 from app.llm.adapters.litellm_common import capability_status, map_exception, stream_completion
 from app.llm.adapters.openai import OPENAI_API_BASE, OpenAIAdapter
 from app.llm.contracts import (
@@ -49,10 +58,56 @@ FAKE_KEY = "sk-test-not-a-real-key-0000000000"  # synthetic
 PROVIDER_MODEL = "gpt-5.4-mini-2026-03-17"
 
 
-def _request(provider: str = "openai") -> LlmRequest:
+type KeyProvider = Callable[[], str | None]
+type Adapter = OpenAIAdapter | BasetenAdapter
+
+
+@dataclass(frozen=True)
+class ProviderCase:
+    """What differs between the two LiteLLM adapters, for parameterized tests."""
+
+    name: str
+    model: str
+    litellm_model: str
+    api_base: str
+    host: str
+    make: Callable[[KeyProvider], Adapter]
+
+    def adapter(self, key: str | None = FAKE_KEY) -> Adapter:
+        return self.make(lambda: key)
+
+    def request(self) -> LlmRequest:
+        return _request(self.name, self.model)
+
+
+OPENAI = ProviderCase(
+    "openai",
+    "gpt-5.4-mini",
+    "openai/gpt-5.4-mini",
+    OPENAI_API_BASE,
+    "api.openai.com",
+    lambda key_provider: OpenAIAdapter(key_provider=key_provider),
+)
+BASETEN = ProviderCase(
+    "baseten",
+    DEFAULT_BASETEN_MODEL,
+    f"baseten/{DEFAULT_BASETEN_MODEL}",
+    BASETEN_API_BASE,
+    "inference.baseten.co",
+    lambda key_provider: BasetenAdapter(key_provider=key_provider),
+)
+
+
+@pytest.fixture(params=[OPENAI, BASETEN], ids=lambda case: case.name)
+def provider(request: pytest.FixtureRequest) -> ProviderCase:
+    case: ProviderCase = request.param
+    return case
+
+
+def _request(provider: str = "openai", model: str = "gpt-5.4-mini") -> LlmRequest:
     return LlmRequest(
         provider=provider,
-        model="gpt-5.4-mini",
+        model=model,
         messages=[ChatMessage(role="user", content="hello")],
         task="baseline_response",
         profile="balanced",
@@ -163,12 +218,14 @@ async def test_litellm_receives_retries_off_an_explicit_key_and_base(
 
 @pytest.mark.parametrize("key", [None, "", "   ", "\t\n"])
 async def test_a_missing_or_blank_key_fails_before_any_call(
-    monkeypatch: pytest.MonkeyPatch, key: str | None
+    monkeypatch: pytest.MonkeyPatch, key: str | None, provider: ProviderCase
 ) -> None:
+    # REA-39 L3: for baseten/ an empty key falls back to OPENAI_API_KEY.
     monkeypatch.setenv("OPENAI_API_KEY", "sk-env-key-must-never-be-used-000000")
+    monkeypatch.setenv("BASETEN_API_KEY", "env-key-must-never-be-used-000000")
     fake = _install(monkeypatch, FakeLiteLLMStream([]))
     with pytest.raises(LlmError) as raised:
-        await _collect(OpenAIAdapter(key_provider=lambda: key).stream(_request()))
+        await _collect(provider.adapter(key).stream(provider.request()))
     assert raised.value.code == "provider_key_missing"
     assert fake.calls == []
 
@@ -182,19 +239,22 @@ async def test_the_common_loop_refuses_a_blank_key_too(monkeypatch: pytest.Monke
     assert fake.calls == []
 
 
-async def test_the_adapter_refuses_another_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_the_adapter_refuses_another_provider(
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
+) -> None:
+    other = BASETEN if provider is OPENAI else OPENAI
     fake = _install(monkeypatch, FakeLiteLLMStream([]))
     with pytest.raises(ProviderMismatchError):
-        await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request("baseten")))
+        await _collect(provider.adapter().stream(other.request()))
     assert fake.calls == []
 
 
 async def test_usage_on_a_final_empty_chunk_gives_one_usage_report(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
 ) -> None:
     chunks = [_chunk("Hel"), _chunk("lo", finish="stop"), _chunk(usage=USAGE)]
     _install(monkeypatch, FakeLiteLLMStream(chunks))
-    events = await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request()))
+    events = await _collect(provider.adapter().stream(provider.request()))
     assert events == [
         TextDelta(text="Hel"),
         TextDelta(text="lo"),
@@ -423,21 +483,24 @@ def test_fits_context_with_the_real_token_counter_runs_offline(no_outbound: Outb
 # --- Through the real LiteLLM, against a loopback fake --------------------------
 
 
-async def _loopback(server: FakeOpenAI) -> list[LlmStreamEvent]:
+async def _loopback(server: FakeOpenAI, case: ProviderCase = OPENAI) -> list[LlmStreamEvent]:
+    """The adapter's own LiteLLM call, model and options, sent to the loopback server."""
+    request = case.request()
     return await _collect(
         stream_completion(
-            model="openai/gpt-5.4-mini",
-            request=_request(),
+            model=case.litellm_model,
+            request=request,
             api_key=FAKE_KEY,
             api_base=server.api_base,
+            options=case.adapter().call_options(request),
         )
     )
 
 
-async def test_loopback_stream_with_provider_usage() -> None:
+async def test_loopback_stream_with_provider_usage(provider: ProviderCase) -> None:
     reply = Reply(chunks=(text_chunk("Hel"), text_chunk("lo"), finish_chunk(), usage_chunk(5, 2)))
     with FakeOpenAI(reply) as server:
-        events = await _loopback(server)
+        events = await _loopback(server, provider)
     assert [e for e in events if isinstance(e, TextDelta)] == [
         TextDelta(text="Hel"),
         TextDelta(text="lo"),
@@ -448,7 +511,9 @@ async def test_loopback_stream_with_provider_usage() -> None:
     assert server.requests[0]["stream_options"] == {"include_usage": True}
 
 
-async def test_loopback_stream_without_provider_usage_reports_none() -> None:
+async def test_loopback_stream_without_provider_usage_reports_none(
+    provider: ProviderCase,
+) -> None:
     """D13, and REA-109 end to end: LiteLLM counts tokens locally here (tiktoken).
 
     On Windows the bundled tokenizer files are CRLF in the wheel; without the
@@ -456,7 +521,7 @@ async def test_loopback_stream_without_provider_usage_reports_none() -> None:
     this test.
     """
     with FakeOpenAI(Reply(chunks=(text_chunk("Hello"), finish_chunk()))) as server:
-        events = await _loopback(server)
+        events = await _loopback(server, provider)
     assert not any(isinstance(e, UsageReport) for e in events)
     assert events[0] == TextDelta(text="Hello")
 
@@ -472,28 +537,40 @@ async def test_loopback_stream_without_provider_usage_reports_none() -> None:
         (error_reply(404, "model_not_found"), "model_not_found"),
     ],
 )
-async def test_loopback_errors_make_exactly_one_http_attempt(reply: Reply, code: str) -> None:
-    """Retries are off in LiteLLM and in the OpenAI SDK: one request, then the mapped error."""
+async def test_loopback_errors_make_exactly_one_http_attempt(
+    reply: Reply, code: str, provider: ProviderCase
+) -> None:
+    """Retries are off in LiteLLM and in the OpenAI SDK: one request, then the mapped error.
+
+    D19 by counting requests, not by reading kwargs: for ``baseten/`` LiteLLM drops
+    ``max_retries=0`` unless it is allowed explicitly (REA-39 L1), and the SDK
+    would then send 3 requests.
+    """
     with (
-        FakeOpenAI(reply, Reply(chunks=(text_chunk("never"),))) as server,
+        FakeOpenAI(reply, Reply(chunks=(text_chunk("never"),)), Reply(chunks=())) as server,
         pytest.raises(LlmError) as raised,
     ):
-        await _loopback(server)
+        await _loopback(server, provider)
     assert len(server.requests) == 1
     assert raised.value.code == code
 
 
-async def test_loopback_retry_after_header_reaches_the_error() -> None:
+async def test_loopback_retry_after_header_reaches_the_error(provider: ProviderCase) -> None:
     reply = error_reply(429, "rate_limit_exceeded", {"retry-after": "2"})
     with FakeOpenAI(reply) as server, pytest.raises(LlmError) as raised:
-        await _loopback(server)
+        await _loopback(server, provider)
     assert raised.value.retry_after == 2.0
 
 
-async def test_a_fake_key_call_goes_only_to_api_openai_com_443(
-    monkeypatch: pytest.MonkeyPatch, no_outbound: OutboundGuard
+async def test_a_fake_key_call_goes_only_to_the_provider_host_443(
+    monkeypatch: pytest.MonkeyPatch, no_outbound: OutboundGuard, provider: ProviderCase
 ) -> None:
-    """D19: the only destination is OpenAI's, and the guard blocks it."""
+    """D19: the only destination is the provider's own host, and the guard blocks it.
+
+    Stray base-URL variables must not redirect the call (REA-39 L3).
+    """
+    monkeypatch.setenv("OPENAI_API_BASE", "http://203.0.113.99:8080/v1")
+    monkeypatch.setenv("BASETEN_API_BASE", "http://203.0.113.99:8080/v1")
     resolved: list[tuple[str, int]] = []
     real_getaddrinfo = socket.getaddrinfo
 
@@ -504,11 +581,10 @@ async def test_a_fake_key_call_goes_only_to_api_openai_com_443(
         return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("203.0.113.10", int(port)))]
 
     monkeypatch.setattr(socket, "getaddrinfo", fake_getaddrinfo)
-    adapter = OpenAIAdapter(key_provider=lambda: FAKE_KEY)
     with pytest.raises(LlmError) as raised:
-        await _collect(adapter.stream(_request()))
+        await _collect(provider.adapter().stream(provider.request()))
     assert raised.value.code == "provider_unavailable"
-    assert set(resolved) == {("api.openai.com", 443)}
+    assert set(resolved) == {(provider.host, 443)}
     assert no_outbound.blocked and all(
         tuple(a)[:2] == ("203.0.113.10", 443) for a in no_outbound.blocked
     )
@@ -524,14 +600,16 @@ def test_litellm_callbacks_stay_empty() -> None:
 # --- Through the gateway: timeouts on provider chunks, usage kept on failure ----
 
 
-def _gateway(records: list[AttemptRecord], timeouts: Timeouts) -> LlmGateway:
+def _gateway(
+    records: list[AttemptRecord], timeouts: Timeouts, case: ProviderCase = OPENAI
+) -> LlmGateway:
     async def recorder(record: AttemptRecord) -> None:
         records.append(record)
 
     return LlmGateway(
-        "openai",
-        OpenAIAdapter(key_provider=lambda: FAKE_KEY),
-        model_config=ModelConfig.single("gpt-5.4-mini"),
+        case.name,
+        case.adapter(),
+        model_config=ModelConfig.single(case.model),
         recorder=recorder,
         timeouts=timeouts,
     )
@@ -546,7 +624,7 @@ def _gateway_request(gateway: LlmGateway) -> LlmRequest:
 
 
 async def test_provider_chunks_without_text_keep_the_first_chunk_timer_fresh(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
 ) -> None:
     """Chunks without text every 50 ms, text after about 650 ms: a 300 ms limit must not fire.
 
@@ -559,7 +637,7 @@ async def test_provider_chunks_without_text_keep_the_first_chunk_timer_fresh(
     _install(monkeypatch, FakeLiteLLMStream(chunks, delay=0.05))
     records: list[AttemptRecord] = []
     gateway = _gateway(
-        records, Timeouts(first_chunk_seconds=0.3, idle_seconds=0.3, total_seconds=10)
+        records, Timeouts(first_chunk_seconds=0.3, idle_seconds=0.3, total_seconds=10), provider
     )
     events = [e async for e in gateway.stream(_gateway_request(gateway))]
     assert [e for e in events if isinstance(e, TextDelta)] == [TextDelta(text="hi")]
@@ -567,20 +645,28 @@ async def test_provider_chunks_without_text_keep_the_first_chunk_timer_fresh(
     assert [r.status for r in records] == ["succeeded"]
 
 
-async def test_a_provider_that_goes_silent_still_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_provider_that_goes_silent_still_times_out(
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
+) -> None:
     _install(monkeypatch, FakeLiteLLMStream([_chunk("a")], hang_after=True))
     records: list[AttemptRecord] = []
-    gateway = _gateway(records, Timeouts(first_chunk_seconds=1, idle_seconds=0.05, total_seconds=5))
+    gateway = _gateway(
+        records, Timeouts(first_chunk_seconds=1, idle_seconds=0.05, total_seconds=5), provider
+    )
     with pytest.raises(LlmError) as raised:
         _ = [e async for e in gateway.stream(_gateway_request(gateway))]
     assert raised.value.code == "provider_timeout"
 
 
-async def test_usage_received_before_a_failure_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
-    chunks = [_chunk("a"), _chunk(usage=USAGE), litellm.APIConnectionError("boom", "openai", "m")]
+async def test_usage_received_before_a_failure_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
+) -> None:
+    """A failure after text is ``stream_interrupted``, and the usage so far is kept."""
+    error = litellm.APIConnectionError("boom", provider.name, "m")
+    chunks = [_chunk("a"), _chunk(usage=USAGE), error]
     _install(monkeypatch, FakeLiteLLMStream(chunks))
     records: list[AttemptRecord] = []
-    gateway = _gateway(records, Timeouts())
+    gateway = _gateway(records, Timeouts(), provider)
     with pytest.raises(LlmError, match="interrupted"):
         _ = [e async for e in gateway.stream(_gateway_request(gateway))]
     (record,) = records
@@ -588,12 +674,14 @@ async def test_usage_received_before_a_failure_is_recorded(monkeypatch: pytest.M
     assert record.usage == Usage(input_tokens=7, output_tokens=2, total_tokens=9)
 
 
-async def test_usage_received_before_a_cancel_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_usage_received_before_a_cancel_is_recorded(
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
+) -> None:
     """Usage rides on the chunk with the last text; the consumer is cancelled at that text."""
     chunks = [_chunk("a"), _chunk("b", usage=USAGE)]
     _install(monkeypatch, FakeLiteLLMStream(chunks, hang_after=True))
     records: list[AttemptRecord] = []
-    gateway = _gateway(records, Timeouts())
+    gateway = _gateway(records, Timeouts(), provider)
     reached_b = asyncio.Event()
 
     async def consume() -> None:
@@ -612,3 +700,42 @@ async def test_usage_received_before_a_cancel_is_recorded(monkeypatch: pytest.Mo
     (record,) = records
     assert record.status == "cancelled"
     assert record.usage == Usage(input_tokens=7, output_tokens=2, total_tokens=9)
+
+
+async def test_the_gateway_retries_a_transient_error_once_per_attempt_on_the_wire(
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
+) -> None:
+    """D10 end to end: a 503 before any text is retried by the gateway only. The
+    wire sees exactly 2 requests (1 failed + 1 retry), not 3 per attempt from the
+    SDK (REA-39 L1 for baseten)."""
+    adapter_module = "app.llm.adapters.openai" if provider is OPENAI else "app.llm.adapters.baseten"
+    base_name = "OPENAI_API_BASE" if provider is OPENAI else "BASETEN_API_BASE"
+    with FakeOpenAI(
+        error_reply(503, "overloaded"),
+        Reply(chunks=(text_chunk("ok"), finish_chunk())),
+        Reply(chunks=(text_chunk("never"), finish_chunk())),
+    ) as server:
+        monkeypatch.setattr(f"{adapter_module}.{base_name}", server.api_base)
+        records: list[AttemptRecord] = []
+        gateway = LlmGateway(
+            provider.name,
+            provider.adapter(),
+            model_config=ModelConfig.single(provider.model),
+            recorder=_append_to(records),
+            sleep=_no_sleep,
+        )
+        events = [e async for e in gateway.stream(_gateway_request(gateway))]
+    assert len(server.requests) == 2
+    assert [e for e in events if isinstance(e, TextDelta)] == [TextDelta(text="ok")]
+    assert [(r.attempt, r.status) for r in records] == [(1, "failed"), (2, "succeeded")]
+
+
+def _append_to(records: list[AttemptRecord]) -> Callable[[AttemptRecord], Any]:
+    async def recorder(record: AttemptRecord) -> None:
+        records.append(record)
+
+    return recorder
+
+
+async def _no_sleep(seconds: float) -> None:
+    return None

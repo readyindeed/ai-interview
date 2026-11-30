@@ -11,6 +11,9 @@ Environment = Literal["production", "development"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
 
 DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
+# M01 D11: the Baseten Model API model, from the REA-39 spike; approved by the
+# developer on 2026-11-30 (REA-76).
+DEFAULT_BASETEN_MODEL = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 PRODUCTION_ORIGINS = ("http://127.0.0.1:8000", "http://localhost:8000")
 DEVELOPMENT_ORIGINS = ("http://127.0.0.1:5173", "http://localhost:5173")
 
@@ -49,24 +52,33 @@ class Settings(BaseSettings):
     # (memory only) takes precedence; see ``app.settings.credentials``.
     openai_api_key: SecretStr | None = None
     baseten_api_key: SecretStr | None = None
-    # No default until the REA-39 recommendation is approved (M01-T09/T10).
-    baseten_model: str | None = Field(default=None, min_length=1)
+    # M01 D11: the model for all three profiles of a Baseten session. ``None``
+    # (only possible in code) means not configured: session creation answers 409.
+    baseten_model: str | None = Field(default=DEFAULT_BASETEN_MODEL, min_length=1)
 
     def model_for(self, provider: str) -> str | None:
-        """The configured model of a provider; ``None`` when it has none (Baseten
-        until REA-39 is approved)."""
+        """The configured model of a provider; ``None`` when it has none."""
         if provider == "openai":
             return self.openai_model
         if provider == "baseten":
             return self.baseten_model
         raise ValueError(f"unknown provider {provider!r}")
 
-    @field_validator("openai_api_key", "baseten_api_key", "baseten_model", mode="before")
+    @field_validator("openai_api_key", "baseten_api_key", mode="before")
     @classmethod
     def _blank_is_unset(cls, value: object) -> object:
         """``.env.example`` has empty placeholders, and Compose passes them on as ``""``."""
         if isinstance(value, str) and not value.strip():
             return None
+        return value
+
+    @field_validator("baseten_model", mode="before")
+    @classmethod
+    def _blank_is_default(cls, value: object) -> object:
+        """An empty ``APP_BASETEN_MODEL`` (the ``.env.example`` placeholder) means
+        the default model, as an unset one does."""
+        if isinstance(value, str) and not value.strip():
+            return DEFAULT_BASETEN_MODEL
         return value
 
     @field_validator("allowed_hosts", "allowed_origins")

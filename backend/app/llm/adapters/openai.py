@@ -8,6 +8,7 @@ fixed to OpenAI's, so an ``OPENAI_API_BASE`` variable cannot redirect requests.
 
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
+from typing import Any
 
 from app.llm.adapters.litellm_common import capability_status, fits_context, stream_completion
 from app.llm.contracts import AdapterStreamEvent, CapabilityStatus, LlmRequest
@@ -33,6 +34,11 @@ class OpenAIAdapter:
     def litellm_model(model: str) -> str:
         return f"{OPENAI_PROVIDER}/{model}"
 
+    @staticmethod
+    def call_options(request: LlmRequest) -> dict[str, Any]:
+        """No OpenAI-specific LiteLLM arguments (``BasetenAdapter`` has some)."""
+        return {}
+
     def capability_status(self, model: str) -> CapabilityStatus:
         return capability_status(self.litellm_model(model))
 
@@ -53,6 +59,7 @@ class OpenAIAdapter:
                 request=request,
                 api_key=key,
                 api_base=OPENAI_API_BASE,
+                options=self.call_options(request),
             )
         ) as events:
             async for event in events:

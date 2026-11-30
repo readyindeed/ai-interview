@@ -3,13 +3,15 @@
 Task: [REA-39 · M01-T09](https://linear.app/ready-indeed/issue/REA-39/m01-t09-baseten-model-eligibility-spike).
 Decisions: M01 Technical Decisions D2, D9, D10, D11, D12, D13; M00 D1 and D10. Run on 2026-11-29.
 
-**Status: recommendation pending human approval.** T10 must not set `APP_BASETEN_MODEL` until a
-human approves the default below.
+**Status: approved on 2026-11-30 (REA-76).** The developer approved the default model below and
+`reasoning_effort="none"` for the Baseten `baseline_response` task; findings L1–L5 are recorded in
+the M01 Technical Decisions document (D11 amendment, D19a). Only the live run of the default model is
+still pending; it needs its own approval for a paid run.
 
 ## Summary
 
-- **Recommended `APP_BASETEN_MODEL` default: `deepseek-ai/DeepSeek-V4.1-Flash-1017`.** Pending approval. Its
-  own live run is also pending. See "Recommendation".
+- **`APP_BASETEN_MODEL` default: `deepseek-ai/DeepSeek-V4.1-Flash-1017`.** Approved on 2026-11-30 and set
+  in REA-76. Its own live run is still pending. See "Recommendation".
 - **Every DeepSeek and GLM model on the Model API is eligible for M01.** Every one streams and is priced in
   LiteLLM 1.111.0's local map. Four of them are retired on 2026-12-18, so they cannot be the default.
 - **One paid run took place, with explicit approval:** 4 calls to `deepseek-ai/DeepSeek-V4-Flash-0731`, about
@@ -214,7 +216,7 @@ The following was also verified:
 - The run above used `tool_choice="auto"` and predates two fields: `tool_choice` and `usage_source`. Every row
   in later results files records both.
 
-## Recommendation (pending approval)
+## Recommendation (approved on 2026-11-30)
 
 **`APP_BASETEN_MODEL = deepseek-ai/DeepSeek-V4.1-Flash-1017`**, for all three profiles (D11: one model per
 provider by default).
@@ -241,27 +243,25 @@ Alternatives:
 
 No answer-quality comparison was made. The M01 baseline eval decides quality.
 
-Adjustments for T10, also pending approval:
+Adjustments for T10, approved on 2026-11-30 and implemented in REA-76:
 
 1. **Timeouts: no change.** The first chunk arrived in 0.3–1.2 s, against a 45 s limit.
 2. **`max_output_tokens=1024`: keep it.** Short calls used at most 175 output tokens, 112 of them reasoning.
    Longer interview contexts may reason more; that is unmeasured.
-3. **`reasoning_effort="none"` for the Baseten `baseline_response` task (proposal).** In the live run it cut
+3. **`reasoning_effort="none"` for the Baseten `baseline_response` task (approved).** In the live run it cut
    the first chunk from 1205 to 305 ms and the output from 125 to 30 tokens. It also removes the risk that
    reasoning exhausts the budget.
-   - It changes D11, which says not to send `reasoning_effort` in M01. That rule was written for OpenAI.
-     Applying this to Baseten needs approval.
-   - Without it, T10 must handle L5 (a stream with reasoning and no text).
+   - It amends D11, which says not to send `reasoning_effort` in M01. That rule still applies to OpenAI.
+   - Reasoning-only streams (L5) are still handled: they end the turn with an error, not an empty reply.
 4. **L1 workaround** `allowed_openai_params=["max_retries"]` on every Baseten call, plus an attempt-counting
    test.
 5. **L3 guards:** refuse an empty key, and always pass `api_key` and `api_base` explicitly.
 
 ## Open items
 
-- **Human approval is needed for:**
-  - the default model;
-  - adjustment 3 (`reasoning_effort="none"`);
-  - recording L1–L5 in the M01 Technical Decisions document (D9, D10, D19).
+- ~~**Human approval is needed for:** the default model; adjustment 3 (`reasoning_effort="none"`);
+  recording L1–L5 in the M01 Technical Decisions document.~~ All approved on 2026-11-30 (REA-76); L1–L5 are
+  in D19a.
 - **A live run of the recommended model (`DeepSeek-V4.1-Flash-1017`)** has not happened. That includes a
   forced tool call. It needs its own approval.
 - **Unverified:**

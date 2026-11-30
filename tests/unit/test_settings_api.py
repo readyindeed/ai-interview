@@ -86,13 +86,17 @@ async def test_status_without_keys() -> None:
             "provider": "baseten",
             "key_configured": False,
             "key_source": None,
-            "models": None,
+            "models": {
+                "fast": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                "balanced": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+                "quality": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
+            },
             "capability_status": None,
         },
     ]
 
 
-async def test_status_reports_env_keys_and_the_capability_of_the_openai_model() -> None:
+async def test_status_reports_env_keys_and_the_capability_of_both_models() -> None:
     settings = _settings(openai_api_key=ENV_KEY, baseten_api_key=ENV_BASETEN_KEY)
     async with serve(_app(settings)) as client:
         status = _by_provider(await client.get("/api/settings/providers"))
@@ -100,7 +104,14 @@ async def test_status_reports_env_keys_and_the_capability_of_the_openai_model() 
     assert status["openai"]["key_configured"] is True
     assert status["openai"]["capability_status"] == "verified"
     assert status["baseten"]["key_source"] == "env"
-    assert status["baseten"]["capability_status"] is None, "no Baseten adapter until M01-T10"
+    assert status["baseten"]["capability_status"] == "verified"  # REA-76
+
+
+async def test_baseten_without_a_model_reports_no_models() -> None:
+    async with serve(_app(_settings(baseten_model=None))) as client:
+        status = _by_provider(await client.get("/api/settings/providers"))
+    assert status["baseten"]["models"] is None
+    assert status["baseten"]["capability_status"] is None
 
 
 async def test_baseten_model_is_reported_when_configured() -> None:

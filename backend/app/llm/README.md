@@ -19,6 +19,7 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 | `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109) | no |
 | `adapters/litellm_common.py` | The only `import litellm`: streaming loop, exception mapping, capability check, context fit (`token_counter` estimate + `max_output_tokens` ≤ `max_input_tokens`) | no |
 | `adapters/openai.py` | `OpenAIAdapter` on LiteLLM | no |
+| `adapters/baseten.py` | `BasetenAdapter` on LiteLLM (REA-76): Model API base URL, `baseten/<model>`, `allowed_openai_params=["max_retries"]` (REA-39 L1: otherwise LiteLLM drops `max_retries=0` and the SDK retries twice), `reasoning_effort="none"` for `baseline_response` (D11 amendment) | no |
 | `fake.py` | `FakeLlmAdapter`, scripted, plus the YAML fixture loader | no, only tests and wiring |
 
 `tests/unit/test_llm_boundary.py` enforces the last column. It also forbids provider SDK imports

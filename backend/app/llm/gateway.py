@@ -39,6 +39,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import TYPE_CHECKING
 
 import structlog
 
@@ -66,6 +67,10 @@ from app.llm.fake import FakeLlmAdapter, ScriptEntry, demo_script
 from app.llm.ports import LlmAdapter
 from app.llm.profiles import profile_for
 from app.llm.retry import RetryPolicy
+
+if TYPE_CHECKING:  # the adapters import LiteLLM; only their types are needed here
+    from app.llm.adapters.baseten import BasetenAdapter
+    from app.llm.adapters.openai import OpenAIAdapter
 
 logger = structlog.get_logger(__name__)
 
@@ -328,21 +333,29 @@ def create_gateway(
     if settings.llm_adapter == "fake":
         script = demo_script() if fake_script is None else fake_script
         adapter = FakeLlmAdapter(provider, script=script)
-    elif provider == "openai":
-        # Imported here, so fake mode and code that never calls a provider do not load LiteLLM.
+    else:
+        adapter = _litellm_adapter(provider, key_provider)
+    return LlmGateway(provider, adapter, model_config=model_config, recorder=recorder)
+
+
+def _litellm_adapter(provider: str, key_provider: KeyProvider) -> OpenAIAdapter | BasetenAdapter:
+    """The LiteLLM adapter of a supported provider.
+
+    Imported here, so fake mode and code that never calls a provider do not load LiteLLM.
+    """
+    if provider == "openai":
         from app.llm.adapters.openai import OpenAIAdapter
 
-        adapter = OpenAIAdapter(key_provider=key_provider)
-    else:
-        raise ValueError(f"no LiteLLM adapter for provider {provider!r} yet (Baseten: M01-T10)")
-    return LlmGateway(provider, adapter, model_config=model_config, recorder=recorder)
+        return OpenAIAdapter(key_provider=key_provider)
+    from app.llm.adapters.baseten import BasetenAdapter
+
+    return BasetenAdapter(key_provider=key_provider)
 
 
 def model_capability(settings: Settings, provider: str, model: str) -> CapabilityStatus | None:
     """What the settings page shows for a model: ``verified``, ``unverified`` or unknown.
 
-    ``None`` when no check exists: in fake mode (LiteLLM is not loaded) and for
-    providers without an adapter yet (Baseten until M01-T10). The check reads
+    ``None`` when no check exists: in fake mode (LiteLLM is not loaded). The check reads
     LiteLLM's local model map and makes no network call. The first call imports
     LiteLLM, which takes seconds; callers on the event loop run it in a thread.
 
@@ -351,12 +364,10 @@ def model_capability(settings: Settings, provider: str, model: str) -> Capabilit
     """
     if provider not in SUPPORTED_PROVIDERS:
         raise ValueError(f"unsupported provider {provider!r}")
-    if settings.llm_adapter == "fake" or provider != "openai":
+    if settings.llm_adapter == "fake":
         return None
-    from app.llm.adapters.openai import OpenAIAdapter
-
     try:
         # No key is needed: the check never calls the provider.
-        return OpenAIAdapter(key_provider=lambda: None).capability_status(model)
+        return _litellm_adapter(provider, lambda: None).capability_status(model)
     except LlmError:
         return "unverified"
