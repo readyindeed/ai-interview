@@ -34,11 +34,12 @@ APP_BASETEN_API_KEY=... uv run --locked python -m spike.live_probe --allow-paid 
 
 - It needs `--allow-paid`, `APP_BASETEN_API_KEY` (never `BASETEN_API_KEY`) and an interactive `yes`.
   Before you type `yes`, it shows the models and the number of calls.
-- It makes 4 short calls per model, all with `max_tokens=1024` and a neutral prompt:
+- It makes 5 short calls per model, all with `max_tokens=1024` and a neutral prompt:
   - default reasoning
   - `reasoning_effort="none"`
   - `response_format` JSON schema
   - a forced tool call with `parallel_tool_calls=false`
+  - a strict schema shaped like the M02 decision, with `maxLength` and `maxItems` (REA-16)
 - The results go to `results/` (gitignored). The file holds timings, usage, finish reasons and cost
   estimates only. It never holds answer text, provider error text or the key.
 - Do not paste a key into a command that gets logged. Prefer reading it from a file you control,

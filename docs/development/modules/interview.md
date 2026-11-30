@@ -1,0 +1,573 @@
+# Interview module specification (M02)
+
+**Status: approved by the developer on 2026-11-30 (REA-16).** Every proposal and open question below
+was decided the same day (§13). T02 (REA-17) may start from this document. A later change to it
+needs human approval again, recorded on the issue that makes it.
+
+This document fixes the contracts of the structured interview before any M02 code is written:
+phases, session lifecycle, limits, scenario content, the decision schema, the guards, controlled
+exits, events and REST. It refines the
+[M02 Technical Decisions](https://linear.app/ready-indeed/document/m02-technical-decisions-33448959802a)
+(cited as D1–D15) and does not copy them wholesale. If this document and the decisions document
+disagree, the decisions document wins, and the difference is a bug in this document.
+
+Anything that was **not** in the decisions document is marked **Pn** or **Qn** and is listed again in
+[§13](#13-proposals-and-open-questions) with its decision. All of them were decided on 2026-11-30 and
+recorded in the decisions document.
+
+Names follow M01 where they overlap: `client_turn_id`, `state_version`, and the turn statuses
+`running | completed | failed | cancelled`. There is no `pending`, `succeeded` or `canceled`.
+
+## 1. Where things live
+
+| Concern | Module (owner task) |
+|---|---|
+| `Phase`, `NEXT_PHASE` | `backend/app/interview/domain/phases.py` (T02) |
+| `InterviewDecision`, `ApprovedAction` | `backend/app/interview/domain/decision.py` (T02) |
+| Guards | `backend/app/interview/domain/guards.py` (T02) |
+| `DomainState`, `SessionStateView` | `backend/app/interview/domain/state.py` (T02) |
+| Pause, resume, finish | `backend/app/interview/lifecycle.py` (T02) |
+| Per-turn graph, prompts | `backend/app/interview/workflow/`, `backend/app/prompts/` (T03) |
+| Commit, concurrency, events | `backend/app/interview/` (T04) |
+| Checklists, limits, phase hints in content | `backend/app/content/schemas.py`, `content/scenarios/<id>/` (**done in REA-16**, §5) |
+
+`interview/domain/` is pure Python and Pydantic: no LangGraph, LangChain, LiteLLM, database or
+clock. Time is passed in as an argument.
+
+## 2. Phases (D1)
+
+Seven values of `Phase`, in this order:
+
+| # | `Phase` | Has turns |
+|---|---|---|
+| 1 | `problem_introduction` | yes |
+| 2 | `requirements_clarification` | yes |
+| 3 | `capacity_estimation` | yes |
+| 4 | `high_level_design` | yes |
+| 5 | `deep_dive` | yes |
+| 6 | `tradeoffs_wrapup` | yes |
+| 7 | `completed` | no (terminal) |
+
+`NEXT_PHASE` is the only map of legal transitions:
+
+| From | To |
+|---|---|
+| `problem_introduction` | `requirements_clarification` |
+| `requirements_clarification` | `capacity_estimation` |
+| `capacity_estimation` | `high_level_design` |
+| `high_level_design` | `deep_dive` |
+| `deep_dive` | `tradeoffs_wrapup` |
+| `tradeoffs_wrapup` | `completed` |
+| `completed` | none |
+
+Every other pair is rejected:
+
+- **skipping** (for example `requirements_clarification` → `high_level_design`);
+- **backtracking** (any move to an earlier phase);
+- **staying** through a transition (`X` → `X` is not a transition; staying in a phase writes no
+  `phase_transitions` row);
+- **leaving `completed`**.
+
+A candidate may talk about an earlier topic at any time. That never moves the phase back.
+
+Content configures only the six phases with turns. `content.schemas.INTERVIEW_PHASES` lists them in
+order; T02 builds `Phase` from it plus `completed`, and a test asserts the two agree.
+
+**Early finish is the one exception (Q1/P1, approved 2026-11-30).** Early finish writes a
+`phase_transitions` row (D2, D6), for example `deep_dive` → `completed`, a pair that is not in
+`NEXT_PHASE`. Only the lifecycle service may write it, only with `exit_reason = early_finish`, and
+only to `completed`. The guard never can.
+
+## 3. Session lifecycle (D2)
+
+The lifecycle is separate from the phase.
+
+- `interview_sessions.status`: `active | paused | completed`.
+- `completion_kind`: `full | early_finish | null`. It is `null` until `status = completed`.
+
+| Action | Allowed from `status` | Result | Notes |
+|---|---|---|---|
+| create session (M01) | n/a | `active`, `problem_introduction` | `phase_turn_count = 0`, `active_since = now` |
+| candidate turn (M01 POST, retry) | `active` | stays `active` | §4 counts it, §8 guards it |
+| pause | `active` | `paused` | adds `now - active_since` to `phase_active_ms`, clears `active_since` |
+| resume | `paused` | `active` | sets `active_since = now` |
+| finish (early) | `active`, `paused` | `completed`, `completion_kind = early_finish` | writes a transition with `exit_reason = early_finish` and the unmet items (§9) |
+| full completion | `active`, by a turn | `completed`, `completion_kind = full` | the turn that leaves `tradeoffs_wrapup` (§9) |
+| anything | `completed` | refused | `completed` is final |
+
+Pause, resume and finish each need `expected_state_version`, need no `running` turn, and increment
+`state_version` (D7).
+
+**Completion is not competence.** `completed`, `completion_kind` and every exit reason say how the
+interview ended, never how well the candidate did. Ending an interview makes no LLM call and creates
+no report record (D2). Reports are requested separately in M06.
+
+## 4. Time and limits (D5)
+
+### Defaults
+
+Defaults live in code (T02). They were decided, not measured, and are re-validated after the first
+real sessions.
+
+| Phase | `max_turns` | `soft_target_s` |
+|---|---|---|
+| `problem_introduction` | 3 | 180 |
+| `requirements_clarification` | 8 | 480 |
+| `capacity_estimation` | 6 | 420 |
+| `high_level_design` | 10 | 720 |
+| `deep_dive` | 12 | 900 |
+| `tradeoffs_wrapup` | 6 | 300 |
+
+### Overrides
+
+`scenario.yaml` may override either value per phase: `phases.<id>.max_turns` and
+`phases.<id>.soft_target_s`, both whole numbers ≥ 1 (§5). A value left out means the default. The
+effective limit is read from the session's snapshot, so a content edit never changes a running
+session. `url-shortener` sets no override (approved 2026-11-30).
+
+### Counting turns
+
+- `phase_turn_count` is the number of **completed** turns in the current phase. A failed or cancelled
+  turn does not count. The commit of a completed turn increments it (T04), and a phase change resets
+  it to 0.
+
+**The turn limit counts the current turn (Q2/P2, approved 2026-11-30).** The guard compares
+`phase_turn_count + 1` (this turn included) with `max_turns`. With `max_turns = 3`, the 3rd turn is
+the last one in the phase and its response already moves on. `max_turns` means "at most this many
+candidate turns in the phase". Read literally, D4's `phase_turn_count >= max_turns` would give the
+phase a 4th turn whose only job is to leave.
+
+### Counting time
+
+- Time counts only while `status = active`. Paused time is excluded (D5).
+- `phase_active_ms` holds the active time of the current phase up to the last pause. While active,
+  the live value is `phase_active_ms + (now - active_since)`.
+- A phase change resets `phase_active_ms` to 0 and `phase_started_at` and `active_since` to the
+  commit time.
+
+### Soft targets never close anything
+
+Passing `soft_target_s` only sets `over_soft_target = true`, in the decision context and in
+`SessionStateView`. It never ends a phase or a session.
+
+**No time-driven forced closure exists.** Nothing ends, pauses or advances a session because time
+passed: not a soft target, not an idle timer, not a browser disconnect, not a server restart. A
+disconnect cancels the running turn (M01). The session stays `active`, and its clock keeps running
+until the candidate pauses or finishes. The only ways a phase ends are the four exit reasons in §9.
+The only ways a session ends are full completion and the Finish control.
+
+## 5. Scenario content (done in REA-16)
+
+### Phase configuration in `scenario.yaml`
+
+`scenario.yaml` is now `schema_version: 2`. Version 1 files are refused at startup. It gains
+`phases`, with exactly the six phases that have turns:
+
+```yaml
+phases:
+  requirements_clarification:
+    checklist:
+      - id: core-functions          # slug, unique across all phases of the scenario
+        label: Names the core functions, creating a short link and redirecting from it
+        required: true              # YAML boolean; required items decide coverage_met
+      - id: scope-decisions
+        label: Decides which optional features are in or out of scope
+        required: true
+    max_turns: 6                    # optional override of the D5 default
+    soft_target_s: 360              # optional override of the D5 default, in seconds
+  # ... the other five phases
+```
+
+Rules, enforced by the Pydantic content models (frozen, strict, `extra="forbid"`):
+
+- `phases` has all six phase ids and no other key (no `completed`).
+- A checklist has at least one item, and **at least one `required: true`** item (approved
+  2026-11-30). Without one, "every required item is met" would hold at once.
+- Item ids are slugs, unique across the whole scenario: coverage, evidence and unmet lists name items
+  by id alone.
+- `label` is non-blank text. Labels are for the decision prompt and for M06. Candidates do not see
+  them during the interview (the stepper shows phases only).
+- `max_turns` and `soft_target_s` are whole numbers ≥ 1, or absent.
+
+**Coverage is about phase transition, not performance scoring.** A checklist says when a phase has
+covered enough to move on. It is not a rubric, and a `met` item is not a score. Valid alternative
+designs must still be able to meet items, so labels describe topics ("chooses a data store that fits
+the access pattern"), not one right answer.
+
+### Phase hints in `hints.yaml`
+
+Every hint names the one phase it may be given in:
+
+```yaml
+hints:
+  - id: ask-about-scale
+    phase: capacity_estimation
+    text: Before choosing components, how many links are created and opened per day?
+```
+
+- `phase` is one of the six phase ids. A hint for an unknown phase fails startup.
+- Hint ids stay unique per file. `Hints.for_phase(phase)` returns that phase's hints in file order.
+- A phase may list any number of hints. The guard gives at most 2 per phase (§8).
+
+### `url-shortener`
+
+`url-shortener` is now version 2. It has a checklist for every phase (1–5 required items each) and 1–2
+hints per phase, 11 hints in total. It uses the D5 defaults. The content is in
+`content/scenarios/url-shortener/scenario.yaml` and `hints.yaml`.
+
+### Snapshot version 2 and older sessions
+
+The session snapshot (`ScenarioSnapshot`, M01) is now `snapshot_schema_version: 2`. It carries the
+phases and the hint phases, because `scenario` and `hints` are snapshotted whole.
+
+Sessions created before REA-16 have version 1 snapshots without checklists. Approved on 2026-11-30:
+
+- the stored snapshot is never rewritten;
+- the session stays readable (`GET /api/sessions/{id}` still returns its transcript);
+- a new turn or a retry answers **409 `session_outdated`** before anything is stored. This is done in
+  REA-16, for the M01 turn and retry endpoints.
+
+The M02 endpoints answer `session_outdated` the same way: pause, resume, finish and `GET /state`
+(§11; P3, approved 2026-11-30).
+
+## 6. Coverage and domain state
+
+`interview_sessions.domain_state` (JSONB, `state.v1`, D6):
+
+```json
+{
+  "schema_version": "state.v1",
+  "coverage": {"requirements_clarification": {"core-functions": "met", "scope-decisions": "partial"}},
+  "hints_used": {"requirements_clarification": 1}
+}
+```
+
+- Statuses are `not_met < partial < met`. An item that is absent counts as `not_met`.
+- Coverage is kept per phase. A phase's coverage never changes after the phase is left.
+- `hints_used[phase]` counts the hints approved in that phase. It is also the index of the next hint
+  to give (§8).
+- A phase's **unmet items** are its required item ids whose status is not `met`, in checklist order.
+
+## 7. Decision schema `InterviewDecision` (D3)
+
+`schema_version = "decision.v1"`. One structured call per turn (task `decision`, profile Fast, D8).
+
+| Field | Type | Limits |
+|---|---|---|
+| `intent` | `answer \| candidate_question \| hint_request \| move_on_request \| finish_request \| off_topic \| prompt_injection \| unclear` | |
+| `proposed_action` | `ask_question \| answer_clarification \| give_hint \| redirect \| advance_phase` | |
+| `coverage_updates` | list of `CoverageUpdate` | may be empty |
+| `focus_item_id` | string or `null` | |
+| `hint_level` | `0 \| 1 \| 2` | |
+| `assessment_note` | string | at most 300 characters; stored, never shown to the candidate |
+| `response_brief` | string | at most 500 characters |
+
+`CoverageUpdate`: `item_id` (string), `status` (`met | partial | not_met`), `evidence_message_ids`
+(list of message UUIDs as strings, may be empty).
+
+List limits (Q3, approved 2026-11-30; not in D3): at most **20** `coverage_updates`, and at most **10**
+`evidence_message_ids` per update.
+
+Strict JSON schema rules:
+
+- every field is required; an optional value is `null`, never a missing key;
+- `additionalProperties: false` at every level;
+- enums are closed;
+- **no reasoning or chain-of-thought field**. The model's hidden reasoning is never requested or
+  stored.
+
+Output that fails Pydantic parsing fails the turn with `decision_invalid`, `retryable = true`. There
+is no repair call and no fallback action (D9). Output that parses but is wrong is the guards' job
+(§8).
+
+**Limits are enforced, then measured (Q3/P4, approved 2026-11-30).** All limits (300, 500, 20, 10)
+are in the Pydantic model and are also sent in the JSON schema (`maxLength`, `maxItems`). An overrun
+fails parsing, so the turn fails with `decision_invalid`; nothing is truncated. It is unverified
+whether OpenAI and Baseten strict schemas enforce `maxLength` and `maxItems`: the 2026-11-30 Baseten
+run stayed inside them on its own. T08 measures how often a limit fails a turn before anything
+changes.
+
+## 8. Guards (D4)
+
+`guard(decision, state, snapshot, now) -> (ApprovedAction, guard_adjustments)`: a pure function.
+Every change the guard makes is recorded as `{rule, original, applied}`. `original` and `applied` are
+JSON values: an action name, a status, an item id or `null`.
+
+### Inputs
+
+- the parsed `InterviewDecision`;
+- the domain state: `current_phase`, `phase_turn_count`, `domain_state`, the effective limits and
+  `over_soft_target`;
+- the scenario snapshot: the current phase's checklist and hints;
+- the ids of this session's **candidate messages in the current phase**. A message is in the current
+  phase when its turn's `phase_at_start` equals `current_phase`. This turn's own candidate message
+  counts: it was stored in Tx1, before the decision.
+
+### Order and rules
+
+The guard runs in this order (P6, approved 2026-11-30; D4 lists the rules but not their order).
+
+**A. Coverage updates**
+
+| Rule (`rule`) | Condition | Applied |
+|---|---|---|
+| `untrusted_intent_coverage` | `intent` is `prompt_injection` or `off_topic` | every update dropped (T05: these intents never change coverage) |
+| `unknown_item` | `item_id` is not in the **current** phase's checklist | update dropped |
+| `invalid_evidence` | an evidence id is not a candidate message of this session in the current phase | that id dropped (T05) |
+| `met_without_evidence` | `status = met` with no valid evidence id left | status becomes `partial` |
+| `coverage_regression` | the new status is lower than the item's **working status** (below) | update dropped |
+
+Coverage is monotonic on the full order `not_met < partial < met` (Q4/P7, approved 2026-11-30). This
+keeps `partial` from falling back to `not_met`, not only `met` from regressing.
+
+**Repeated updates for one item** (approved 2026-11-30, REA-16 review). `coverage_updates` may name
+the same `item_id` more than once. The guard processes the updates **in list order**, one at a time,
+each through the four checks above. Each item has a **working status**: it starts as the stored status
+and becomes the status of every update that is accepted. `coverage_regression` compares an update
+with the working status, not with the stored one. So the result for an item is the highest valid
+status among its updates, whatever their order. For example, stored `not_met`, then `met` with valid
+evidence, then `partial`: the result is `met`, and the `partial` update is dropped and recorded as
+`coverage_regression`. An update that only repeats the working status is accepted and changes
+nothing. The surviving updates, in list order, are `ApprovedAction.coverage_updates`; the unmet list
+and `coverage_met` are computed from the final working statuses.
+
+**B. Focus**
+
+| Rule | Condition | Applied |
+|---|---|---|
+| `unknown_focus_item` | `focus_item_id` is not in the current phase's checklist | `null` (P8, approved 2026-11-30; not in D4) |
+
+**C. Action.** The first row that matches decides.
+
+| # | Rule | Condition | Approved action |
+|---|---|---|---|
+| 1 | `turn_limit` | this turn reaches `max_turns` (§4, Q2) | `advance_phase`, `exit_reason = turn_limit`, whatever was proposed |
+| 2 | `move_on_request` | `intent = move_on_request` | `advance_phase`, `exit_reason = candidate_request`, immediately |
+| 3 | `untrusted_intent` | `intent` is `prompt_injection` or `off_topic` | `redirect` |
+| 4 | `finish_request` | `intent = finish_request` | `redirect`; the candidate uses the Finish control |
+| 5 | `advance_not_allowed` | `advance_phase` proposed and a required item is not `met` (after A) | `ask_question` |
+| 6 | (approved) | `advance_phase` proposed and every required item is `met` (after A) | `advance_phase`, `exit_reason = coverage_met` |
+| 7 | `hint_unavailable` | `give_hint` proposed and `hints_used[phase] >= 2`, or the phase has no unused hint | `redirect` |
+| 8 | (approved) | `give_hint` proposed, a hint is available | `give_hint` with the next unused hint (P5) |
+| 9 | (approved) | `ask_question`, `answer_clarification` or `redirect` proposed | as proposed |
+
+An adjustment is recorded whenever the approved action differs from the proposed one, under the rule
+of the row that matched (rows 1–5, 7). Rows 1 and 2 record nothing when the model already proposed
+`advance_phase`.
+
+**The turn limit wins over injection (Q5/P9, approved 2026-11-30).** D4 says injection and off-topic
+"can never advance a phase", and also that the turn limit forces the advance "even when the model did
+not propose it". On the last turn of a phase both hold, and row 1 comes before row 3. The advance comes
+from the backend's count, not from the injected text, and rule A has already dropped that turn's
+coverage updates.
+
+**Hints are given in file order (Q6/P5, approved 2026-11-30).** `hints_used[phase]` is the index of
+the next one. `hint_level` is stored for evals but does not choose the hint in M02. The model never
+picks or writes hint text.
+
+### `ApprovedAction` (P10, approved 2026-11-30)
+
+D4 names `ApprovedAction` but not its fields:
+
+| Field | Type | Notes |
+|---|---|---|
+| `action` | the five action values | after the guard |
+| `exit_reason` | `coverage_met \| candidate_request \| turn_limit \| null` | set only for `advance_phase` |
+| `from_phase`, `to_phase` | `Phase \| null` | set only for `advance_phase`; `to_phase = NEXT_PHASE[from_phase]` |
+| `unmet_item_ids` | list of item ids | set only for `advance_phase`, from coverage after A |
+| `coverage_updates` | list of `CoverageUpdate` | the updates that survived A |
+| `hint_id`, `hint_text` | string or `null` | set only for `give_hint`, copied from the snapshot |
+| `focus_item_id` | string or `null` | after B |
+| `response_brief` | string | the decision's brief, unchanged |
+
+`turns.decision` (JSONB, D6) stores the decision, the `ApprovedAction` and the adjustments together.
+
+### Property
+
+With any parseable decision and any reachable state, the guard's result names either no transition,
+or exactly `current_phase → NEXT_PHASE[current_phase]`. T02 proves this with a property-style test
+over random decisions.
+
+## 9. Controlled exits
+
+A phase ends in one of four ways. Each writes one `phase_transitions` row (D6): `from_phase`,
+`to_phase`, `exit_reason`, `unmet_item_ids`, `coverage_snapshot` (the phase's coverage at exit),
+`turn_id` (`null` for early finish).
+
+| `exit_reason` | Trigger | Written by |
+|---|---|---|
+| `coverage_met` | `advance_phase` proposed, every required item `met` | turn commit (T04) |
+| `candidate_request` | `intent = move_on_request` | turn commit (T04) |
+| `turn_limit` | this turn reaches `max_turns` | turn commit (T04) |
+| `early_finish` | the Finish control | lifecycle service (T02) |
+
+**Every controlled exit records its unmet required items**: the required item ids of the phase being
+left whose status is not `met`, after this turn's coverage updates. For `coverage_met` the list is
+empty by definition. For the other three it may be empty or not. The ids are kept even when the
+session later completes. `phase_changed.unmet_count` is the length of that list.
+
+Leaving `tradeoffs_wrapup` by any of the first three reasons completes the session:
+`status = completed`, `completion_kind = full`, `current_phase = completed`. D2 makes this `full`
+even when the reason is `candidate_request` or `turn_limit`. `full` means "reached the end", not
+"covered everything". That turn's response is the closing reply (§13): no question, no score.
+
+Early finish (from `active` or `paused`): `status = completed`, `completion_kind = early_finish`,
+`current_phase = completed` (Q1, P1), and one row from the phase where the interview stopped, with
+that phase's unmet items. Phases never reached get no row, and their items are not listed as unmet.
+
+## 10. Events (D11)
+
+The envelope stays M01's `{type, seq, turn_id, data}`, with `seq` 1, 2, 3, … per stream. M02 extends
+the M01 `TurnEvent` union. M01 events are unchanged except `turn_completed`.
+
+| Event | Data | When |
+|---|---|---|
+| `turn_started` | `session_id`, `attempt` (M01) | first |
+| `decision_started` | `{}` | before the decision call |
+| `response_started` | `{}` | before the first `message_delta` |
+| `message_delta` | `text` (M01) | while the response streams |
+| `usage_updated` | `call`, `session_totals` (M01, T06) | after the calls (P11) |
+| `phase_changed` | `from`, `to`, `exit_reason`, `unmet_count` | after commit, only when the phase changed |
+| `session_state` | `SessionStateView` | after commit, every completed turn |
+| `turn_completed` | `assistant_message_id`, **`state_version`** | terminal, success |
+| `error` | `code`, `message`, `retryable`, `user_action` (M01) | terminal, failure |
+
+Order of one successful turn:
+
+```
+turn_started → decision_started → response_started → message_delta* → usage_updated*
+            → phase_changed? → session_state → turn_completed
+```
+
+Order of a failed turn, where the failure can come after any step:
+
+```
+turn_started → decision_started? → response_started? → message_delta* → usage_updated* → error
+```
+
+- Exactly one terminal event per stream.
+- `phase_changed` and `session_state` come only after the commit transaction has returned, and never
+  on a failed or cancelled turn.
+- `usage_updated` (P11, approved 2026-11-30; D11 does not place it): usage of every call in the turn
+  (decision and response) is sent after the response stream ends, or before `error`, as in M01. On a
+  decision failure that is before `response_started` would have come.
+- The decision, the assessment note, the response brief and the prompts are never streamed.
+- New error codes in `error.code`: `decision_invalid` (retryable), `model_capability_missing` (not
+  retryable, D9) and `state_conflict` (retryable, D7).
+
+## 11. REST (D12)
+
+All endpoints follow M00 D6 (error body) and D7 (Origin, `X-App-Request`, JSON content type).
+
+| Method and path | Body | Success |
+|---|---|---|
+| `POST /api/sessions/{id}/pause` | `{expected_state_version}` | 200 `SessionStateView` |
+| `POST /api/sessions/{id}/resume` | `{expected_state_version}` | 200 `SessionStateView` |
+| `POST /api/sessions/{id}/finish` | `{expected_state_version, confirm: true}` | 200 `SessionStateView` |
+| `GET /api/sessions/{id}/state` | none | 200 `SessionStateView` |
+
+`confirm` must be the JSON value `true`; anything else is 422 `validation_error`. Unknown body fields
+are 422, as in M01. There is no report route in M02.
+
+### `SessionStateView`
+
+| Field | Type | Meaning |
+|---|---|---|
+| `status` | `active \| paused \| completed` | |
+| `completion_kind` | `full \| early_finish \| null` | |
+| `current_phase` | `Phase` | `completed` once the session ends |
+| `phases` | 6 × `{id, state, exit_reason}` | `state`: `pending \| current \| done`; `exit_reason` from the phase's transition row, else `null` |
+| `phase_turn_count` | int | completed turns in the current phase |
+| `phase_turn_limit` | int or `null` | effective `max_turns`; `null` when completed |
+| `soft_target_s` | int or `null` | effective soft target; `null` when completed |
+| `active_elapsed_s` | int | active seconds in the current phase (P12) |
+| `over_soft_target` | bool | `active_elapsed_s > soft_target_s` |
+| `state_version` | int | for the next lifecycle call |
+
+`phases` lists the six phases with turns; the stepper shows these (T07). After an early finish, the
+phase where the session stopped is `done` with `exit_reason = early_finish`, and later phases stay
+`pending`. No checklist labels or counts are returned.
+
+`active_elapsed_s` (P12, approved 2026-11-30; D12 does not say whose time it is) is the current
+phase's active time (§4), floored to whole seconds, and 0 when completed. That is the value the soft
+target is compared with.
+
+### Error codes
+
+409 codes from D12: `turn_in_progress`, `session_paused`, `session_completed`, `state_conflict`.
+REA-16 adds `session_outdated` (approved 2026-11-30, §5). Checked in this order, and the first match
+answers: `session_not_found` (404), `session_outdated`, `session_completed`, `session_paused`,
+`turn_in_progress`, `state_conflict`.
+
+| Request | `active` | `paused` | `completed` | a turn `running` | stale `expected_state_version` |
+|---|---|---|---|---|---|
+| `POST …/turns` (M01) | runs | `session_paused` | `session_completed` | `turn_in_progress` | n/a |
+| `POST …/turns/{turn_id}/retry` (M01) | runs | `session_paused` | `session_completed` | `turn_in_progress` | n/a |
+| `POST …/pause` | 200 | `session_paused` | `session_completed` | `turn_in_progress` | `state_conflict` |
+| `POST …/resume` | `state_conflict` | 200 | `session_completed` | n/a | `state_conflict` |
+| `POST …/finish` | 200 | 200 | `session_completed` | `turn_in_progress` | `state_conflict` |
+| `GET …/state` | 200 | 200 | 200 | 200 | n/a |
+
+A session with a version 1 snapshot answers `session_outdated` for every row (P3). The M01 turn and
+retry codes (`idempotency_conflict`, `turn_already_completed`, `turn_retry_required`,
+`turn_not_retryable`) still apply after these checks.
+
+Resuming a session that is not paused answers 409 `state_conflict` (Q7/P13, approved 2026-11-30; D12
+has no code for it). The client's view is stale, and the fix is the same: refetch the state.
+
+## 12. Persistence and concurrency (D6, D7)
+
+D6 and D7 are not repeated here. In short:
+
+- migration `0004_interview_state` adds the session phase columns, `domain_state`, the
+  `phase_transitions` table and the turn decision columns. Existing M01 sessions get
+  `problem_introduction`, count 0 and an empty `domain_state`. Their version 1 snapshots still refuse
+  turns (§5).
+- `state_version` and the one-running-turn partial index already exist from M01 and are reused.
+- Turn start and turn commit each take `SELECT … FOR UPDATE` on the session row, in short
+  transactions. Nothing is locked while a model streams. The commit is a compare-and-set on
+  `state_version`; zero rows fails the turn with `state_conflict`.
+- `turns.workflow_version = decision-first@1`.
+
+## 13. Proposals and open questions
+
+All decided by the developer on 2026-11-30 and recorded in the M02 Technical Decisions document.
+
+| Id | Section | Decision |
+|---|---|---|
+| Q1 / P1 | §2, §9 | Early finish moves to `completed` outside `NEXT_PHASE`, as the one exception, only through the lifecycle service |
+| Q2 / P2 | §4 | The turn limit counts the current turn: `phase_turn_count + 1 >= max_turns` |
+| P3 | §5, §11 | `session_outdated` also for pause, resume, finish and `GET /state` |
+| Q3 / P4 | §7 | Limits 300/500 characters, at most 20 updates and 10 evidence ids each; an overrun fails parsing (`decision_invalid`); sent in the schema; measured in T08 |
+| Q6 / P5 | §8 | Hints are given in file order; `hint_level` does not choose the hint |
+| P6 | §8 | Guard order: coverage, then focus, then action; the first matching action row wins |
+| Q4 / P7 | §8 | Coverage never falls on the full order `not_met < partial < met` |
+| P8 | §8 | An unknown `focus_item_id` becomes `null` and is recorded |
+| Q5 / P9 | §8 | The turn limit wins over `prompt_injection` and `off_topic` on a phase's last turn |
+| P10 | §8 | The fields of `ApprovedAction` as listed |
+| P11 | §10 | `usage_updated` of all calls comes after the response stream, or before `error` |
+| P12 | §11 | `active_elapsed_s` is the current phase's active time |
+| Q7 / P13 | §11 | Resume on an active session answers `state_conflict` |
+
+Also decided on 2026-11-30, for later tasks:
+
+- **Structured output on Baseten.** An approved live run (5 calls, about $0.0008) showed strict JSON
+  schema output working on `deepseek-ai/DeepSeek-V4.1-Flash-1017`, including a schema shaped like the
+  decision. Enforcement of `maxLength` / `maxItems` was not shown
+  (`docs/development/experiments/M01-baseten-eligibility.md`, "Paid run 2").
+- **Unverified capability** stays allowed with a logged warning (D9 as written).
+- **langchain-litellm is not used in T03.** The gateway keeps calling LiteLLM directly and gains
+  `invoke_structured`; LangGraph orchestrates the gateway. If T03 finds a real need, it stops and asks.
+- **The response after an advance (T03).** On a turn that advances to another interview phase, the
+  response uses the **next** phase's response rules: it briefly closes the old phase and opens the
+  next one, so the candidate gets the next question in the same reply.
+- **The closing reply (T03; approved 2026-11-30, REA-16 review).** The turn that leaves
+  `tradeoffs_wrapup` for `completed` has no next phase and no phase file for `completed` (D10 lists
+  the six interview phases only). That response uses `response/response.v1.md` with
+  `response/phases/tradeoffs_wrapup.v1.md`; no prompt file is added. When the approved action is
+  `advance_phase` with `to_phase = completed`, the prompt tells the model to close the interview
+  briefly: thank the candidate, summarize neutrally which topics were discussed, and say that the
+  interview has ended. It asks **no** question, gives no score, verdict or judgement of performance,
+  and does not mention unmet items. It is still the normal response call (D8: two calls per turn),
+  streamed as usual. The response brief and the approved action are its only decision input, as for
+  every response (D10).

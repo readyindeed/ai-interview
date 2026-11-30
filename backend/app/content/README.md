@@ -11,7 +11,7 @@ content/scenarios/<id>/  ──load_catalog()──>  Scenario  ──>  Scenari
 
 | Module | Role |
 |---|---|
-| `schemas.py` | Pydantic models for `scenario.yaml`, `rubric.yaml`, `hints.yaml`: frozen, strict, `extra="forbid"` |
+| `schemas.py` | Pydantic models for `scenario.yaml` (with `phases`), `rubric.yaml`, `hints.yaml`: frozen, strict, `extra="forbid"`; `INTERVIEW_PHASES` |
 | `loader.py` | `load_catalog` / `load_scenario`, `content_hash`, `ScenarioCatalog` (`get`, `all`), `ScenarioContentError`, `CANARY_PATTERN` |
 | `projection.py` | `ScenarioSnapshot` (every file), `InterviewProjection` (problem + knowledge), `ReportProjection` (stub) |
 
@@ -23,8 +23,15 @@ return metadata and the problem statement only.
 - Exactly six files: `scenario.yaml`, `problem.md`, `knowledge.md`, `rubric.yaml`, `hints.yaml`,
   `reference-design.md`. A missing or extra file, or a subdirectory, is an error. Hidden entries
   (names starting with `.`, such as `.DS_Store`) are ignored and not hashed.
-- `scenario.yaml` has `schema_version: 1`, and its `id` equals the folder name. `difficulty` is
+- `scenario.yaml` has `schema_version: 2`, and its `id` equals the folder name. `difficulty` is
   `easy`, `medium` or `hard`.
+- `scenario.yaml` has `phases` with exactly the six interview phases (REA-16). Each has a coverage
+  `checklist` of `{id, label, required}` items, at least one of them required, and may override the
+  M02 D5 limits with `max_turns` and `soft_target_s`. Item ids are unique across the scenario. Every
+  hint in `hints.yaml` names its `phase`. The full rules are in
+  [`docs/development/modules/interview.md`](../../../docs/development/modules/interview.md) §5.
+- The session snapshot is `snapshot_schema_version: 2`. A session stored with version 1 keeps its
+  snapshot but takes no new turns (`session_outdated`).
 - YAML is read with `yaml.safe_load` only. Markdown files are UTF-8 and not empty.
 - `content_hash` is sha256 over the sorted file names and bytes. Each file is framed as
   `name NUL length bytes`. Bump `version` in `scenario.yaml` when a change alters meaning.

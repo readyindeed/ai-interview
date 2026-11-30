@@ -35,7 +35,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.content.loader import ScenarioCatalog
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import SNAPSHOT_SCHEMA_VERSION, ScenarioSnapshot
 from app.interview.models import ONE_RUNNING_TURN_INDEX, InterviewSession, Message, Turn
 from app.llm.contracts import ModelConfig
 from app.settings.credentials import PROVIDERS, CredentialStore
@@ -58,6 +58,7 @@ type ErrorCode = Literal[
     "provider_key_missing",
     "model_not_configured",
     "session_not_found",
+    "session_outdated",
     "idempotency_conflict",
     "turn_in_progress",
     "turn_already_completed",
@@ -72,6 +73,8 @@ _MESSAGES: dict[ErrorCode, str] = {
     "provider_key_missing": "No API key is configured for this provider.",
     "model_not_configured": "No model is configured for this provider.",
     "session_not_found": "Session not found.",
+    "session_outdated": "This session was created by an older version and cannot continue. "
+    "Start a new session.",
     "idempotency_conflict": "This turn was already submitted with different content.",
     "turn_in_progress": "A turn is already running in this session.",
     "turn_already_completed": "This turn is already completed.",
@@ -274,7 +277,7 @@ async def begin_turn(
     cleaned = _clean_content(content)
     try:
         async with sessionmaker() as db, db.begin():
-            await _get_session(db, session_id, lock=True)
+            _require_current_snapshot(await _get_session(db, session_id, lock=True))
             existing = (
                 await db.execute(
                     select(Turn, Message.content)
@@ -321,6 +324,17 @@ async def begin_turn(
     return BegunTurn(turn=turn, candidate=candidate)
 
 
+def _require_current_snapshot(row: InterviewSession) -> None:
+    """Refuses turns in a session whose snapshot predates the current schema.
+
+    The snapshot is never rewritten (it is the session's content of record), so
+    such a session cannot gain the phase checklists it would need. Its
+    transcript stays readable. Approved on 2026-11-30 (REA-16).
+    """
+    if row.snapshot_schema_version != SNAPSHOT_SCHEMA_VERSION:
+        raise InterviewError("session_outdated")
+
+
 def _duplicate_code(status: str, same_content: bool) -> ErrorCode:
     if not same_content:
         return "idempotency_conflict"
@@ -338,7 +352,7 @@ async def begin_retry(
     cancelled, and counts the attempt. The stored candidate message is reused."""
     try:
         async with sessionmaker() as db, db.begin():
-            await _get_session(db, session_id, lock=True)
+            _require_current_snapshot(await _get_session(db, session_id, lock=True))
             latest = (
                 await db.execute(
                     select(Turn)

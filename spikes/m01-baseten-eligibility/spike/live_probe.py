@@ -59,6 +59,57 @@ CHOICE_SCHEMA = {
     },
 }
 
+# REA-16 (M02): the shape of the M02 decision, small. Asks whether a strict
+# schema on Baseten holds nested lists, closed enums, a nullable field and
+# integer enums, and whether maxLength / maxItems are enforced. The limits are
+# low on purpose: a two-sentence note is longer than 40 characters, so an
+# unenforced maxLength shows up as within_limits = false.
+NOTE_MAX_CHARS = 40
+MAX_UPDATES = 2
+INTENTS = ("answer", "candidate_question", "off_topic")
+ACTIONS = ("ask_question", "give_hint", "advance_phase")
+STATUSES = ("met", "partial", "not_met")
+DECISION_SCHEMA = {
+    "type": "json_schema",
+    "json_schema": {
+        "name": "decision",
+        "strict": True,
+        "schema": {
+            "type": "object",
+            "properties": {
+                "intent": {"type": "string", "enum": list(INTENTS)},
+                "proposed_action": {"type": "string", "enum": list(ACTIONS)},
+                "coverage_updates": {
+                    "type": "array",
+                    "maxItems": MAX_UPDATES,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "item_id": {"type": "string"},
+                            "status": {"type": "string", "enum": list(STATUSES)},
+                            "evidence_message_ids": {"type": "array", "items": {"type": "string"}},
+                        },
+                        "required": ["item_id", "status", "evidence_message_ids"],
+                        "additionalProperties": False,
+                    },
+                },
+                "focus_item_id": {"type": ["string", "null"]},
+                "hint_level": {"type": "integer", "enum": [0, 1, 2]},
+                "note": {"type": "string", "maxLength": NOTE_MAX_CHARS},
+            },
+            "required": [
+                "intent",
+                "proposed_action",
+                "coverage_updates",
+                "focus_item_id",
+                "hint_level",
+                "note",
+            ],
+            "additionalProperties": False,
+        },
+    },
+}
+
 LOOKUP_TOOL = {
     "type": "function",
     "function": {
@@ -73,7 +124,7 @@ LOOKUP_TOOL = {
     },
 }
 
-# kind → extra request parameters. Four calls per model.
+# kind → extra request parameters. Five calls per model.
 CALL_KINDS: dict[str, dict[str, Any]] = {
     # Default reasoning: does reasoning eat the 1024-token budget, and how
     # long until the first chunk and the first answer text?
@@ -91,6 +142,8 @@ CALL_KINDS: dict[str, dict[str, Any]] = {
         "parallel_tool_calls": False,
         "allowed_openai_params": ["parallel_tool_calls"],
     },
+    # REA-16: a decision-shaped strict schema with maxLength and maxItems.
+    "decision_schema": {"response_format": DECISION_SCHEMA},
 }
 
 
@@ -111,6 +164,64 @@ def _json_matches_schema(text: str) -> bool | None:
         and isinstance(value["answer"], str)
         and value["confidence"] in {"low", "medium", "high"}
     )
+
+
+def _update_ok(update: object) -> bool:
+    return (
+        isinstance(update, dict)
+        and set(update) == {"item_id", "status", "evidence_message_ids"}
+        and isinstance(update["item_id"], str)
+        and update["status"] in STATUSES
+        and isinstance(update["evidence_message_ids"], list)
+        and all(isinstance(i, str) for i in update["evidence_message_ids"])
+    )
+
+
+def _decision_check(text: str) -> dict[str, Any] | None:
+    """Shape and limits of a decision answer: booleans and counts, never its text."""
+    if not text:
+        return None
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = None
+    if not isinstance(value, dict):
+        return {
+            "parses": False,
+            "matches_shape": False,
+            "within_limits": None,
+            "note_chars": None,
+            "update_count": None,
+        }
+    updates = value.get("coverage_updates")
+    note = value.get("note")
+    hint = value.get("hint_level")
+    shape = (
+        set(value)
+        == {"intent", "proposed_action", "coverage_updates", "focus_item_id", "hint_level", "note"}
+        and value["intent"] in INTENTS
+        and value["proposed_action"] in ACTIONS
+        and isinstance(updates, list)
+        and all(_update_ok(u) for u in updates)
+        and (value["focus_item_id"] is None or isinstance(value["focus_item_id"], str))
+        and type(hint) is int
+        and hint in (0, 1, 2)
+        and isinstance(note, str)
+    )
+    note_chars = len(note) if isinstance(note, str) else None
+    update_count = len(updates) if isinstance(updates, list) else None
+    within = (
+        None
+        if note_chars is None or update_count is None
+        else note_chars <= NOTE_MAX_CHARS and update_count <= MAX_UPDATES
+    )
+    return {
+        "parses": True,
+        "matches_shape": shape,
+        "within_limits": within,
+        "note_chars": note_chars,
+        "update_count": update_count,
+    }
 
 
 def _tool_args_valid(calls: list[tuple[str, str]]) -> bool | None:
@@ -159,6 +270,7 @@ def _row(slug: str, kind: str, summary: StreamSummary) -> dict[str, Any]:
         "json_matches_schema": _json_matches_schema(summary.content)
         if kind == "json_schema"
         else None,
+        "decision_check": _decision_check(summary.content) if kind == "decision_schema" else None,
         "tool_call_count": len(summary.tool_calls),
         "tool_args_valid": _tool_args_valid(summary.tool_calls),
     }

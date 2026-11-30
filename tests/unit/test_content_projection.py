@@ -17,7 +17,7 @@ def scenario() -> Scenario:
 
 def test_snapshot_holds_every_file(scenario: Scenario) -> None:
     snapshot = ScenarioSnapshot.from_scenario(scenario)
-    assert snapshot.snapshot_schema_version == 1
+    assert snapshot.snapshot_schema_version == 2  # REA-16: phases and hint phases
     assert snapshot.scenario == scenario.meta
     assert snapshot.content_hash == scenario.content_hash
     assert snapshot.problem_markdown == scenario.problem_markdown
@@ -43,7 +43,9 @@ def test_snapshot_rejects_unknown_fields_and_versions(scenario: Scenario) -> Non
             ScenarioSnapshot.model_validate({**data, "content_hash": bad_hash})
     with pytest.raises(ValidationError):
         ScenarioSnapshot.model_validate({**data, "problem_markdown": "  "})
-    for version in (2, True, 1.0, "1"):
+    # Version 1 (M01, before REA-16) is no longer a valid snapshot: such sessions
+    # are refused new turns with session_outdated (tested in the integration suite).
+    for version in (1, 3, True, 2.0, "2"):
         with pytest.raises(ValidationError):
             ScenarioSnapshot.model_validate({**data, "snapshot_schema_version": version})
 
