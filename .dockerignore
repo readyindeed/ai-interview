@@ -9,5 +9,7 @@ frontend/dist
 *_cache
 **/*_cache
 spikes/
+# Eval tooling and its local results never go into the image (M01 D18).
+evals/
 .idea
 .DS_Store
