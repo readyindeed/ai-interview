@@ -93,9 +93,9 @@ def app_with(test_settings: Settings, gateways: ScriptedGateways) -> FastAPI:
     return create_app(fake_mode(test_settings), gateway_factory=gateways)
 
 
-async def new_session(client: httpx.AsyncClient) -> uuid.UUID:
+async def new_session(client: httpx.AsyncClient, provider: str = "openai") -> uuid.UUID:
     created = await client.post(
-        "/api/sessions", json={"scenario_id": SCENARIO_ID, "provider": "openai"}, headers=MUTATION
+        "/api/sessions", json={"scenario_id": SCENARIO_ID, "provider": provider}, headers=MUTATION
     )
     assert created.status_code == 201
     return uuid.UUID(created.json()["id"])
@@ -695,3 +695,45 @@ async def test_closing_the_route_dependency_cancels_the_turn_at_once(
 
         # No extra event-loop turns: the cancel already ran.
         assert cancelled == [first.turn_id]
+
+
+# --- Baseten sessions (REA-76) -------------------------------------------------------
+
+
+async def test_the_full_turn_flow_with_a_baseten_session(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """The T05 flow (success, interruption, retry) with a ``baseten`` session in
+    fake mode: the session's provider and its frozen Baseten model reach every request."""
+    gateways = ScriptedGateways(
+        [fixture("baseline_ok"), fixture("interrupted"), fixture("baseline_ok")]
+    )
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client, "baseten")
+        ok = parse_sse((await post_turn(client, session_id, "one")).text)
+        failed = parse_sse((await post_turn(client, session_id, "two")).text)
+        retried = parse_sse(
+            (await post_retry(client, session_id, failed[0].payload["turn_id"])).text
+        )
+
+    for events in (ok, failed, retried):
+        assert_well_ordered(events)
+    assert ok[-1].event == "turn_completed"
+    assert failed[-1].payload["data"]["code"] == "stream_interrupted"
+    assert retried[-1].event == "turn_completed"
+    assert retried[0].payload["data"]["attempt"] == 2
+
+    requests = [r for adapter in gateways.adapters for r in adapter.requests]
+    assert {(r.provider, r.model) for r in requests} == {
+        ("baseten", "deepseek-ai/DeepSeek-V4.1-Flash-1017")
+    }
+    assert requests[2].messages == requests[1].messages  # the retry reuses the input
+
+
+async def test_the_default_factory_serves_a_baseten_session_in_fake_mode(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    async with serve(create_app(fake_mode(test_settings))) as client:
+        session_id = await new_session(client, "baseten")
+        events = parse_sse((await post_turn(client, session_id)).text)
+    assert events[-1].event == "turn_completed"

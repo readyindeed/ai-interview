@@ -101,7 +101,12 @@ async def test_create_session_errors(
             409,
             "provider_key_missing",
         ),
-        (fake, {"scenario_id": SCENARIO_ID, "provider": "baseten"}, 409, "model_not_configured"),
+        (
+            fake_mode(test_settings, baseten_model=None),
+            {"scenario_id": SCENARIO_ID, "provider": "baseten"},
+            409,
+            "model_not_configured",
+        ),
     ]
     for settings, body, status, code in cases:
         got_status, got_body = await _post(settings, body)

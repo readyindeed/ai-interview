@@ -377,8 +377,8 @@ def test_litellm_mode_builds_the_openai_adapter() -> None:
     assert (gateway.session_provider, gateway.adapter_name) == ("openai", "litellm")
 
 
-@pytest.mark.parametrize("provider", ["baseten", "anthropic", "fake"])
-def test_litellm_mode_has_no_adapter_for_other_providers_yet(provider: str) -> None:
+@pytest.mark.parametrize("provider", ["anthropic", "fake"])
+def test_litellm_mode_has_no_adapter_for_other_providers(provider: str) -> None:
     with pytest.raises(ValueError, match=provider):
         create_gateway(
             settings=_settings(), provider=provider, model_config=CONFIG, key_provider=lambda: None

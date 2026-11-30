@@ -178,7 +178,14 @@ async def test_baseten_without_a_model_is_not_configured(
     sessionmaker: Maker, test_settings: Settings, catalog: ScenarioCatalog
 ) -> None:
     with pytest.raises(InterviewError) as excinfo:
-        await _new_session(sessionmaker, test_settings, catalog, provider="baseten")
+        await service.create_session(
+            sessionmaker,
+            catalog=catalog,
+            settings=fake_mode(test_settings, baseten_model=None),
+            credentials=_no_keys(),
+            scenario_id=SCENARIO_ID,
+            provider="baseten",
+        )
     assert excinfo.value.code == "model_not_configured"
 
 

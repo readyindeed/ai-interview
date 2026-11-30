@@ -139,10 +139,13 @@ def test_provider_keys_are_read_from_the_environment_and_hidden(
         assert PROVIDER_KEY not in text
 
 
-def test_provider_keys_and_the_baseten_model_default_to_unset(settings: Settings) -> None:
+def test_provider_keys_default_to_unset_and_baseten_has_its_approved_model(
+    settings: Settings,
+) -> None:
     assert settings.openai_api_key is None
     assert settings.baseten_api_key is None
-    assert settings.baseten_model is None, "no default until the REA-39 result is approved"
+    # REA-39 recommendation, approved on 2026-11-30 (REA-76).
+    assert settings.baseten_model == "deepseek-ai/DeepSeek-V4.1-Flash-1017"
 
 
 @pytest.mark.parametrize("value", ["", "   "])
@@ -156,7 +159,7 @@ def test_empty_placeholders_from_env_example_mean_unset(
     settings = get_settings()
     assert settings.openai_api_key is None
     assert settings.baseten_api_key is None
-    assert settings.baseten_model is None
+    assert settings.baseten_model == "deepseek-ai/DeepSeek-V4.1-Flash-1017"  # blank = default
 
 
 def test_validation_error_does_not_echo_a_provider_key(monkeypatch: pytest.MonkeyPatch) -> None:
