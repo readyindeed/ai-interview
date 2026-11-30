@@ -13,6 +13,8 @@
 # behind fails the run. On failure it prints the project's `docker compose logs`.
 #
 # Expects `set -euo pipefail` and the repository root as working directory.
+# A caller may set SMOKE_COMPOSE_FILES (an array of `-f <file>` arguments)
+# before sourcing; scripts/e2e-smoke.sh adds scripts/lib/compose.e2e.yaml.
 
 PROJECT=ready-indeed-smoke
 PORT="${SMOKE_PORT:-18000}"
@@ -38,16 +40,21 @@ EOF
 # Every variable compose.yaml reads. Compose lets a shell variable win over
 # --env-file, so these are removed from its environment: only the generated
 # file decides, whatever the caller's shell exports.
+# The LLM settings matter too: a provider key exported in the caller's shell
+# must never reach the smoke project.
 COMPOSE_VARIABLES=(
   POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
   APP_HOST_PORT APP_ENV APP_LOG_LEVEL APP_ALLOWED_HOSTS APP_ALLOWED_ORIGINS
+  APP_LLM_ADAPTER APP_OPENAI_MODEL APP_OPENAI_API_KEY APP_BASETEN_API_KEY APP_BASETEN_MODEL
 )
 unset_args=()
 for name in "${COMPOSE_VARIABLES[@]}"; do unset_args+=(-u "$name"); done
 
-# Only compose.yaml: a local compose.override.yaml must not change what is tested.
+# Only compose.yaml (plus the caller's SMOKE_COMPOSE_FILES): a local
+# compose.override.yaml must not change what is tested.
+if [ -z "${SMOKE_COMPOSE_FILES+set}" ]; then SMOKE_COMPOSE_FILES=(-f compose.yaml); fi
 compose() {
-  env "${unset_args[@]}" docker compose --project-name "$PROJECT" --env-file "$env_file" -f compose.yaml "$@"
+  env "${unset_args[@]}" docker compose --project-name "$PROJECT" --env-file "$env_file"     "${SMOKE_COMPOSE_FILES[@]}" "$@"
 }
 
 # Lists anything the smoke project still owns; empty output means clean.

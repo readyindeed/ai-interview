@@ -5,7 +5,7 @@ never reads the process environment.
 """
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -21,7 +21,14 @@ from app.content.loader import CONTENT_DIR, ScenarioContentError, load_catalog
 from app.interview import router as interview_router
 from app.interview.service import sweep_running_turns
 from app.llm.contracts import ModelConfig
-from app.llm.gateway import AttemptRecorder, GatewayFactory, LlmGateway, create_gateway
+from app.llm.gateway import (
+    AttemptRecorder,
+    GatewayFactory,
+    LlmGateway,
+    ScriptBook,
+    create_gateway,
+    load_fake_script,
+)
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.observability.middleware import RequestIdMiddleware
 from app.persistence.database import build_engine, build_sessionmaker, safe_url
@@ -81,6 +88,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.scenarios = catalog
     logger.info("content_loaded", scenarios=[s.meta.id for s in catalog.all()])
 
+    # REA-86: a fake script (fake mode only, checked by Settings) is loaded here,
+    # so a broken fixture stops startup instead of failing the first turn.
+    if settings.fake_script is not None:
+        try:
+            book = await asyncio.to_thread(load_fake_script, settings.fake_script)
+        except Exception as exc:
+            logger.error("fake_script_load_failed", error_type=type(exc).__name__)
+            raise
+        app.state.fake_script_book = book
+        logger.warning("fake_script_loaded", streams=len(book))
+
     # Creating the engine does not connect, so startup works while the
     # database is still down; /api/ready reports it instead.
     engine = build_engine(settings)
@@ -104,11 +122,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         logger.info("app_shutdown")
 
 
-def default_gateway_factory(settings: Settings, credentials: CredentialStore) -> GatewayFactory:
+def default_gateway_factory(
+    settings: Settings,
+    credentials: CredentialStore,
+    fake_book: Callable[[], ScriptBook | None] = lambda: None,
+) -> GatewayFactory:
     """One gateway per turn attempt, for the session's provider and frozen models (D9).
 
     The key is read from ``credentials`` on every provider call, so a key
-    entered after the session was created is used by its next turn.
+    entered after the session was created is used by its next turn. In fake
+    mode, ``fake_book`` returns the ``APP_FAKE_SCRIPT`` book once the lifespan
+    has loaded it (REA-86); without one, every turn gets the demo answer.
     """
 
     def build(provider: str, model_config: ModelConfig, recorder: AttemptRecorder) -> LlmGateway:
@@ -118,6 +142,7 @@ def default_gateway_factory(settings: Settings, credentials: CredentialStore) ->
             model_config=model_config,
             key_provider=credentials.key_provider(provider),
             recorder=recorder,
+            fake_script=fake_book(),
         )
 
     return build
@@ -156,8 +181,9 @@ def create_app(
         {"openai": settings.openai_api_key, "baseten": settings.baseten_api_key}
     )
 
+    app.state.fake_script_book = None  # set by the lifespan when APP_FAKE_SCRIPT is given
     app.state.gateway_factory = gateway_factory or default_gateway_factory(
-        settings, app.state.credentials
+        settings, app.state.credentials, lambda: app.state.fake_script_book
     )
 
     install_error_handlers(app)

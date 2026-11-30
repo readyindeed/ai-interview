@@ -140,8 +140,9 @@ jobs:
       - run: npx playwright install --with-deps chromium
         working-directory: frontend
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      # Starts the smoke project (port 18000), runs frontend/e2e/status.spec.ts,
-      # prints the project's logs on failure and removes it with `down -v`.
+      # Starts the smoke project (port 18000) in fake mode with the E2E script
+      # (scripts/lib/compose.e2e.yaml, no keys), runs frontend/e2e/, prints the
+      # project's logs on failure and removes it with `down -v`.
       - run: bash scripts/e2e-smoke.sh
       # The script tears down on exit; this also covers a cancelled run. The
       # password only satisfies compose.yaml's required variable.

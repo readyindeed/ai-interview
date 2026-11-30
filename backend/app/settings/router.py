@@ -39,6 +39,9 @@ class ProviderModels(BaseModel):
 class ProviderStatus(BaseModel):
     provider: str
     key_configured: bool
+    # False in fake mode (APP_LLM_ADAPTER=fake): sessions start without a key,
+    # because no provider is ever called. The UI uses it to enable Start (REA-86).
+    key_required: bool
     key_source: KeySource | None
     models: ProviderModels | None
     capability_status: CapabilityStatus | None
@@ -65,6 +68,7 @@ async def _status(settings: Settings, store: CredentialStore, provider: str) -> 
     return ProviderStatus(
         provider=provider,
         key_configured=source is not None,
+        key_required=settings.llm_adapter != "fake",
         key_source=source,
         models=ProviderModels(**ModelConfig.single(model).model_dump()) if model else None,
         capability_status=capability,

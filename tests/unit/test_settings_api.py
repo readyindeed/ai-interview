@@ -74,6 +74,7 @@ async def test_status_without_keys() -> None:
         {
             "provider": "openai",
             "key_configured": False,
+            "key_required": False,  # fake mode never calls a provider (REA-86)
             "key_source": None,
             "models": {
                 "fast": "gpt-5.4-mini",
@@ -85,6 +86,7 @@ async def test_status_without_keys() -> None:
         {
             "provider": "baseten",
             "key_configured": False,
+            "key_required": False,  # fake mode never calls a provider (REA-86)
             "key_source": None,
             "models": {
                 "fast": "deepseek-ai/DeepSeek-V4.1-Flash-1017",
@@ -105,6 +107,9 @@ async def test_status_reports_env_keys_and_the_capability_of_both_models() -> No
     assert status["openai"]["capability_status"] == "verified"
     assert status["baseten"]["key_source"] == "env"
     assert status["baseten"]["capability_status"] == "verified"  # REA-76
+    # REA-86: real mode needs a key before a session can start.
+    assert status["openai"]["key_required"] is True
+    assert status["baseten"]["key_required"] is True
 
 
 async def test_baseten_without_a_model_reports_no_models() -> None:

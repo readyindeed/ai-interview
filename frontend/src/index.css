@@ -17,10 +17,19 @@ body {
   margin: 0;
 }
 
-.status-page {
-  max-width: 28rem;
-  margin: 4rem auto;
+.app {
+  max-width: 48rem;
+  margin: 2rem auto;
   padding: 0 1rem;
+}
+
+.app-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 1.5rem;
 }
 
 h1 {
@@ -28,21 +37,100 @@ h1 {
   font-size: 1.5rem;
 }
 
-.subtitle {
-  margin: 0.25rem 0 1.5rem;
+h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.125rem;
+}
+
+h3 {
+  margin: 0 0 0.25rem;
+  font-size: 0.875rem;
   color: #59636e;
 }
 
-.indicators {
+.service-status {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.panel,
+.provider,
+.usage,
+.message {
+  margin-bottom: 1rem;
+  padding: 0.75rem 1rem;
+  border: 1px solid #d1d9e0;
+  border-radius: 6px;
+  background-color: #ffffff;
+}
+
+.choice {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+/* Plain text that keeps the line breaks of the original (no Markdown, no HTML). */
+.message-text {
+  margin: 0;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.problem {
+  margin-top: 0.75rem;
+  padding-top: 0.75rem;
+  border-top: 1px solid #d1d9e0;
+}
+
+.message-candidate {
+  background-color: #ddf4ff;
+}
+
+.composer {
   display: grid;
   gap: 0.5rem;
-  margin-bottom: 1.5rem;
+  margin: 1rem 0;
+}
+
+textarea,
+input[type='password'] {
+  padding: 0.5rem;
+  font: inherit;
+  border: 1px solid #d1d9e0;
+  border-radius: 6px;
+}
+
+dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 1rem;
+  margin: 0 0 0.5rem;
+}
+
+dd {
+  margin: 0;
+}
+
+.hint,
+.notice {
+  color: #59636e;
+}
+
+.warning {
+  color: #9a6700;
+}
+
+.error,
+[role='alert'] {
+  color: #d1242f;
 }
 
 .indicator {
   display: flex;
-  justify-content: space-between;
-  padding: 0.75rem 1rem;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem;
   border: 1px solid #d1d9e0;
   border-radius: 6px;
   background-color: #ffffff;

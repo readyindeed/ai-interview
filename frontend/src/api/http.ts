@@ -1,0 +1,201 @@
+// Small HTTP helpers for the backend API.
+//
+// Always call them with a relative `/api/...` path. In development the Vite
+// proxy forwards it to the backend; in production FastAPI serves the page and
+// the API from the same origin. There is deliberately no base URL setting, so
+// the browser never talks to any other host.
+
+export const REQUEST_TIMEOUT_MS = 5000
+
+/**
+ * Sent on every state-changing request. The backend refuses a POST, PUT or
+ * DELETE without it (M00 D7, CSRF protection): a plain cross-site form cannot
+ * set custom headers.
+ */
+export const MUTATION_HEADERS = {
+  Accept: 'application/json',
+  'Content-Type': 'application/json',
+  'X-App-Request': '1',
+} as const
+
+/** `GET /api/health` (M00 D6). Answers 200 without touching the database. */
+export interface HealthResponse {
+  status: 'ok'
+}
+
+/** `GET /api/ready` (M00 D6). 200 with `ready`, otherwise 503 with `not_ready`. */
+export interface ReadinessResponse {
+  status: 'ready' | 'not_ready'
+}
+
+export type ApiErrorKind = 'http' | 'network' | 'timeout' | 'invalid_response'
+
+/** Every failure of these helpers is an `ApiError`, so callers can check `kind`. */
+export class ApiError extends Error {
+  readonly kind: ApiErrorKind
+  /** The HTTP status, only for `kind === 'http'`. */
+  readonly status: number | undefined
+  /** The backend's error code (`{"error": {"code": ...}}`), when it sent one. */
+  readonly code: string | undefined
+
+  constructor(
+    kind: ApiErrorKind,
+    message: string,
+    status?: number,
+    code?: string,
+  ) {
+    super(message)
+    this.name = 'ApiError'
+    this.kind = kind
+    this.status = status
+    this.code = code
+  }
+}
+
+export function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/**
+ * The `ApiError` for a non-2xx response. The backend's error body
+ * (`{"error": {"code", "message"}}`, M00 D6) carries a message written for
+ * users, so it is shown as is; anything else gets a generic message.
+ */
+export async function errorFromResponse(
+  path: string,
+  response: Response,
+): Promise<ApiError> {
+  let body: unknown = null
+  try {
+    body = await response.json()
+  } catch {
+    // Not JSON (a proxy error page, for example): keep the generic message.
+  }
+  const error = isObject(body) ? body.error : undefined
+  if (
+    isObject(error) &&
+    typeof error.code === 'string' &&
+    typeof error.message === 'string'
+  ) {
+    return new ApiError('http', error.message, response.status, error.code)
+  }
+  return new ApiError(
+    'http',
+    `${path} answered ${String(response.status)}`,
+    response.status,
+  )
+}
+
+interface RequestOptions {
+  method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
+  body?: unknown
+  timeoutMs?: number
+}
+
+/**
+ * Send a request and return its parsed JSON body, or `null` for 204.
+ *
+ * Throws `ApiError` on a non-2xx status, a network failure, a body that is not
+ * JSON, or no answer within the timeout. The body is `unknown`: the typed
+ * functions check its shape before trusting it.
+ */
+async function request(
+  path: string,
+  options: RequestOptions,
+): Promise<unknown> {
+  const method = options.method ?? 'GET'
+  // fetch has no timeout option. An AbortController lets us cancel the request
+  // ourselves; fetch then rejects with an AbortError.
+  const controller = new AbortController()
+  const timer = setTimeout(() => {
+    controller.abort()
+  }, options.timeoutMs ?? REQUEST_TIMEOUT_MS)
+
+  try {
+    let response: Response
+    try {
+      response = await fetch(path, {
+        method: method === 'GET' ? undefined : method,
+        headers:
+          method === 'GET' ? { Accept: 'application/json' } : MUTATION_HEADERS,
+        body:
+          options.body === undefined ? undefined : JSON.stringify(options.body),
+        signal: controller.signal,
+      })
+    } catch {
+      if (controller.signal.aborted) {
+        throw new ApiError('timeout', `${path} timed out`)
+      }
+      throw new ApiError('network', `${path} could not be reached`)
+    }
+
+    if (!response.ok) {
+      throw await errorFromResponse(path, response)
+    }
+    if (response.status === 204) {
+      return null
+    }
+
+    try {
+      return (await response.json()) as unknown
+    } catch {
+      // The timeout also cancels a body that is still downloading.
+      if (controller.signal.aborted) {
+        throw new ApiError('timeout', `${path} timed out`)
+      }
+      throw new ApiError('invalid_response', `${path} did not return JSON`)
+    }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+/** GET a JSON resource. */
+export function fetchJson(path: string, timeoutMs?: number): Promise<unknown> {
+  return request(path, { timeoutMs })
+}
+
+/** POST, PUT or DELETE with an optional JSON body. Resolves `null` for 204. */
+export function sendJson(
+  method: 'POST' | 'PUT' | 'DELETE',
+  path: string,
+  body?: unknown,
+): Promise<unknown> {
+  return request(path, { method, body })
+}
+
+function hasStatus(body: unknown): body is { status: unknown } {
+  return typeof body === 'object' && body !== null && 'status' in body
+}
+
+/** Calls `/api/health`. Throws `ApiError` unless the answer matches D6. */
+export async function getHealth(): Promise<HealthResponse> {
+  const body = await fetchJson('/api/health')
+  if (hasStatus(body) && body.status === 'ok') {
+    return { status: body.status }
+  }
+  throw new ApiError(
+    'invalid_response',
+    '/api/health returned an unexpected body',
+  )
+}
+
+/**
+ * Calls `/api/ready`. Throws `ApiError` unless the answer matches D6.
+ *
+ * A 503 `not_ready` answer is not a 2xx response, so it throws an `http` error
+ * with `status: 503`.
+ */
+export async function getReadiness(): Promise<ReadinessResponse> {
+  const body = await fetchJson('/api/ready')
+  if (
+    hasStatus(body) &&
+    (body.status === 'ready' || body.status === 'not_ready')
+  ) {
+    return { status: body.status }
+  }
+  throw new ApiError(
+    'invalid_response',
+    '/api/ready returned an unexpected body',
+  )
+}
