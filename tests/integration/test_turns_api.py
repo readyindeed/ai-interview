@@ -16,14 +16,14 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.content.loader import CANARY_PATTERN
 from app.factory import create_app
 from app.interview import baseline, service
-from app.interview.models import Message, Turn
+from app.interview.models import InterviewSession, Message, Turn
 from app.llm.contracts import ModelConfig, StreamEnd, TextDelta
 from app.llm.errors import AdapterError
 from app.llm.fake import (
@@ -737,3 +737,52 @@ async def test_the_default_factory_serves_a_baseten_session_in_fake_mode(
         session_id = await new_session(client, "baseten")
         events = parse_sse((await post_turn(client, session_id)).text)
     assert events[-1].event == "turn_completed"
+
+
+# --- Sessions created before REA-16 -------------------------------------------------------
+
+
+async def _make_outdated(sessionmaker: Maker, session_id: uuid.UUID) -> None:
+    """Turns a fresh session into one created before REA-16: snapshot version 1."""
+    async with sessionmaker() as db, db.begin():
+        row = await db.get(InterviewSession, session_id)
+        assert row is not None
+        old = {**row.scenario_snapshot, "snapshot_schema_version": 1}
+        await db.execute(
+            update(InterviewSession)
+            .where(InterviewSession.id == session_id)
+            .values(scenario_snapshot=old, snapshot_schema_version=1)
+        )
+
+
+async def test_a_session_with_a_version_1_snapshot_cannot_take_new_turns(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """REA-16, approved 2026-11-30: the stored snapshot is never rewritten; the
+    session stays readable, but new turns and retries answer 409
+    ``session_outdated`` before anything is stored."""
+    gateways = ScriptedGateways([fixture("interrupted")])
+    async with serve(app_with(test_settings, gateways)) as client:
+        session_id = await new_session(client)
+        failed = parse_sse((await post_turn(client, session_id, "first")).text)
+        assert failed[-1].event == "error"
+        await _make_outdated(sessionmaker, session_id)
+
+        turn = await post_turn(client, session_id, "second")
+        assert turn.status_code == 409
+        assert turn.json()["error"]["code"] == "session_outdated"
+        retry = await post_retry(client, session_id, failed[0].payload["turn_id"])
+        assert retry.status_code == 409
+        assert retry.json()["error"]["code"] == "session_outdated"
+
+        view = await client.get(f"/api/sessions/{session_id}")
+        assert view.status_code == 200
+        assert [m["content"] for m in view.json()["messages"]] == ["first"]
+    async with sessionmaker() as db:
+        turns = (await db.execute(select(Turn).where(Turn.session_id == session_id))).scalars()
+        assert [(t.status, t.attempt_count) for t in turns] == [("failed", 1)]
+        row = await db.get(InterviewSession, session_id)
+        assert row is not None
+        assert row.snapshot_schema_version == 1  # untouched
+        assert row.scenario_snapshot["snapshot_schema_version"] == 1
+    assert len(gateways.adapters) == 1  # no LLM call for the refused requests

@@ -5,13 +5,13 @@ Decisions: M01 Technical Decisions D2, D9, D10, D11, D12, D13; M00 D1 and D10. R
 
 **Status: approved on 2026-11-30 (REA-76).** The developer approved the default model below and
 `reasoning_effort="none"` for the Baseten `baseline_response` task; findings L1–L5 are recorded in
-the M01 Technical Decisions document (D11 amendment, D19a). Only the live run of the default model is
-still pending; it needs its own approval for a paid run.
+the M01 Technical Decisions document (D11 amendment, D19a). The default model's own live run took place
+on 2026-11-30 with explicit approval (REA-16); see "Paid run 2".
 
 ## Summary
 
 - **`APP_BASETEN_MODEL` default: `deepseek-ai/DeepSeek-V4.1-Flash-1017`.** Approved on 2026-11-30 and set
-  in REA-76. Its own live run is still pending. See "Recommendation".
+  in REA-76. Its own live run on 2026-11-30 passed all five calls. See "Paid run 2".
 - **Every DeepSeek and GLM model on the Model API is eligible for M01.** Every one streams and is priced in
   LiteLLM 1.111.0's local map. Four of them are retired on 2026-12-18, so they cannot be the default.
 - **One paid run took place, with explicit approval:** 4 calls to `deepseek-ai/DeepSeek-V4-Flash-0731`, about
@@ -216,6 +216,41 @@ The following was also verified:
 - The run above used `tool_choice="auto"` and predates two fields: `tool_choice` and `usage_source`. Every row
   in later results files records both.
 
+## Paid run 2: the default model (2026-11-30, REA-16)
+
+| | |
+|---|---|
+| Approval | The developer, in the REA-16 session on 2026-11-30: "option (b), 5 calls, V4.1-Flash-1017" |
+| Model | `deepseek-ai/DeepSeek-V4.1-Flash-1017`, LiteLLM 1.111.0, `max_tokens=1024` |
+| Calls | 5, exactly as planned; no retries |
+| Cost | about $0.00079 in total (list price × provider-reported usage) |
+| Results file | `spikes/m01-baseten-eligibility/results/baseten-smoke-20261130T084054Z.json` (gitignored, local only) |
+
+The fifth call, `decision_schema`, was added for M02 (REA-16). It sends a strict schema shaped like the M02
+decision: closed string enums, an integer enum, a nullable field, a nested list of objects, `maxLength: 40`
+on a note and `maxItems: 2` on the list.
+
+| Call | First chunk ms | First text ms | Finish | In | Out | Reasoning | Result |
+|---|---|---|---|---|---|---|---|
+| `text_default` | 2827 | 2836 | stop | 51 | 71 | 39 | text |
+| `text_reasoning_none` | 632 | 632 | stop | 26 | 43 | 0 | text, no reasoning |
+| `json_schema` | 758 | 1262 | stop | 113 | 120 | 79 | parses, matches the schema |
+| `tool_no_parallel` | 459 | – | tool_calls | 331 | 117 | 76 | 1 forced tool call, valid arguments |
+| `decision_schema` | 732 | 1071 | stop | 326 | 97 | 45 | parses, matches the shape, within the limits (note 33 characters, 0 updates) |
+
+What it shows:
+
+- **Strict JSON schema output works on the default model**, including the M02 decision's shapes. This
+  answers the M02 "Open for humans" question about Baseten structured output, for this model.
+- **A forced tool call works with `parallel_tool_calls=false`** (via `allowed_openai_params`, L4): one call,
+  valid arguments. Whether `false` is *enforced* is still unverified: one forced call cannot show it.
+- **`reasoning_effort="none"` works on this model:** 0 reasoning tokens, first chunk 632 ms instead of
+  2827 ms with default reasoning.
+- Usage came from the provider on every call (`usage_source = provider`); cached input tokens were 0.
+- **Not shown:** whether `maxLength` and `maxItems` are *enforced*. The model stayed inside both limits on
+  its own, so the run cannot tell enforcement from compliance (M02 spec Q3). Testing that needs a prompt
+  that pushes past the limit, and its own approval.
+
 ## Recommendation (approved on 2026-11-30)
 
 **`APP_BASETEN_MODEL = deepseek-ai/DeepSeek-V4.1-Flash-1017`**, for all three profiles (D11: one model per
@@ -262,10 +297,11 @@ Adjustments for T10, approved on 2026-11-30 and implemented in REA-76:
 - ~~**Human approval is needed for:** the default model; adjustment 3 (`reasoning_effort="none"`);
   recording L1–L5 in the M01 Technical Decisions document.~~ All approved on 2026-11-30 (REA-76); L1–L5 are
   in D19a.
-- **A live run of the recommended model (`DeepSeek-V4.1-Flash-1017`)** has not happened. That includes a
-  forced tool call. It needs its own approval.
+- ~~**A live run of the recommended model (`DeepSeek-V4.1-Flash-1017`)** has not happened.~~ Done on
+  2026-11-30 (Paid run 2).
 - **Unverified:**
-  - tool calling and `parallel_tool_calls=false` actually taking effect, on any model;
+  - `parallel_tool_calls=false` actually taking effect (a forced call works; enforcement is not shown);
+  - whether strict schemas enforce `maxLength` and `maxItems` on Baseten;
   - reasoning size with long contexts;
   - usage after a cancelled stream;
   - the GLM-5.3-Flash max-output discrepancy;

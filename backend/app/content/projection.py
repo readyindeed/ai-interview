@@ -22,10 +22,13 @@ from app.content.schemas import (
     Markdown,
     Rubric,
     ScenarioMeta,
-    SchemaVersion1,
+    SchemaVersion2,
 )
 
-SNAPSHOT_SCHEMA_VERSION: Literal[1] = 1
+# 2 since REA-16: the scenario carries ``phases`` and every hint its phase.
+# Sessions stored with version 1 keep their snapshot unchanged but take no new
+# turns (``session_outdated``, approved 2026-11-30).
+SNAPSHOT_SCHEMA_VERSION: Literal[2] = 2
 
 
 class _Projection(BaseModel):
@@ -45,7 +48,7 @@ class ScenarioSnapshot(_Projection):
     ``reference_design_markdown`` with ``loader.CANARY_PATTERN``.
     """
 
-    snapshot_schema_version: SchemaVersion1 = SNAPSHOT_SCHEMA_VERSION
+    snapshot_schema_version: SchemaVersion2 = SNAPSHOT_SCHEMA_VERSION
     scenario: ScenarioMeta
     content_hash: ContentHash
     problem_markdown: Markdown

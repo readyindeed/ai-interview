@@ -254,3 +254,67 @@ def test_failed_call_is_recorded_and_the_run_continues(tmp_path: Path) -> None:
     assert {row["error"] for row in data["calls"]} == {"AuthenticationError(401)"}
     assert all(row["estimated_cost_usd"] is None for row in data["calls"])
     assert KEY not in output
+
+
+# --- Decision-shaped schema (REA-16, approved 2026-11-30) ------------------------------
+
+
+def test_the_fifth_call_sends_the_decision_shaped_schema(tmp_path: Path) -> None:
+    from spike.live_probe import DECISION_SCHEMA
+
+    assert list(CALL_KINDS) == [
+        "text_default",
+        "text_reasoning_none",
+        "json_schema",
+        "tool_no_parallel",
+        "decision_schema",
+    ]
+    with FakeBasetenServer(ScriptedStream(content=["{}"], usage=USAGE)) as server:
+        code, _, _ = _run(
+            ["--allow-paid", "--models", ONE_MODEL], api_base=server.base_url, results_dir=tmp_path
+        )
+    assert code == 0
+    [request] = [r for r in server.requests if r.body.get("response_format") == DECISION_SCHEMA]
+    schema = request.body["response_format"]["json_schema"]
+    assert schema["strict"] is True
+    props = schema["schema"]["properties"]
+    assert props["note"]["maxLength"] == 40
+    assert props["coverage_updates"]["maxItems"] == 2
+
+
+def test_decision_check_reports_shape_and_limits_without_text() -> None:
+    from spike.live_probe import _decision_check
+
+    ok = {
+        "intent": "answer",
+        "proposed_action": "ask_question",
+        "coverage_updates": [
+            {"item_id": "caching", "status": "met", "evidence_message_ids": ["m1"]}
+        ],
+        "focus_item_id": None,
+        "hint_level": 0,
+        "note": "short",
+    }
+    assert _decision_check(json.dumps(ok)) == {
+        "parses": True,
+        "matches_shape": True,
+        "within_limits": True,
+        "note_chars": 5,
+        "update_count": 1,
+    }
+    long_note = {**ok, "note": "x" * 41, "coverage_updates": ok["coverage_updates"] * 3}
+    check = _decision_check(json.dumps(long_note))
+    assert check["matches_shape"] is True
+    assert check["within_limits"] is False
+    assert (check["note_chars"], check["update_count"]) == (41, 3)
+    bad_enum = {**ok, "intent": "chat"}
+    assert _decision_check(json.dumps(bad_enum))["matches_shape"] is False
+    assert _decision_check(json.dumps({**ok, "extra": 1}))["matches_shape"] is False
+    assert _decision_check("not json") == {
+        "parses": False,
+        "matches_shape": False,
+        "within_limits": None,
+        "note_chars": None,
+        "update_count": None,
+    }
+    assert _decision_check("") is None

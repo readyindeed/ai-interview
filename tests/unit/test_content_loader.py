@@ -42,7 +42,7 @@ def test_repository_content_loads() -> None:
     scenario = catalog.get(SCENARIO_ID)
     assert scenario is not None
     assert scenario.meta.id == SCENARIO_ID
-    assert scenario.meta.schema_version == 1
+    assert scenario.meta.schema_version == 2
     assert scenario.meta.version >= 1
     assert scenario.problem_markdown.strip()
     assert scenario.knowledge_markdown.strip()
@@ -150,9 +150,9 @@ def test_rejects_missing_required_file(folder: Path, name: str) -> None:
     _assert_rejected(folder, name)
 
 
-@pytest.mark.parametrize("value", ["2", "0", "'1'", "true", "1.0"])
+@pytest.mark.parametrize("value", ["1", "3", "0", "'2'", "true", "2.0"])
 def test_rejects_wrong_schema_version(folder: Path, value: str) -> None:
-    _replace(folder / "scenario.yaml", "schema_version: 1", f"schema_version: {value}")
+    _replace(folder / "scenario.yaml", "schema_version: 2", f"schema_version: {value}")
     _assert_rejected(folder, "scenario.yaml: schema_version: ")
 
 
@@ -186,8 +186,8 @@ def test_rejects_unsafe_yaml_tags(folder: Path) -> None:
     [
         ("difficulty: easy", "difficulty: extreme", "difficulty"),
         # Anchored on the newline: a bare "version: 1" would match schema_version first.
-        ("\nversion: 1", "\nversion: 0", "version"),
-        ("\nversion: 1", "\nversion: '1'", "version"),
+        ("\nversion: 2", "\nversion: 0", "version"),
+        ("\nversion: 2", "\nversion: '2'", "version"),
         ("title: Design a URL Shortener", "title: '   '", "title"),
     ],
 )
@@ -267,7 +267,7 @@ def test_rejects_subdirectory(folder: Path) -> None:
 
 
 def test_catalog_fails_on_any_invalid_scenario(content_root: Path) -> None:
-    _replace(scenario_folder(content_root) / "scenario.yaml", "\nversion: 1", "\nversion: zero")
+    _replace(scenario_folder(content_root) / "scenario.yaml", "\nversion: 2", "\nversion: zero")
     with pytest.raises(ScenarioContentError, match=rf"{SCENARIO_ID}.*scenario\.yaml: version: "):
         load_catalog(content_root)
 

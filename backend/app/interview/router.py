@@ -56,7 +56,7 @@ _STATUS: dict[ErrorCode, int] = {
     "model_not_configured": 409,
     "idempotency_conflict": 422,
     # Everything else is 409: turn_in_progress, turn_already_completed,
-    # turn_retry_required, turn_not_retryable.
+    # turn_retry_required, turn_not_retryable, session_outdated.
 }
 
 

@@ -1,9 +1,100 @@
 # Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
-schema_version: 1
+schema_version: 2
 id: url-shortener
-version: 1
+version: 2
 title: Design a URL Shortener
 summary: >-
   Design a service that turns long URLs into short links and redirects visitors
   to the original address, at a scale of millions of new links per day.
 difficulty: easy
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). A phase may end with exit reason
+# coverage_met once every required item is met. Coverage decides only when a
+# phase may end: it is not a score, and many different designs are valid.
+# max_turns and soft_target_s may be set per phase; this scenario uses the
+# code defaults (M02 D5).
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (long URL in, short link out, redirect)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: core-functions
+        label: Names the core functions, creating a short link and redirecting from it
+        required: true
+      - id: scope-decisions
+        label: Decides which optional features are in or out of scope, such as custom aliases, expiry or analytics
+        required: true
+      - id: read-write-ratio
+        label: Asks about or states the ratio of redirects to new links
+        required: true
+      - id: non-functional-needs
+        label: States non-functional needs, such as fast redirects and links that keep working
+        required: true
+
+  capacity_estimation:
+    checklist:
+      - id: write-rate
+        label: Estimates new links per second from a daily volume
+        required: true
+      - id: read-rate
+        label: Estimates redirects per second from the read ratio
+        required: true
+      - id: storage-growth
+        label: Estimates how storage grows over time
+        required: true
+      - id: key-space
+        label: Checks that the short code length gives enough distinct codes
+        required: false
+
+  high_level_design:
+    checklist:
+      - id: main-components
+        label: Names the main components and how a request flows through them
+        required: true
+      - id: create-path
+        label: Describes the path that creates a short link
+        required: true
+      - id: redirect-path
+        label: Describes the path that resolves a short link and redirects
+        required: true
+      - id: code-generation
+        label: Chooses a way to generate short codes and explains how they stay unique
+        required: true
+      - id: storage-choice
+        label: Chooses a data store that fits the access pattern
+        required: true
+
+  deep_dive:
+    checklist:
+      - id: caching
+        label: Uses caching for the read-heavy redirect path
+        required: true
+      - id: partitioning
+        label: Explains how the data is partitioned or replicated as it grows
+        required: true
+      - id: failure-handling
+        label: Explains what happens when a component fails
+        required: true
+      - id: hot-links
+        label: Handles very popular links (hot keys)
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: justifies-choices
+        label: Justifies the choices against the stated requirements
+        required: true
+      - id: redirect-status-choice
+        label: Discusses 301 versus 302 redirects
+        required: false
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
