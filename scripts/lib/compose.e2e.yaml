@@ -1,0 +1,13 @@
+# Browser E2E only (REA-86), layered over compose.yaml by scripts/e2e-smoke.sh.
+# The app runs the scripted fake adapter: no provider key, no network call to a
+# provider. Every session first gets a stream that breaks after its first text
+# (a retryable error), then a streamed answer with usage; see
+# tests/fixtures/llm_streams/e2e_session.yaml. Never use this for a real install.
+services:
+  app:
+    environment:
+      APP_LLM_ADAPTER: fake
+      APP_FAKE_SCRIPT: /e2e-fixtures/e2e_session.yaml
+    volumes:
+      # Paths are relative to the project directory (the repository root).
+      - ./tests/fixtures/llm_streams:/e2e-fixtures:ro

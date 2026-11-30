@@ -26,6 +26,13 @@ one under ``pricing``. Such prices are labelled ``fake-fixture``, never
 **Demo answer (REA-66).** The running app in fake mode (Compose, browser E2E)
 has no test fixtures, so ``demo_script`` gives it a short, synthetic answer for
 every turn. It reports no usage: unknown, never invented.
+
+**Fake script per session (REA-86, approved 2026-11-30).** ``APP_FAKE_SCRIPT``
+names a fixture for the running app in fake mode. ``FakeScriptBook`` plays it
+for every session from that session's first call, and the demo answer once it
+runs out. The browser E2E uses it to show an error and a working Retry against
+the real API, without a test-only route. The book is shared by all adapters,
+because the app builds a new adapter for every turn attempt.
 """
 
 import asyncio
@@ -34,6 +41,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from uuid import UUID
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field
@@ -94,25 +102,56 @@ def demo_script() -> list[ScriptEntry]:
     return [FakeStream.ok(*DEMO_DELTAS)]
 
 
+class FakeScriptBook:
+    """A fixture played per session: each session gets the entries in order from
+    its own first call, then the demo answer for every later call. Calls without
+    a session id share one position."""
+
+    def __init__(self, entries: Iterable[ScriptEntry], pricing: ModelPricing | None = None) -> None:
+        self._entries = list(entries)
+        self.pricing = pricing
+        self._next: dict[UUID | None, int] = {}
+
+    @classmethod
+    def from_fixture(cls, fixture: StreamFixture) -> FakeScriptBook:
+        return cls(fixture.script, fixture.pricing)
+
+    def __len__(self) -> int:
+        return len(self._entries)
+
+    def next_entry(self, session_id: UUID | None) -> ScriptEntry:
+        index = self._next.get(session_id, 0)
+        self._next[session_id] = index + 1
+        if index < len(self._entries):
+            return self._entries[index]
+        return FakeStream.ok(*DEMO_DELTAS)
+
+
 class FakeLlmAdapter:
     def __init__(
         self,
         provider: str = FAKE_PROVIDER,
         *,
-        script: Iterable[ScriptEntry],
+        script: Iterable[ScriptEntry] | None = None,
+        book: FakeScriptBook | None = None,
         fits_context: bool | None = None,
         pricing: ModelPricing | None = None,
     ) -> None:
+        """Plays ``script`` (one entry per call, then ``AdapterError``) or ``book``
+        (per session, then the demo answer). Exactly one of the two is given."""
         if not provider:
             raise ValueError("provider must not be empty")
-        entries = list(script)
+        if (script is None) == (book is None):
+            raise ValueError("pass a script or a book, not both and not neither")
+        entries = list(script) if script is not None else []
         for entry in entries:
             if not isinstance(entry, FakeStream | LlmError):
                 raise TypeError("script entries must be FakeStream or LlmError instances")
         self._provider = provider
         self._script = entries
+        self._book = book
         self._fits_context = fits_context
-        self._pricing = pricing
+        self._pricing = pricing if book is None else book.pricing
         self._next = 0
         self._requests: list[LlmRequest] = []
         self.closed_streams = 0
@@ -143,12 +182,16 @@ class FakeLlmAdapter:
         if request.provider != self._provider:
             # Called without the gateway: still refuse to answer for another provider.
             raise ProviderMismatchError(expected=self._provider, actual=request.provider)
-        if self._next >= len(self._script):
-            raise AdapterError(
-                f"fake script exhausted after {len(self._script)} call(s)", code="internal_error"
-            )
-        entry = self._script[self._next]
-        self._next += 1
+        if self._book is not None:
+            entry = self._book.next_entry(request.correlation.session_id)
+        else:
+            if self._next >= len(self._script):
+                raise AdapterError(
+                    f"fake script exhausted after {len(self._script)} call(s)",
+                    code="internal_error",
+                )
+            entry = self._script[self._next]
+            self._next += 1
         if isinstance(entry, LlmError):
             raise entry
         try:

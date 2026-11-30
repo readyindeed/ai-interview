@@ -2,9 +2,9 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import Field, SecretStr, field_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 Environment = Literal["production", "development"]
@@ -46,6 +46,10 @@ class Settings(BaseSettings):
     # M01 D15: ``fake`` serves every provider with the scripted fake adapter (CI, E2E).
     # Real provider calls need ``litellm`` and a configured key.
     llm_adapter: Literal["litellm", "fake"] = "litellm"
+    # REA-86: a fake stream fixture (``tests/fixtures/llm_streams`` format) that
+    # fake mode plays per session before the demo answer. Browser E2E only;
+    # allowed only with ``llm_adapter = "fake"``.
+    fake_script: Path | None = None
     # M01 D11: the model for all three profiles of an OpenAI session.
     openai_model: str = Field(default="gpt-5.4-mini", min_length=1)
     # M01-T03: optional provider keys from ``.env``. A key entered in the UI
@@ -63,6 +67,20 @@ class Settings(BaseSettings):
         if provider == "baseten":
             return self.baseten_model
         raise ValueError(f"unknown provider {provider!r}")
+
+    @field_validator("fake_script", mode="before")
+    @classmethod
+    def _blank_script_is_unset(cls, value: object) -> object:
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
+
+    @model_validator(mode="after")
+    def _fake_script_needs_fake_mode(self) -> Self:
+        # A script must never stand in for a real provider.
+        if self.fake_script is not None and self.llm_adapter != "fake":
+            raise ValueError("APP_FAKE_SCRIPT is only allowed with APP_LLM_ADAPTER=fake")
+        return self
 
     @field_validator("openai_api_key", "baseten_api_key", mode="before")
     @classmethod

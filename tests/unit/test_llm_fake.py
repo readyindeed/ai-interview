@@ -1,5 +1,6 @@
 """The scripted fake adapter and its YAML fixtures (M01 D15)."""
 
+import uuid
 from decimal import Decimal
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from pydantic import ValidationError
 
 from app.llm.contracts import (
     ChatMessage,
+    Correlation,
     LlmRequest,
     LlmStreamEvent,
     ModelPricing,
@@ -20,10 +22,13 @@ from app.llm.contracts import (
 )
 from app.llm.errors import AdapterError, LlmError, ProviderMismatchError
 from app.llm.fake import (
+    DEMO_ANSWER,
     FAKE_PRICING_SOURCE,
     FakeLlmAdapter,
     FakePause,
+    FakeScriptBook,
     FakeStream,
+    load_fixture,
     load_stream_fixture,
     parse_fixture,
     parse_stream_fixture,
@@ -189,3 +194,79 @@ def test_the_fake_adapter_answers_with_its_scripted_pricing() -> None:
     )
     assert FakeLlmAdapter("openai", script=[]).pricing("any") is None
     assert FakeLlmAdapter("openai", script=[], pricing=pricing).pricing("any") == pricing
+
+
+# --- FakeScriptBook: APP_FAKE_SCRIPT (REA-86) ------------------------------------------
+
+
+def _session_request(session_id: uuid.UUID | None) -> LlmRequest:
+    return _request().model_copy(update={"correlation": Correlation(session_id=session_id)})
+
+
+async def _texts(adapter: FakeLlmAdapter, session_id: uuid.UUID | None) -> str:
+    try:
+        events = await _collect(adapter, _session_request(session_id))
+    except LlmError as error:
+        return f"error:{error.code}"
+    return "".join(e.text for e in events if isinstance(e, TextDelta))
+
+
+async def test_every_session_plays_the_book_from_its_start_then_the_demo() -> None:
+    book = FakeScriptBook([FakeStream.ok("one"), LlmError("refused", code="provider_unavailable")])
+    adapter = FakeLlmAdapter("openai", book=book)
+    first, second = uuid.uuid4(), uuid.uuid4()
+    assert await _texts(adapter, first) == "one"
+    assert await _texts(adapter, second) == "one"  # its own start, not the next entry
+    assert await _texts(adapter, first) == "error:provider_unavailable"
+    assert await _texts(adapter, first) == DEMO_ANSWER  # the book ran out
+    assert await _texts(adapter, first) == DEMO_ANSWER
+    assert await _texts(adapter, second) == "error:provider_unavailable"
+
+
+async def test_the_book_is_shared_by_every_adapter() -> None:
+    """The app builds one adapter per turn attempt; the position must survive that."""
+    book = FakeScriptBook([FakeStream.ok("one"), FakeStream.ok("two")])
+    session = uuid.uuid4()
+    assert await _texts(FakeLlmAdapter("openai", book=book), session) == "one"
+    assert await _texts(FakeLlmAdapter("openai", book=book), session) == "two"
+
+
+async def test_calls_without_a_session_share_one_position() -> None:
+    book = FakeScriptBook([FakeStream.ok("one")])
+    adapter = FakeLlmAdapter("openai", book=book)
+    assert await _texts(adapter, None) == "one"
+    assert await _texts(adapter, None) == DEMO_ANSWER
+
+
+def test_the_book_carries_the_fixture_pricing() -> None:
+    fixture = load_fixture(FIXTURES / "e2e_session.yaml")
+    book = FakeScriptBook.from_fixture(fixture)
+    adapter = FakeLlmAdapter("openai", book=book)
+    pricing = adapter.pricing("any-model")
+    assert pricing is not None
+    assert pricing.source == FAKE_PRICING_SOURCE
+
+
+def test_an_adapter_takes_a_script_or_a_book_not_both() -> None:
+    with pytest.raises(ValueError, match="script or a book"):
+        FakeLlmAdapter("openai", script=[FakeStream.ok("a")], book=FakeScriptBook([]))
+    with pytest.raises(ValueError, match="script or a book"):
+        FakeLlmAdapter("openai")
+
+
+async def test_the_e2e_fixture_fails_first_after_text_then_answers_with_usage() -> None:
+    """``e2e_session.yaml`` drives the browser E2E: the first call breaks after text
+    (the gateway reports ``stream_interrupted``, retryable), the retry streams an
+    answer with usage."""
+    fixture = load_fixture(FIXTURES / "e2e_session.yaml")
+    adapter = FakeLlmAdapter("openai", book=FakeScriptBook.from_fixture(fixture))
+    session = uuid.uuid4()
+    first: list[LlmStreamEvent] = []
+    with pytest.raises(LlmError) as raised:
+        async for event in adapter.stream(_session_request(session)):
+            first.append(event)
+    assert any(isinstance(e, TextDelta) for e in first)
+    assert raised.value.transient
+    second = await _collect(adapter, _session_request(session))
+    assert any(isinstance(e, UsageReport) for e in second)
+    assert isinstance(second[-1], StreamEnd)

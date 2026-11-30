@@ -121,6 +121,18 @@ The fake answers for that provider id (so a normal OpenAI session runs without a
 is `fake`, and every `AttemptRecord` says `adapter = "fake"`. Scripts come from code or from the YAML
 fixtures in `tests/fixtures/llm_streams/`. In fake mode LiteLLM is never imported.
 
+Fake mode needs no key: `GET /api/settings/providers` reports `key_required: false`, and the UI
+enables Start without one (REA-86).
+
+**`APP_FAKE_SCRIPT` (REA-86, browser E2E only).** A fixture path, allowed only with
+`APP_LLM_ADAPTER=fake` (otherwise the settings fail at startup). The lifespan loads it with
+`load_fake_script` (an invalid file stops startup) into a `FakeScriptBook`, which every gateway
+shares. Each session plays the fixture's streams in order from its own first call, keyed by
+`request.correlation.session_id`, then gets the demo answer. So every new session behaves the same,
+also on a rerun against a running stack. `scripts/lib/compose.e2e.yaml` sets it to
+`tests/fixtures/llm_streams/e2e_session.yaml`: the first call breaks after text
+(`stream_interrupted`, retryable), the retry streams an answer with usage and a fake price.
+
 ## Where later milestones plug in
 
 - **M01-T06** persists `AttemptRecord`s and adds cost.

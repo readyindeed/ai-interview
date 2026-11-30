@@ -46,6 +46,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, 
 from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
@@ -72,7 +73,13 @@ from app.llm.contracts import (
     UsageReport,
 )
 from app.llm.errors import LlmError, ProviderMismatchError
-from app.llm.fake import FakeLlmAdapter, ScriptEntry, demo_script
+from app.llm.fake import (
+    FakeLlmAdapter,
+    FakeScriptBook,
+    ScriptEntry,
+    demo_script,
+    load_fixture,
+)
 from app.llm.ports import LlmAdapter
 from app.llm.profiles import profile_for
 from app.llm.retry import RetryPolicy
@@ -360,6 +367,16 @@ def _record_done(task: asyncio.Task[None], *, attempt: int) -> None:
         logger.warning("llm_attempt_record_failed", attempt=attempt, exc_info=exc)
 
 
+# REA-86: the per-session fake script of ``APP_FAKE_SCRIPT``. Code outside
+# ``app.llm`` must not import ``app.llm.fake``, so the app loads it through here.
+ScriptBook = FakeScriptBook
+
+
+def load_fake_script(path: Path) -> ScriptBook:
+    """The ``APP_FAKE_SCRIPT`` fixture as a book; raises if it is invalid."""
+    return FakeScriptBook.from_fixture(load_fixture(path))
+
+
 def create_gateway(
     *,
     settings: Settings,
@@ -367,7 +384,7 @@ def create_gateway(
     model_config: ModelConfig,
     key_provider: KeyProvider,
     recorder: AttemptRecorder | None = None,
-    fake_script: Iterable[ScriptEntry] | None = None,
+    fake_script: Iterable[ScriptEntry] | FakeScriptBook | None = None,
 ) -> LlmGateway:
     """The gateway for one session.
 
@@ -380,8 +397,11 @@ def create_gateway(
         raise ValueError(f"unsupported provider {provider!r}")
     adapter: LlmAdapter
     if settings.llm_adapter == "fake":
-        script = demo_script() if fake_script is None else fake_script
-        adapter = FakeLlmAdapter(provider, script=script)
+        if isinstance(fake_script, FakeScriptBook):
+            adapter = FakeLlmAdapter(provider, book=fake_script)
+        else:
+            script = demo_script() if fake_script is None else fake_script
+            adapter = FakeLlmAdapter(provider, script=script)
     else:
         adapter = _litellm_adapter(provider, key_provider)
     return LlmGateway(provider, adapter, model_config=model_config, recorder=recorder)

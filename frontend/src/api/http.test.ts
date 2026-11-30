@@ -5,7 +5,8 @@ import {
   getHealth,
   getReadiness,
   REQUEST_TIMEOUT_MS,
-} from './api'
+  sendJson,
+} from './http'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -157,5 +158,64 @@ describe('typed endpoint helpers', () => {
     await expect(getReadiness()).rejects.toMatchObject({
       kind: 'invalid_response',
     })
+  })
+})
+
+describe('sendJson', () => {
+  const fetchMock = vi.fn<typeof fetch>()
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    fetchMock.mockReset()
+  })
+
+  it('sends a JSON body with the CSRF header (M00 D7)', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(JSON.stringify({ id: 'x' }), { status: 201 }),
+    )
+    const body = await sendJson('POST', '/api/sessions', { a: 1 })
+    expect(body).toEqual({ id: 'x' })
+    const [path, init] = fetchMock.mock.calls[0]
+    expect(path).toBe('/api/sessions')
+    expect(init?.method).toBe('POST')
+    expect(init?.body).toBe('{"a":1}')
+    expect(init?.headers).toMatchObject({
+      'X-App-Request': '1',
+      'Content-Type': 'application/json',
+    })
+  })
+
+  it('returns null for 204 No Content', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
+    expect(await sendJson('DELETE', '/api/x')).toBeNull()
+  })
+
+  it('carries the code and safe message of a JSON error body', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: { code: 'invalid_api_key_format', message: 'Bad format.' },
+        }),
+        { status: 422 },
+      ),
+    )
+    const error = await sendJson('PUT', '/api/x', {}).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(ApiError)
+    expect(error).toMatchObject({
+      kind: 'http',
+      status: 422,
+      code: 'invalid_api_key_format',
+      message: 'Bad format.',
+    })
+  })
+
+  it('keeps a generic message when the error body is not the D6 shape', async () => {
+    fetchMock.mockResolvedValue(new Response('<html>', { status: 500 }))
+    const error = await sendJson('POST', '/api/x').catch((e: unknown) => e)
+    expect(error).toMatchObject({ kind: 'http', status: 500, code: undefined })
   })
 })

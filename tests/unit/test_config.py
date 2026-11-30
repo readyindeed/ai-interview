@@ -169,3 +169,35 @@ def test_validation_error_does_not_echo_a_provider_key(monkeypatch: pytest.Monke
     with pytest.raises(ValidationError) as excinfo:
         get_settings()
     assert PROVIDER_KEY not in str(excinfo.value)
+
+
+# --- APP_FAKE_SCRIPT (REA-86) --------------------------------------------------------
+
+
+def test_fake_script_is_unset_by_default(settings: Settings) -> None:
+    assert settings.fake_script is None
+
+
+def test_fake_script_is_accepted_in_fake_mode() -> None:
+    settings = Settings(
+        database_url=SENTINEL_DATABASE_URL,  # type: ignore[arg-type]
+        llm_adapter="fake",
+        fake_script="/fixtures/e2e_session.yaml",  # type: ignore[arg-type]
+    )
+    assert str(settings.fake_script).replace("\\", "/") == "/fixtures/e2e_session.yaml"
+
+
+def test_fake_script_needs_fake_mode() -> None:
+    """A script must never stand in for a real provider: with litellm it is a
+    startup error, not a silently ignored setting."""
+    with pytest.raises(ValidationError, match="APP_FAKE_SCRIPT"):
+        Settings(
+            database_url=SENTINEL_DATABASE_URL,  # type: ignore[arg-type]
+            fake_script="/fixtures/e2e_session.yaml",  # type: ignore[arg-type]
+        )
+
+
+def test_a_blank_fake_script_means_unset() -> None:
+    # Compose passes an unset variable on as "".
+    settings = Settings(database_url=SENTINEL_DATABASE_URL, fake_script="")  # type: ignore[arg-type]
+    assert settings.fake_script is None

@@ -16,6 +16,7 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
+from pydantic import ValidationError
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -793,3 +794,48 @@ async def test_a_session_with_a_version_1_snapshot_cannot_take_new_turns(
         assert row.snapshot_schema_version == 1  # untouched
         assert row.scenario_snapshot["snapshot_schema_version"] == 1
     assert len(gateways.adapters) == 1  # no LLM call for the refused requests
+
+
+# --- APP_FAKE_SCRIPT (REA-86) -------------------------------------------------------------
+
+
+async def test_the_default_factory_plays_the_fake_script_per_session(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """The browser E2E's stack: no gateway factory is passed, so the app's own
+    factory serves ``e2e_session.yaml``. Every session fails its first call and
+    answers the retry; the error and the retry go through the real API."""
+    settings = fake_mode(test_settings, fake_script=FIXTURES / "e2e_session.yaml")
+    async with serve(create_app(settings)) as client:
+        for _ in range(2):  # a second session starts from the beginning again
+            session_id = await new_session(client)
+            failed = parse_sse((await post_turn(client, session_id, "hello")).text)
+            assert failed[-1].event == "error"
+            assert failed[-1].payload["data"]["code"] == "stream_interrupted"
+            assert failed[-1].payload["data"]["retryable"] is True
+
+            retried = parse_sse(
+                (await post_retry(client, session_id, failed[0].payload["turn_id"])).text
+            )
+            assert_well_ordered(retried)
+            assert retried[-1].event == "turn_completed"
+            text = "".join(e.payload["data"]["text"] for e in retried if e.event == "message_delta")
+            assert text == "Thanks. Who will use the short links, and how many are created per day?"
+            usage = [e for e in retried if e.event == "usage_updated"][-1].payload["data"]
+            assert usage["call"]["input_tokens"] == 120
+            assert usage["call"]["estimated_cost_usd"] is not None
+            # The failed attempt had no usage, so the totals are partial.
+            assert usage["session_totals"]["incomplete"] is True
+
+            after = parse_sse((await post_turn(client, session_id, "next")).text)
+            assert after[-1].event == "turn_completed"  # the book ran out: demo answer
+
+
+async def test_an_invalid_fake_script_stops_startup(
+    test_settings: Settings, tmp_path: Path
+) -> None:
+    broken = tmp_path / "broken.yaml"
+    broken.write_text("schema_version: 1\nstreams: []\n", encoding="utf-8")
+    with pytest.raises(ValidationError):  # streams: at least one entry
+        async with serve(create_app(fake_mode(test_settings, fake_script=broken))):
+            pass

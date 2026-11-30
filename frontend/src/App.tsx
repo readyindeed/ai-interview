@@ -1,109 +1,106 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { getHealth, getReadiness } from './api'
+import { useCallback, useEffect, useState } from 'react'
+import { type ProviderStatus, getProviders } from './api/interview'
+import ChatView from './components/ChatView'
+import ProviderSettings from './components/ProviderSettings'
+import ScenarioPicker from './components/ScenarioPicker'
+import ServiceStatus from './components/ServiceStatus'
+import StartSession from './components/StartSession'
 
-type CheckState = 'loading' | 'ok' | 'unavailable'
+// No router (M00 D4): the current view is plain React state. "setup" picks the
+// scenario and provider; "chat" runs one session.
+type View = { kind: 'setup' } | { kind: 'chat'; sessionId: string }
 
-interface StatusState {
-  api: CheckState
-  database: CheckState
+// The running session's id is also kept in the URL hash, so reloading the page
+// returns to the same chat. Only a well-formed UUID is accepted.
+const SESSION_HASH =
+  /^#\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+
+function viewFromHash(): View {
+  const match = SESSION_HASH.exec(window.location.hash)
+  return match === null
+    ? { kind: 'setup' }
+    : { kind: 'chat', sessionId: match[1] }
 }
 
-const LOADING: StatusState = { api: 'loading', database: 'loading' }
-
-const LABELS: Record<CheckState, string> = {
-  loading: 'Loading',
-  ok: 'OK',
-  unavailable: 'Unavailable',
-}
-
-// Each check turns every failure (HTTP error, network error, timeout or an
-// unexpected body) into 'unavailable'. The page only needs to know whether the
-// service works; details belong in the backend logs.
-
-async function checkApi(): Promise<CheckState> {
-  try {
-    await getHealth()
-    return 'ok'
-  } catch {
-    return 'unavailable'
-  }
-}
-
-async function checkDatabase(): Promise<CheckState> {
-  try {
-    // A 503 `not_ready` answer makes getReadiness throw, so it lands in catch.
-    const body = await getReadiness()
-    return body.status === 'ready' ? 'ok' : 'unavailable'
-  } catch {
-    return 'unavailable'
-  }
-}
-
-function Indicator({ label, state }: { label: string; state: CheckState }) {
-  return (
-    <div className="indicator" role="group" aria-label={label}>
-      <span className="indicator-label">{label}</span>
-      <span className="indicator-state" data-state={state}>
-        {LABELS[state]}
-      </span>
-    </div>
-  )
+/** Sets the hash without adding a browser history entry. */
+function setHash(hash: string) {
+  const { pathname, search } = window.location
+  window.history.replaceState(null, '', `${pathname}${search}${hash}`)
 }
 
 export default function App() {
-  const [status, setStatus] = useState<StatusState>(LOADING)
+  // A function initializer: read the hash once, on the first render only.
+  const [view, setView] = useState<View>(viewFromHash)
+  const [scenarioId, setScenarioId] = useState<string | null>(null)
+  const [providers, setProviders] = useState<ProviderStatus[]>([])
+  const [providersError, setProvidersError] = useState<string | null>(null)
+  // In the chat view the settings are hidden until a configure_key error asks for them.
+  const [showSettings, setShowSettings] = useState(false)
 
-  // Counts check runs. A run applies its result only if it is still the latest
-  // one, so a slow earlier run can never overwrite a newer result. This also
-  // covers React StrictMode, which runs the mount effect twice in development.
-  const latestRun = useRef(0)
-
-  // Starts both checks at once. Each one updates only its own indicator as
-  // soon as it finishes, so a slow /api/ready does not hold back the API
-  // result. The functional `setStatus(prev => ...)` form is needed because the
-  // two updates arrive at different times: each must keep the other's latest
-  // value, not the value from when the run started.
-  const runChecks = useCallback(() => {
-    latestRun.current += 1
-    const run = latestRun.current
-
-    function apply(key: keyof StatusState, state: CheckState) {
-      if (run === latestRun.current) {
-        setStatus((prev) => ({ ...prev, [key]: state }))
-      }
-    }
-
-    void checkApi().then((state) => {
-      apply('api', state)
-    })
-    void checkDatabase().then((state) => {
-      apply('database', state)
-    })
+  const loadProviders = useCallback(() => {
+    getProviders().then(
+      (loaded) => {
+        setProviders(loaded)
+        setProvidersError(null)
+      },
+      () => {
+        setProvidersError('The provider status could not be loaded.')
+      },
+    )
   }, [])
 
-  // Check once on mount. There is no polling loop; Retry checks again.
   useEffect(() => {
-    runChecks()
-  }, [runChecks])
+    loadProviders()
+  }, [loadProviders])
 
-  function handleRetry() {
-    setStatus(LOADING)
-    runChecks()
-  }
-
-  const checking = status.api === 'loading' || status.database === 'loading'
+  const settings = (
+    <>
+      {providersError !== null && <p role="alert">{providersError}</p>}
+      <ProviderSettings providers={providers} onChanged={loadProviders} />
+    </>
+  )
 
   return (
-    <main className="status-page">
-      <h1>AI Interview Platform</h1>
-      <p className="subtitle">Local service status</p>
-      <section className="indicators" aria-label="Service status">
-        <Indicator label="API" state={status.api} />
-        <Indicator label="Database" state={status.database} />
-      </section>
-      <button type="button" onClick={handleRetry} disabled={checking}>
-        Retry
-      </button>
+    <main className="app">
+      <header className="app-header">
+        <h1>AI Interview Platform</h1>
+        <ServiceStatus />
+      </header>
+
+      {view.kind === 'setup' ? (
+        <div className="setup">
+          <ScenarioPicker selectedId={scenarioId} onSelect={setScenarioId} />
+          {settings}
+          <StartSession
+            scenarioId={scenarioId}
+            providers={providers}
+            onStarted={(sessionId) => {
+              setHash(`#/session/${sessionId}`)
+              setView({ kind: 'chat', sessionId })
+            }}
+          />
+        </div>
+      ) : (
+        <>
+          <button
+            type="button"
+            className="link"
+            onClick={() => {
+              setHash('')
+              setView({ kind: 'setup' })
+            }}
+          >
+            New interview
+          </button>
+          {showSettings && settings}
+          <ChatView
+            sessionId={view.sessionId}
+            onConfigureKey={() => {
+              setShowSettings(true)
+            }}
+          />
+        </>
+      )}
     </main>
   )
 }
