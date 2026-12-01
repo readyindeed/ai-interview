@@ -1,0 +1,207 @@
+"""Deterministic guards (M02 D4 and its 2026-11-30 amendments; module spec §8).
+
+The model proposes, the backend decides. ``guard`` is a pure function: the
+parsed decision, the session's state and the scenario snapshot in, an
+``ApprovedAction`` and the list of changes it made out. It never reads the
+clock, the database or the network.
+
+It runs in three steps, in this order (P6):
+
+A. **Coverage updates.** Untrusted intents change no coverage. Updates for items
+   outside the current phase's checklist are dropped. Evidence must be a
+   candidate message of this session in the current phase; ``met`` without such
+   evidence becomes ``partial``. Coverage never falls on
+   ``not_met < partial < met``: each update is compared with the item's working
+   status (the stored status, raised by every accepted update), so the result
+   is the highest valid status whatever the order.
+B. **Focus.** A focus item outside the current checklist becomes ``None``.
+C. **Action.** The first matching row of the table below decides.
+
+Every change is recorded as a ``GuardAdjustment``: for a dropped update,
+``original`` is the item (or message) id and ``applied`` is ``None``; for a
+changed status or action, they are the old and new values.
+"""
+
+from dataclasses import dataclass, field
+
+from app.content.projection import ScenarioSnapshot
+from app.content.schemas import PhaseConfig
+from app.interview.domain.decision import (
+    ApprovedAction,
+    CoverageStatus,
+    CoverageUpdate,
+    GuardAdjustment,
+    GuardRule,
+    InterviewDecision,
+    ProposedAction,
+    TurnExitReason,
+)
+from app.interview.domain.phases import Phase, content_phase, next_phase, phase_limits
+from app.interview.domain.state import COVERAGE_RANK, DomainState, unmet_required_ids
+
+# D4: at most two hints per phase, whatever the scenario lists.
+MAX_HINTS_PER_PHASE = 2
+UNTRUSTED_INTENTS = frozenset({"prompt_injection", "off_topic"})
+
+
+@dataclass(frozen=True)
+class GuardState:
+    """What the guard needs to know about the session.
+
+    ``candidate_message_ids`` are the ids (as strings) of this session's
+    candidate messages in the current phase, this turn's own message included:
+    the only valid coverage evidence.
+    """
+
+    current_phase: Phase
+    phase_turn_count: int
+    domain_state: DomainState
+    candidate_message_ids: frozenset[str]
+
+
+@dataclass(frozen=True)
+class GuardResult:
+    approved: ApprovedAction
+    adjustments: tuple[GuardAdjustment, ...]
+
+
+@dataclass
+class _Adjustments:
+    items: list[GuardAdjustment] = field(default_factory=list)
+
+    def add(self, rule: GuardRule, original: str | None, applied: str | None) -> None:
+        self.items.append(GuardAdjustment(rule=rule, original=original, applied=applied))
+
+
+def guard(
+    decision: InterviewDecision, state: GuardState, snapshot: ScenarioSnapshot
+) -> GuardResult:
+    """Approves, changes or refuses what ``decision`` proposes. Raises
+    ``ValueError`` for a session in ``completed``, which takes no turns."""
+    phase = state.current_phase
+    config = snapshot.scenario.phases.for_phase(content_phase(phase))
+    adjustments = _Adjustments()
+
+    # A. Coverage updates.
+    updates, statuses = _coverage(decision, state, config, adjustments)
+
+    # B. Focus.
+    item_ids = {item.id for item in config.checklist}
+    focus = decision.focus_item_id
+    if focus is not None and focus not in item_ids:
+        adjustments.add("unknown_focus_item", focus, None)
+        focus = None
+
+    # C. Action.
+    action, exit_reason = _action(decision, state, config, statuses, snapshot, adjustments)
+
+    hint_id = hint_text = None
+    if action == "give_hint":
+        # Rule 8 checked that this index exists.
+        hints = snapshot.hints.for_phase(content_phase(phase))
+        hint = hints[state.domain_state.hints_used_in(phase)]
+        hint_id, hint_text = hint.id, hint.text
+
+    advancing = action == "advance_phase"
+    approved = ApprovedAction(
+        action=action,
+        exit_reason=exit_reason,
+        from_phase=phase if advancing else None,
+        to_phase=next_phase(phase) if advancing else None,
+        # Every controlled exit records its unmet required items (D4).
+        unmet_item_ids=unmet_required_ids(config, statuses) if advancing else [],
+        coverage_updates=updates,
+        hint_id=hint_id,
+        hint_text=hint_text,
+        focus_item_id=focus,
+        response_brief=decision.response_brief,
+    )
+    return GuardResult(approved=approved, adjustments=tuple(adjustments.items))
+
+
+def _coverage(
+    decision: InterviewDecision,
+    state: GuardState,
+    config: PhaseConfig,
+    adjustments: _Adjustments,
+) -> tuple[list[CoverageUpdate], dict[str, CoverageStatus]]:
+    """Step A. Returns the surviving updates and the final working statuses."""
+    statuses = state.domain_state.statuses(state.current_phase)
+    if decision.intent in UNTRUSTED_INTENTS:
+        for update in decision.coverage_updates:
+            adjustments.add("untrusted_intent_coverage", update.item_id, None)
+        return [], statuses
+
+    item_ids = {item.id for item in config.checklist}
+    accepted: list[CoverageUpdate] = []
+    for update in decision.coverage_updates:
+        if update.item_id not in item_ids:
+            adjustments.add("unknown_item", update.item_id, None)
+            continue
+        evidence = []
+        for message_id in update.evidence_message_ids:
+            if message_id in state.candidate_message_ids:
+                evidence.append(message_id)
+            else:
+                adjustments.add("invalid_evidence", message_id, None)
+        status = update.status
+        if status == "met" and not evidence:
+            adjustments.add("met_without_evidence", "met", "partial")
+            status = "partial"
+        working = statuses.get(update.item_id, "not_met")
+        if COVERAGE_RANK[status] < COVERAGE_RANK[working]:
+            adjustments.add("coverage_regression", update.item_id, None)
+            continue
+        statuses[update.item_id] = status
+        accepted.append(
+            CoverageUpdate(item_id=update.item_id, status=status, evidence_message_ids=evidence)
+        )
+    return accepted, statuses
+
+
+def _action(
+    decision: InterviewDecision,
+    state: GuardState,
+    config: PhaseConfig,
+    statuses: dict[str, CoverageStatus],
+    snapshot: ScenarioSnapshot,
+    adjustments: _Adjustments,
+) -> tuple[ProposedAction, TurnExitReason | None]:
+    """Step C. The first matching row decides; a changed action is recorded
+    under that row's rule."""
+    phase = state.current_phase
+    proposed = decision.proposed_action
+
+    def changed(rule: GuardRule, applied: ProposedAction) -> ProposedAction:
+        if applied != proposed:
+            adjustments.add(rule, proposed, applied)
+        return applied
+
+    # 1. The backend's own count forces the exit, whatever was proposed. It
+    # counts this turn (Q2): with max_turns 3 the third turn is the last.
+    max_turns = phase_limits(snapshot.scenario.phases, phase).max_turns
+    if state.phase_turn_count + 1 >= max_turns:
+        return changed("turn_limit", "advance_phase"), "turn_limit"
+    # 2.
+    if decision.intent == "move_on_request":
+        return changed("move_on_request", "advance_phase"), "candidate_request"
+    # 3. Never advances and never approves a hint.
+    if decision.intent in UNTRUSTED_INTENTS:
+        return changed("untrusted_intent", "redirect"), None
+    # 4. The session ends only through the Finish control.
+    if decision.intent == "finish_request":
+        return changed("finish_request", "redirect"), None
+    # 5., 6.
+    if proposed == "advance_phase":
+        if unmet_required_ids(config, statuses):
+            return changed("advance_not_allowed", "ask_question"), None
+        return proposed, "coverage_met"
+    # 7., 8. Hints in file order; hints_used is the next index (P5).
+    if proposed == "give_hint":
+        used = state.domain_state.hints_used_in(phase)
+        available = len(snapshot.hints.for_phase(content_phase(phase)))
+        if used >= MAX_HINTS_PER_PHASE or used >= available:
+            return changed("hint_unavailable", "redirect"), None
+        return proposed, None
+    # 9.
+    return proposed, None

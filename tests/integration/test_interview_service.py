@@ -753,7 +753,16 @@ async def test_stored_model_config_is_validated_on_read(
     "statement",
     [
         "UPDATE interview_sessions SET provider = 'anthropic'",
-        "UPDATE interview_sessions SET status = 'paused'",
+        "UPDATE interview_sessions SET status = 'archived'",
+        # M02 (0004_interview_state): phases, lifecycle and counters.
+        "UPDATE interview_sessions SET current_phase = 'wrap_up'",
+        "UPDATE interview_sessions SET phase_turn_count = -1",
+        "UPDATE interview_sessions SET completion_kind = 'aborted'",
+        # The lifecycle columns must agree (D2).
+        "UPDATE interview_sessions SET status = 'paused'",  # clock still running
+        "UPDATE interview_sessions SET status = 'completed', active_since = NULL",
+        "UPDATE interview_sessions SET current_phase = 'completed'",
+        "UPDATE turns SET phase_at_start = 'completed'",
         "UPDATE turns SET status = 'done'",
         "UPDATE messages SET role = 'system'",
     ],

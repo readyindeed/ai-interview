@@ -1,4 +1,4 @@
-"""Interview tables (M01 D4, migration ``0002_interview_core``).
+"""Interview tables (M01 D4, ``0002_interview_core``; M02 D6, ``0004_interview_state``).
 
 The migration is the source of truth for constraints and indexes; these
 mappings mirror it for the ORM. JSONB columns are plain dicts here and are
@@ -9,7 +9,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import DateTime, ForeignKey, Integer, Text, func
+from sqlalchemy import BigInteger, DateTime, FetchedValue, ForeignKey, Integer, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -40,6 +40,19 @@ class InterviewSession(Base):
     state_version: Mapped[int] = mapped_column(Integer, server_default="1")
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _created_at()
+    # M02: phase and lifecycle. Server defaults start a new session active in
+    # problem_introduction with an empty state.v1 domain state.
+    current_phase: Mapped[str] = mapped_column(Text, server_default="problem_introduction")
+    phase_started_at: Mapped[datetime] = _created_at()
+    phase_turn_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    phase_active_ms: Mapped[int] = mapped_column(BigInteger, server_default="0")
+    active_since: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    completion_kind: Mapped[str | None] = mapped_column(Text)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # Validated with ``DomainState`` on read and write.
+    domain_state: Mapped[dict[str, Any]] = mapped_column(JSONB, server_default=FetchedValue())
 
 
 class Turn(Base):
@@ -56,6 +69,10 @@ class Turn(Base):
     created_at: Mapped[datetime] = _created_at()
     updated_at: Mapped[datetime] = _created_at()
     finished_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # M02 (D6). ``phase_at_start`` is null for M01 turns.
+    phase_at_start: Mapped[str | None] = mapped_column(Text)
+    decision: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    decision_schema_version: Mapped[str | None] = mapped_column(Text)
 
 
 class Message(Base):
@@ -66,4 +83,20 @@ class Message(Base):
     turn_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("turns.id"))
     role: Mapped[str] = mapped_column(Text)
     content: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class PhaseTransition(Base):
+    """One phase exit (M02 D6): a turn's controlled exit or an early finish."""
+
+    __tablename__ = "phase_transitions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("interview_sessions.id"))
+    turn_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("turns.id"))
+    from_phase: Mapped[str] = mapped_column(Text)
+    to_phase: Mapped[str] = mapped_column(Text)
+    exit_reason: Mapped[str] = mapped_column(Text)
+    unmet_item_ids: Mapped[list[str]] = mapped_column(JSONB)
+    coverage_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _created_at()

@@ -5,10 +5,13 @@ import logging
 import os
 import subprocess
 import sys
+import uuid
+from typing import Any
 
 import pytest
 from alembic import command
-from sqlalchemy import make_url
+from sqlalchemy import make_url, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import Settings
@@ -19,6 +22,7 @@ from tests.integration.conftest import (
     database_destination,
     settings_for,
 )
+from tests.integration.interview_fixtures import clear_interview_tables
 from tests.outbound_guard import GUARDED_MAIN, OutboundConnectionBlocked, guarded
 
 # alembic's command functions run env.py, which calls asyncio.run(). That is not
@@ -41,20 +45,83 @@ async def test_upgrade_downgrade_round_trip(
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0003_llm_calls",)
+        assert await _revision(engine) == ("0004_interview_state",)
 
         caplog.clear()
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0003_llm_calls",)
+        assert await _revision(engine) == ("0004_interview_state",)
         assert "Running upgrade" not in caplog.text  # the second run is a no-op
 
         await asyncio.to_thread(command.downgrade, config, "base")
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0003_llm_calls",)
+        assert await _revision(engine) == ("0004_interview_state",)
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")
+
+
+async def _sql(engine: AsyncEngine, statement: str, **params: Any) -> list[Any]:
+    async with engine.begin() as connection:
+        result = await connection.execute(text(statement), params)
+        return list(result.all()) if result.returns_rows else []
+
+
+async def test_m01_sessions_are_upgraded_and_m01_check_is_restored(
+    engine: AsyncEngine, test_settings: Settings
+) -> None:
+    """0004_interview_state (D6): an M01 session gets the first phase, a zero
+    count and an empty state.v1 domain state. Downgrade restores M01's CHECK."""
+    config = alembic_config(test_settings)
+    session_id = uuid.uuid4()
+    try:
+        await clear_interview_tables(engine)
+        await asyncio.to_thread(command.downgrade, config, "0003_llm_calls")
+        await _sql(
+            engine,
+            "INSERT INTO interview_sessions (id, scenario_id, scenario_version,"
+            " scenario_content_hash, scenario_snapshot, snapshot_schema_version, provider,"
+            " model_config, app_version)"
+            " VALUES (:id, 's', 1, 'h', '{}', 1, 'openai', '{}', '0')",
+            id=session_id,
+        )
+        await asyncio.to_thread(command.upgrade, config, "head")
+        [row] = await _sql(
+            engine,
+            "SELECT status, current_phase, phase_turn_count, phase_active_ms,"
+            " active_since IS NOT NULL, completion_kind, domain_state, state_version"
+            " FROM interview_sessions",
+        )
+        assert tuple(row) == (
+            "active",
+            "problem_introduction",
+            0,
+            0,
+            True,
+            None,
+            {"schema_version": "state.v1", "coverage": {}, "hints_used": {}},
+            1,
+        )
+
+        await _sql(
+            engine,
+            "UPDATE interview_sessions SET status = 'paused', active_since = NULL",
+        )
+        # A paused session has no M01 status: downgrade refuses and changes nothing.
+        with pytest.raises(IntegrityError):
+            await asyncio.to_thread(command.downgrade, config, "0003_llm_calls")
+        assert await _revision(engine) == ("0004_interview_state",)
+
+        await _sql(
+            engine,
+            "UPDATE interview_sessions SET status = 'active', active_since = now()",
+        )
+        await asyncio.to_thread(command.downgrade, config, "0003_llm_calls")
+        with pytest.raises(IntegrityError):
+            await _sql(engine, "UPDATE interview_sessions SET status = 'paused'")
+    finally:
+        await asyncio.to_thread(command.upgrade, config, "head")
+        await clear_interview_tables(engine)
 
 
 def _guarded_alembic(
@@ -89,7 +156,7 @@ def test_alembic_cli_reads_the_url_from_app_settings(
         result = _guarded_alembic(test_database_url, destination, *arguments)
         assert result.returncode == 0, result.stderr
         outputs.append(result.stdout + result.stderr)
-    assert "0003_llm_calls (head)" in outputs[-1]
+    assert "0004_interview_state (head)" in outputs[-1]
     password = make_url(test_database_url).password
     assert password
     assert all(password not in output for output in outputs)
