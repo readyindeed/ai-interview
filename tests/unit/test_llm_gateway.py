@@ -210,10 +210,15 @@ async def test_an_unexpected_adapter_exception_becomes_a_safe_internal_error() -
             raise KeyError("provider said: secret prompt text")
             yield  # pragma: no cover
 
-    with pytest.raises(LlmError) as raised:
+    with structlog.testing.capture_logs() as logs, pytest.raises(LlmError) as raised:
         await collect(make_gateway(Broken("openai", script=[])))
     assert raised.value.code == "internal_error"
     assert "secret prompt text" not in str(raised.value)
+    # The log line names the type only: no message, no traceback (REA-111).
+    (entry,) = [e for e in logs if e["event"] == "llm_adapter_unexpected_error"]
+    assert entry["error_type"] == "KeyError"
+    assert "exc_info" not in entry
+    assert "secret prompt text" not in repr(logs)
 
 
 # --- Timeouts --------------------------------------------------------------------

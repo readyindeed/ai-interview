@@ -396,6 +396,16 @@ async def test_pre_stream_errors_are_json_with_d7_status_codes(
             422,
             "validation_error",
         )
+        # Text PostgreSQL cannot store is refused before Tx1, not a 500 (REA-111).
+        # json.dumps escapes both as \uXXXX, as a browser's JSON.stringify would.
+        for unstorable in ("shard by user\x00id", "lone \ud800 surrogate"):
+            body = json.dumps({"client_turn_id": str(uuid.uuid4()), "content": unstorable})
+            response = await client.post(
+                f"/api/sessions/{session_id}/turns",
+                content=body,
+                headers={**MUTATION, "content-type": "application/json"},
+            )
+            assert await code_of(response) == (422, "validation_error")
 
         done_id = uuid.uuid4()
         ok = parse_sse((await post_turn(client, session_id, "hi", done_id)).text)
@@ -703,6 +713,76 @@ async def test_closing_the_route_dependency_cancels_the_turn_at_once(
 
         # No extra event-loop turns: the cancel already ran.
         assert cancelled == [first.turn_id]
+
+
+async def test_the_gateway_is_built_off_the_event_loop(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """The first LiteLLM-mode build imports LiteLLM (over a second); it must not
+    stall the event loop that serves every other request (REA-111)."""
+    import threading
+
+    loop_thread = threading.get_ident()
+    built_on: list[int] = []
+
+    class Recording(ScriptedGateways):
+        def __call__(self, provider: str, model_config: ModelConfig, recorder: Any) -> LlmGateway:
+            built_on.append(threading.get_ident())
+            return super().__call__(provider, model_config, recorder)
+
+    async with serve(app_with(test_settings, Recording([fixture("baseline_ok")]))) as client:
+        session_id = await new_session(client)
+        events = parse_sse((await post_turn(client, session_id)).text)
+
+    assert events[-1].event == "turn_completed"
+    assert len(built_on) == 1
+    assert built_on[0] != loop_thread
+
+
+@pytest.mark.parametrize("route", ["new", "retry"])
+async def test_a_request_that_ends_before_the_first_event_cancels_its_turn(
+    sessionmaker: Maker,
+    test_settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    route: str,
+) -> None:
+    """The request ends after Tx1 but before the workflow generator ever ran
+    (a disconnect between the dependency and the first event). Only the
+    router's never-started branch can end that running turn (REA-111)."""
+    from starlette.requests import Request
+
+    from app.interview import router
+
+    cancelled: list[uuid.UUID] = []
+    real_cancel = service.cancel_turn
+
+    async def spy(maker: Maker, *, turn_id: uuid.UUID, attempt: int) -> None:
+        cancelled.append(turn_id)
+        await real_cancel(maker, turn_id=turn_id, attempt=attempt)
+
+    monkeypatch.setattr(service, "cancel_turn", spy)
+    gateways = ScriptedGateways([fixture("interrupted")])
+    app = app_with(test_settings, gateways)
+    async with serve(app) as client:
+        session_id = await new_session(client)
+        request = Request({"type": "http", "app": app, "headers": []})
+        if route == "new":
+            body = router.PostTurnBody(client_turn_id=uuid.uuid4(), content="hi")
+            dependency = router._new_turn(session_id, body, request)
+        else:
+            failed = parse_sse((await post_turn(client, session_id)).text)
+            turn_id = uuid.UUID(failed[0].payload["turn_id"])
+            dependency = router._retry_turn(session_id, turn_id, request)
+
+        await anext(dependency)  # Tx1 committed; the stream is never pulled
+        await dependency.aclose()
+
+        assert len(cancelled) == 1
+        row = await turn_row(sessionmaker, str(cancelled[0]))
+        assert row.status == "cancelled"
+        assert row.error_code == "cancelled_by_client"
+        # The workflow never ran, so no gateway was built for this attempt.
+        assert len(gateways.adapters) == (0 if route == "new" else 1)
 
 
 # --- Baseten sessions (REA-76) -------------------------------------------------------

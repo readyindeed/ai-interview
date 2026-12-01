@@ -39,8 +39,13 @@ from app.interview import baseline, service
 from app.interview.events import TurnEvent
 from app.interview.service import Sessionmaker
 from app.llm.contracts import ChatMessage, ModelConfig
-from app.llm.fake import load_stream_fixture
-from app.llm.gateway import AttemptRecorder, GatewayFactory, LlmGateway, create_gateway
+from app.llm.gateway import (
+    AttemptRecorder,
+    GatewayFactory,
+    LlmGateway,
+    create_gateway,
+    load_fake_script,
+)
 from app.observability.models import LlmCall
 from app.settings.credentials import CredentialStore
 from evals.dataset import FIXTURES_DIR, Case
@@ -98,9 +103,13 @@ class CaseRun:
 def _gateway_factory(
     settings: Settings, credentials: CredentialStore, case: Case
 ) -> GatewayFactory:
-    """The app's ``create_gateway``; in fake mode it plays the case's fixture."""
+    """The app's ``create_gateway``; in fake mode it plays the case's fixture.
+
+    Loaded as the app loads ``APP_FAKE_SCRIPT`` (D1 boundary rule), so a fixture's
+    ``pricing`` applies here too. Each case runs in its own session, which plays
+    the fixture from its first entry."""
     script = (
-        load_stream_fixture(FIXTURES_DIR / case.fake_fixture)
+        load_fake_script(FIXTURES_DIR / case.fake_fixture)
         if settings.llm_adapter == "fake"
         else None
     )

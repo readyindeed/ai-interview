@@ -14,11 +14,13 @@ interface Props {
 export default function ScenarioPicker({ selectedId, onSelect }: Props) {
   const [scenarios, setScenarios] = useState<ScenarioSummary[] | null>(null)
   const [detail, setDetail] = useState<ScenarioDetail | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  // Two separate errors: a failed problem load must not hide, or outlive, the list.
+  const [listError, setListError] = useState<string | null>(null)
+  const [detailError, setDetailError] = useState<string | null>(null)
 
   useEffect(() => {
     getScenarios().then(setScenarios, () => {
-      setError('The scenarios could not be loaded.')
+      setListError('The scenarios could not be loaded.')
     })
   }, [])
 
@@ -28,10 +30,12 @@ export default function ScenarioPicker({ selectedId, onSelect }: Props) {
     let ignore = false
     getScenario(selectedId).then(
       (loaded) => {
-        if (!ignore) setDetail(loaded)
+        if (ignore) return
+        setDetail(loaded)
+        setDetailError(null)
       },
       () => {
-        if (!ignore) setError('The scenario could not be loaded.')
+        if (!ignore) setDetailError('The scenario could not be loaded.')
       },
     )
     return () => {
@@ -42,8 +46,9 @@ export default function ScenarioPicker({ selectedId, onSelect }: Props) {
   return (
     <section className="panel" aria-labelledby="scenario-heading">
       <h2 id="scenario-heading">1. Scenario</h2>
-      {error !== null && <p role="alert">{error}</p>}
-      {scenarios === null && error === null && <p>Loading scenarios…</p>}
+      {listError !== null && <p role="alert">{listError}</p>}
+      {detailError !== null && <p role="alert">{detailError}</p>}
+      {scenarios === null && listError === null && <p>Loading scenarios…</p>}
       {scenarios?.map((scenario) => (
         <label key={scenario.id} className="choice">
           <input

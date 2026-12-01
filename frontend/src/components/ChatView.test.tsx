@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionDetail, TurnInfo } from '../api/interview'
 import ChatView from './ChatView'
@@ -401,6 +408,38 @@ describe('ChatView', () => {
     session = detail({ turns: [turn('failed')] })
     fireEvent.click(check)
     expect(await screen.findByRole('button', { name: 'Retry' })).toBeDefined()
+  })
+
+  it('Check again after Stop says the answer was stopped, not that the connection was lost', async () => {
+    const stream = await send('Hello')
+    // Every poll still sees the turn running (cancellation is best effort).
+    session = detail({ turns: [turn('running')] })
+    act(() => {
+      stream.send(block('message_delta', 2, { text: 'Partial' }))
+    })
+    await screen.findByText('Partial')
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    const check = await screen.findByRole('button', { name: 'Check again' })
+    session = detail({ turns: [turn('cancelled')] })
+    fireEvent.click(check)
+    expect(
+      await screen.findByText('You stopped the answer. Retry to ask again.'),
+    ).toBeDefined()
+    expect(screen.queryByText(/connection was lost/)).toBeNull()
+  })
+
+  it('keeps a completed answer on screen when the reload after it fails', async () => {
+    const stream = await send('Hello')
+    gets = [new TypeError('Failed to fetch')]
+    act(() => {
+      stream.send(block('message_delta', 2, { text: 'The full answer.' }))
+      stream.send(block('turn_completed', 3, { assistant_message_id: 'm2' }))
+    })
+    await screen.findByRole('alert')
+    // Both messages stay in the transcript until a reload succeeds (REA-111).
+    const transcript = screen.getByRole('region', { name: 'Transcript' })
+    expect(within(transcript).getByText('Hello')).toBeDefined()
+    expect(within(transcript).getByText('The full answer.')).toBeDefined()
   })
 
   async function sendAndDrop(text: string) {

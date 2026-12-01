@@ -66,6 +66,10 @@ def build_engine(settings: Settings) -> AsyncEngine:
             pool_size=5,
             max_overflow=5,
             echo=False,
+            # Keep bound values out of exception text: an unexpected DB error is
+            # logged with its traceback, and parameters can be interview text
+            # (M00 D9, REA-111).
+            hide_parameters=True,
             connect_args={"server_settings": {"application_name": APPLICATION_NAME}},
         )
     except ArgumentError, ValueError:
