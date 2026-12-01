@@ -25,6 +25,7 @@ from app.llm.contracts import (
     AttemptRecord,
     ChatMessage,
     LlmRequest,
+    LlmStreamEvent,
     ModelConfig,
     PromptRef,
     StreamEnd,
@@ -33,7 +34,14 @@ from app.llm.contracts import (
 from app.llm.errors import LlmError, ProviderMismatchError
 from app.llm.gateway import LlmGateway, Timeouts, create_gateway, model_capability
 from tests.conftest import SENTINEL_DATABASE_URL
-from tests.fake_openai import FakeOpenAI, Reply, error_reply, finish_chunk, text_chunk
+from tests.fake_openai import (
+    FakeOpenAI,
+    Reply,
+    error_reply,
+    finish_chunk,
+    text_chunk,
+    usage_chunk,
+)
 from tests.outbound_guard import OutboundGuard
 from tests.unit.test_llm_litellm import (
     FAKE_KEY,
@@ -159,6 +167,53 @@ async def test_without_the_l1_workaround_litellm_would_retry_three_times() -> No
             )
         )
     assert len(server.requests) == 3
+
+
+async def _loopback_output(
+    capfd: pytest.CaptureFixture[str], options: dict[str, Any]
+) -> tuple[list[LlmStreamEvent], str]:
+    """One loopback call with ``options``; its events and what reached stdout."""
+    capfd.readouterr()  # start from an empty capture
+    with FakeOpenAI(Reply(chunks=(text_chunk("hi"), finish_chunk(), usage_chunk(5, 2)))) as server:
+        events = await _collect(
+            litellm_common.stream_completion(
+                model=f"baseten/{MODEL}",
+                request=_baseten_request(),
+                api_key=FAKE_KEY,
+                api_base=server.api_base,
+                options=options,
+            )
+        )
+    return events, capfd.readouterr().out
+
+
+async def test_the_provider_list_banner_comes_from_reasoning_effort_none(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """REA-110: the cause, with LiteLLM's debug prints switched back on.
+
+    For ``reasoning_effort="none"`` LiteLLM 1.111.0 checks whether the model
+    refuses that level (``responses_api_bridge_check`` →
+    ``OpenAIGPT5Config.refuses_reasoning_effort_level``). That check calls
+    ``get_llm_provider`` with the model *after* the ``baseten/`` prefix was
+    removed and no provider, so LiteLLM prints the banner, raises, catches its own
+    error and treats the level as allowed. It happens on every such call.
+
+    If a LiteLLM upgrade stops this, the first assertion fails and
+    ``suppress_debug_info`` in ``litellm_common`` can be reviewed. That the
+    adapter's calls stay silent with the fix, with usage and the reported model
+    unchanged, is ``test_a_loopback_call_writes_nothing_to_stdout``.
+    """
+    monkeypatch.setattr(litellm_common.litellm, "suppress_debug_info", False)
+    options = _adapter().call_options(_baseten_request())
+    assert options["reasoning_effort"] == "none"
+    events, out = await _loopback_output(capfd, options)
+    assert "Provider List: https://docs.litellm.ai/docs/providers" in out
+    assert isinstance(events[-1], StreamEnd)  # the call itself succeeds
+
+    without_effort = {k: v for k, v in options.items() if k != "reasoning_effort"}
+    _, out = await _loopback_output(capfd, without_effort)
+    assert out == ""
 
 
 # --- Reasoning chunks (L5) ---------------------------------------------------------------

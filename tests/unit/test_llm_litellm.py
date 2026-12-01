@@ -597,6 +597,38 @@ def test_litellm_callbacks_stay_empty() -> None:
         assert getattr(litellm, name) == [], name
 
 
+def test_litellm_debug_prints_are_off() -> None:
+    """REA-110: LiteLLM's ``print()`` banners bypass the JSON logs, so they are off."""
+    assert litellm.suppress_debug_info is True
+
+
+async def test_a_loopback_call_writes_nothing_to_stdout(
+    provider: ProviderCase, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """REA-110: stdout carries only the app's JSON log lines. LiteLLM printed a
+    ``Provider List`` banner on every Baseten call (see ``test_llm_baseten.py``).
+
+    Usage and the reported model come out as before (REA-74).
+    """
+    reply = Reply(chunks=(text_chunk("Hi"), finish_chunk(), usage_chunk(5, 2)))
+    with FakeOpenAI(reply) as server:
+        events = await _loopback(server, provider)
+    assert UsageReport(usage=Usage(input_tokens=5, output_tokens=2, total_tokens=7)) in events
+    assert events[-1] == StreamEnd(finish_reason="stop", model_reported=PROVIDER_MODEL)
+    assert capfd.readouterr().out == ""
+
+
+async def test_a_loopback_error_writes_nothing_to_stdout(
+    provider: ProviderCase, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """REA-110: LiteLLM also prints a ``Give Feedback / Get Help`` banner for every
+    provider error it maps. The error itself still arrives, mapped."""
+    with FakeOpenAI(error_reply(503, "overloaded")) as server, pytest.raises(LlmError) as raised:
+        await _loopback(server, provider)
+    assert raised.value.code == "provider_unavailable"
+    assert capfd.readouterr().out == ""
+
+
 # --- Through the gateway: timeouts on provider chunks, usage kept on failure ----
 
 

@@ -58,6 +58,17 @@ from app.observability.logging import route_library_loggers  # noqa: E402
 # them through the app's redaction step instead.
 route_library_loggers()
 
+# REA-110: LiteLLM also writes banners with plain ``print()``, around the logs:
+# ``Provider List`` when ``get_llm_provider`` cannot name a provider, and
+# ``Give Feedback / Get Help`` for every provider error it maps. In litellm
+# 1.111.0 this flag only turns those prints off; errors are raised and mapped
+# exactly as before. The ``Provider List`` banner came on every Baseten call with
+# ``reasoning_effort="none"``: LiteLLM's own reasoning-effort probe looks up the
+# model without its ``baseten/`` prefix, then catches its own error and lets the
+# call go on as a normal chat call (``test_llm_baseten.py`` keeps the evidence).
+# Our inputs cannot avoid that lookup, so the prints are switched off.
+litellm.suppress_debug_info = True
+
 from app.llm.contracts import (  # noqa: E402
     AdapterStreamEvent,
     CapabilityStatus,
