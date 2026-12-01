@@ -78,6 +78,36 @@ h3 {
   overflow-wrap: anywhere;
 }
 
+/* Assistant messages, rendered by SafeMarkdown. */
+.message-markdown {
+  overflow-wrap: anywhere;
+}
+
+.message-markdown > :first-child {
+  margin-top: 0;
+}
+
+.message-markdown > :last-child {
+  margin-bottom: 0;
+}
+
+.message-markdown pre {
+  overflow-x: auto;
+  padding: 0.5rem;
+  border-radius: 6px;
+  background-color: #f6f8fa;
+}
+
+.message-markdown table {
+  border-collapse: collapse;
+}
+
+.message-markdown th,
+.message-markdown td {
+  padding: 0.25rem 0.5rem;
+  border: 1px solid #d1d9e0;
+}
+
 .problem {
   margin-top: 0.75rem;
   padding-top: 0.75rem;

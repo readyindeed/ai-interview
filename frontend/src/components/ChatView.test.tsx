@@ -625,4 +625,51 @@ describe('ChatView', () => {
         .value,
     ).toBe('')
   })
+
+  it('renders assistant messages as safe Markdown and candidate messages as plain text', async () => {
+    session = detail({
+      messages: [
+        {
+          id: 'm1',
+          turn_id: TURN,
+          role: 'candidate',
+          content: '**not bold** <b>raw</b>',
+          created_at: '2026-11-30T10:00:01Z',
+        },
+        {
+          id: 'm2',
+          turn_id: TURN,
+          role: 'assistant',
+          content: '**Scale** first. <img src="https://evil.example/p.png">',
+          created_at: '2026-11-30T10:00:02Z',
+        },
+      ],
+    })
+    render(<ChatView sessionId={SESSION} onConfigureKey={() => undefined} />)
+    const transcript = await screen.findByRole('region', { name: 'Transcript' })
+    const [candidate, assistant] = within(transcript).getAllByRole('article')
+
+    // The candidate's text is shown exactly as typed.
+    expect(candidate.querySelector('strong, b')).toBeNull()
+    expect(candidate.textContent).toContain('**not bold** <b>raw</b>')
+
+    expect(assistant.querySelector('strong')?.textContent).toBe('Scale')
+    expect(assistant.querySelector('img')).toBeNull()
+    expect(assistant.textContent).not.toContain('<img')
+  })
+
+  it('renders the streamed answer as safe Markdown', async () => {
+    const stream = await send('Hello')
+    act(() => {
+      stream.send(block('turn_started', 1, { session_id: SESSION, attempt: 1 }))
+      stream.send(
+        block('message_delta', 2, {
+          text: 'Think about **reads** ![x](https://evil.example/p.png)',
+        }),
+      )
+    })
+    const answer = await screen.findByText('reads')
+    expect(answer.tagName).toBe('STRONG')
+    expect(document.querySelector('img')).toBeNull()
+  })
 })
