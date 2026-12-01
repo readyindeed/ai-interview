@@ -14,6 +14,7 @@ import {
   type TurnEvent,
   streamTurn,
 } from '../api/sse'
+import SafeMarkdown from './SafeMarkdown'
 import UsageDisplay from './UsageDisplay'
 
 // The composer limit of the turn API (M01 D7).
@@ -419,8 +420,14 @@ export default function ChatView({
             className={`message message-${message.role}`}
           >
             <h3>{message.role === 'candidate' ? 'You' : 'Interviewer'}</h3>
-            {/* Plain text only: no Markdown, no HTML (pre-wrap keeps line breaks). */}
-            <p className="message-text">{message.content}</p>
+            {message.role === 'candidate' ? (
+              // Candidate text stays plain: no Markdown, no HTML (D13).
+              <p className="message-text">{message.content}</p>
+            ) : (
+              <div className="message-markdown">
+                <SafeMarkdown>{message.content}</SafeMarkdown>
+              </div>
+            )}
           </article>
         ))}
         {shownMessage !== null && (
@@ -432,7 +439,10 @@ export default function ChatView({
         {phase === 'streaming' && (
           <article className="message message-assistant" aria-busy="true">
             <h3>Interviewer</h3>
-            <p className="message-text">{draft}</p>
+            {/* Rendered as it streams, so the text does not change style on commit. */}
+            <div className="message-markdown">
+              <SafeMarkdown>{draft}</SafeMarkdown>
+            </div>
           </article>
         )}
       </section>
