@@ -6,6 +6,9 @@
   the turn as SSE (REA-66).
 * ``POST /sessions/{id}/turns/{turn_id}/retry`` sets the latest failed or
   cancelled turn running again and streams it.
+* ``POST /sessions/{id}/pause``, ``/resume``, ``/finish`` and
+  ``GET /sessions/{id}/state``: the M02 lifecycle (D12), each returning a
+  ``SessionStateView``. No report route exists in M02.
 
 The scenario snapshot is never returned: it holds the reference design.
 POST is an unsafe method, so ``OriginMiddleware`` applies the M00 D7 checks first.
@@ -30,17 +33,18 @@ import inspect
 import uuid
 from collections.abc import AsyncGenerator, AsyncIterable, AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 import structlog
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, ConfigDict, Field, StrictStr
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, StrictStr
 
 from app.api.errors import ErrorBody, error_response
-from app.interview import baseline, service
+from app.interview import baseline, lifecycle, service
+from app.interview.domain.state import SessionStateView
 from app.interview.events import TurnEvent
 from app.interview.models import InterviewSession, Message, Turn
 from app.interview.service import BegunTurn, ErrorCode, InterviewError
@@ -57,7 +61,8 @@ _STATUS: dict[ErrorCode, int] = {
     "model_not_configured": 409,
     "idempotency_conflict": 422,
     # Everything else is 409: turn_in_progress, turn_already_completed,
-    # turn_retry_required, turn_not_retryable, session_outdated.
+    # turn_retry_required, turn_not_retryable, session_outdated,
+    # session_paused, session_completed, state_conflict.
 }
 
 
@@ -290,6 +295,86 @@ async def retry_turn(
         yield _sse(event)
 
 
+# --- Lifecycle (M02 D12) ----------------------------------------------------------------
+
+
+class LifecycleBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    expected_state_version: Annotated[StrictInt, Field(ge=1)]
+
+
+def _exactly_true(value: object) -> object:
+    """``Literal[True]`` alone also takes 1, because ``1 == True`` in Python."""
+    if value is not True:
+        raise ValueError("must be true")
+    return value
+
+
+class FinishBody(LifecycleBody):
+    # Only the JSON value ``true``: an explicit confirmation, never a default.
+    confirm: Annotated[Literal[True], BeforeValidator(_exactly_true)]
+
+
+_LIFECYCLE_ERRORS: dict[int | str, dict[str, object]] = {
+    404: {"model": ErrorBody},
+    409: {"model": ErrorBody},
+    422: {"model": ErrorBody},
+}
+
+
+def _now() -> datetime:
+    return datetime.now(UTC)
+
+
+def _state(view: SessionStateView) -> JSONResponse:
+    return JSONResponse(view.model_dump(mode="json"))
+
+
+@router.get("/sessions/{session_id}/state", responses=_LIFECYCLE_ERRORS)
+async def get_state(session_id: uuid.UUID, request: Request) -> JSONResponse:
+    view = await lifecycle.get_state(request.app.state.sessionmaker, session_id, now=_now())
+    return _state(view)
+
+
+@router.post("/sessions/{session_id}/pause", responses=_LIFECYCLE_ERRORS)
+async def pause_session(
+    session_id: uuid.UUID, body: LifecycleBody, request: Request
+) -> JSONResponse:
+    view = await lifecycle.pause(
+        request.app.state.sessionmaker,
+        session_id=session_id,
+        expected_state_version=body.expected_state_version,
+        now=_now(),
+    )
+    return _state(view)
+
+
+@router.post("/sessions/{session_id}/resume", responses=_LIFECYCLE_ERRORS)
+async def resume_session(
+    session_id: uuid.UUID, body: LifecycleBody, request: Request
+) -> JSONResponse:
+    view = await lifecycle.resume(
+        request.app.state.sessionmaker,
+        session_id=session_id,
+        expected_state_version=body.expected_state_version,
+        now=_now(),
+    )
+    return _state(view)
+
+
+@router.post("/sessions/{session_id}/finish", responses=_LIFECYCLE_ERRORS)
+async def finish_session(session_id: uuid.UUID, body: FinishBody, request: Request) -> JSONResponse:
+    """Early finish. Makes no LLM call and creates no report (D2)."""
+    view = await lifecycle.finish(
+        request.app.state.sessionmaker,
+        session_id=session_id,
+        expected_state_version=body.expected_state_version,
+        now=_now(),
+    )
+    return _state(view)
+
+
 async def _interview_error_handler(request: Request, exc: Exception) -> JSONResponse:
     if not isinstance(exc, InterviewError):  # registered only for this type
         raise exc
@@ -297,5 +382,6 @@ async def _interview_error_handler(request: Request, exc: Exception) -> JSONResp
 
 
 def install_error_handler(app: FastAPI) -> None:
-    """Refusals raised in the turn dependencies become D7 JSON errors."""
+    """Refusals raised in the turn dependencies and the lifecycle routes become
+    D7 JSON errors."""
     app.add_exception_handler(InterviewError, _interview_error_handler)

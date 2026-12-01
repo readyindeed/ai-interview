@@ -469,6 +469,9 @@ APPROVED_MUTATIONS = {
     ("POST", "/api/sessions"),  # M01 D7, REA-59
     ("POST", "/api/sessions/{session_id}/turns"),  # M01 D7, REA-66
     ("POST", "/api/sessions/{session_id}/turns/{turn_id}/retry"),  # M01 D7, REA-66
+    ("POST", "/api/sessions/{session_id}/pause"),  # M02 D12, REA-17
+    ("POST", "/api/sessions/{session_id}/resume"),  # M02 D12, REA-17
+    ("POST", "/api/sessions/{session_id}/finish"),  # M02 D12, REA-17
 }
 
 

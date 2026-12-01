@@ -65,6 +65,10 @@ type ErrorCode = Literal[
     "turn_retry_required",
     "turn_not_retryable",
     "turn_not_running",
+    # M02 lifecycle (D12).
+    "session_paused",
+    "session_completed",
+    "state_conflict",
 ]
 
 _MESSAGES: dict[ErrorCode, str] = {
@@ -81,6 +85,9 @@ _MESSAGES: dict[ErrorCode, str] = {
     "turn_retry_required": "This turn failed or was cancelled. Use retry.",
     "turn_not_retryable": "Only the latest failed or cancelled turn can be retried.",
     "turn_not_running": "This turn is no longer running.",
+    "session_paused": "This session is paused. Resume it first.",
+    "session_completed": "This session has ended.",
+    "state_conflict": "The session changed in the meantime. Reload its state and try again.",
 }
 
 
@@ -290,7 +297,7 @@ async def begin_turn(
     cleaned = _clean_content(content)
     try:
         async with sessionmaker() as db, db.begin():
-            _require_current_snapshot(await _get_session(db, session_id, lock=True))
+            require_current_snapshot(await _get_session(db, session_id, lock=True))
             existing = (
                 await db.execute(
                     select(Turn, Message.content)
@@ -337,7 +344,7 @@ async def begin_turn(
     return BegunTurn(turn=turn, candidate=candidate)
 
 
-def _require_current_snapshot(row: InterviewSession) -> None:
+def require_current_snapshot(row: InterviewSession) -> None:
     """Refuses turns in a session whose snapshot predates the current schema.
 
     The snapshot is never rewritten (it is the session's content of record), so
@@ -365,7 +372,7 @@ async def begin_retry(
     cancelled, and counts the attempt. The stored candidate message is reused."""
     try:
         async with sessionmaker() as db, db.begin():
-            _require_current_snapshot(await _get_session(db, session_id, lock=True))
+            require_current_snapshot(await _get_session(db, session_id, lock=True))
             latest = (
                 await db.execute(
                     select(Turn)
