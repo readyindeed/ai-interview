@@ -131,9 +131,22 @@ def is_running_turn_violation(exc: IntegrityError) -> bool:
     return getattr(cause, "constraint_name", None) == ONE_RUNNING_TURN_INDEX
 
 
+def _storable(text: str) -> bool:
+    """False for text PostgreSQL ``text`` cannot hold: NUL (U+0000), or a lone
+    surrogate (valid in JSON, not encodable as UTF-8). Without this check the
+    insert fails inside Tx1 with a 500 (REA-111)."""
+    if "\x00" in text:
+        return False
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _clean_content(content: str) -> str:
     cleaned = content.strip()
-    if not 1 <= len(cleaned) <= MAX_CONTENT_CHARS:
+    if not 1 <= len(cleaned) <= MAX_CONTENT_CHARS or not _storable(cleaned):
         raise InterviewError("validation_error")
     return cleaned
 

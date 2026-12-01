@@ -98,6 +98,42 @@ describe('ScenarioPicker', () => {
     expect(problem.textContent).toContain('<b>Design</b> it.')
     expect(problem.querySelector('b')).toBeNull()
   })
+
+  it('clears a failed problem load once a later load succeeds', async () => {
+    let detailCalls = 0
+    fetchMock.mockImplementation((input) => {
+      if (input === '/api/scenarios') return Promise.resolve(jsonResponse([]))
+      detailCalls += 1
+      if (detailCalls === 1) {
+        return Promise.resolve(
+          jsonResponse({ error: { code: 'internal_error' } }, 500),
+        )
+      }
+      return Promise.resolve(
+        jsonResponse({
+          id: 'url-shortener',
+          title: 'Design a URL Shortener',
+          version: 2,
+          problem_markdown: 'Design it.',
+        }),
+      )
+    })
+    const onSelect = vi.fn()
+    const { rerender } = render(
+      <ScenarioPicker selectedId="url-shortener" onSelect={onSelect} />,
+    )
+    expect((await screen.findByRole('alert')).textContent).toBe(
+      'The scenario could not be loaded.',
+    )
+
+    // Selecting again loads the problem; the old alert must go away.
+    rerender(<ScenarioPicker selectedId={null} onSelect={onSelect} />)
+    rerender(<ScenarioPicker selectedId="url-shortener" onSelect={onSelect} />)
+    expect((await screen.findByLabelText('Problem')).textContent).toBe(
+      'Design it.',
+    )
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
 })
 
 describe('ProviderSettings', () => {

@@ -32,6 +32,8 @@ async def test_engine_uses_the_agreed_pool_settings(settings: Settings) -> None:
         assert isinstance(engine, AsyncEngine)
         assert engine.url.drivername == "postgresql+asyncpg"
         assert engine.echo is False
+        # Bound values (interview text) never appear in DB exception text (REA-111).
+        assert engine.sync_engine.hide_parameters is True
         pool = engine.pool
         assert pool.size() == 5  # type: ignore[attr-defined]
         assert pool._max_overflow == 5  # type: ignore[attr-defined]

@@ -43,8 +43,8 @@ PROVIDER_SDK_ROOTS = frozenset(
 )
 
 
-def _module_name(path: Path) -> str:
-    parts = path.relative_to(APP_ROOT.parent).with_suffix("").parts
+def _module_name(path: Path, root: Path = APP_ROOT.parent) -> str:
+    parts = path.relative_to(root).with_suffix("").parts
     return ".".join(parts[:-1] if parts[-1] == "__init__" else parts)
 
 
@@ -165,6 +165,25 @@ def test_app_code_respects_the_llm_boundary() -> None:
             found := boundary_violations(
                 path.read_text(encoding="utf-8"),
                 _module_name(path),
+                is_package=path.name == "__init__.py",
+            )
+        )
+    }
+    assert violations == {}
+
+
+def test_the_eval_harness_respects_the_llm_boundary() -> None:
+    """``evals/`` runs the app's turn path, so the D1 rule applies there too (REA-111)."""
+    evals_root = APP_ROOT.parent.parent / "evals"
+    files = sorted(evals_root.rglob("*.py"))
+    assert any(path.parent.name == "runners" for path in files)  # the scan sees the runners
+    violations = {
+        str(path.relative_to(evals_root.parent)): found
+        for path in files
+        if (
+            found := boundary_violations(
+                path.read_text(encoding="utf-8"),
+                _module_name(path, root=evals_root.parent),
                 is_package=path.name == "__init__.py",
             )
         )

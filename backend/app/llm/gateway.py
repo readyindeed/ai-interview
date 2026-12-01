@@ -268,10 +268,16 @@ class LlmGateway:
                 ) from None
             attempt.error_code = error.code
             raise
-        except Exception:
+        except Exception as exc:
             # Never let unknown exception text (it may hold provider output) escape.
+            # The type only, also in the log: the text can quote prompts or
+            # provider output, which logs never hold (M00 D9, REA-111).
             attempt.error_code = "internal_error"
-            logger.exception("llm_adapter_unexpected_error", attempt=attempt.number)
+            logger.error(
+                "llm_adapter_unexpected_error",
+                attempt=attempt.number,
+                error_type=type(exc).__name__,
+            )
             raise LlmError("unexpected error in the LLM adapter", code="internal_error") from None
         finally:
             await self._record(request, attempt)
@@ -428,8 +434,9 @@ def model_capability(settings: Settings, provider: str, model: str) -> Capabilit
     LiteLLM's local model map and makes no network call. The first call imports
     LiteLLM, which takes seconds; callers on the event loop run it in a thread.
 
-    A model the map marks as unable to stream is reported ``unverified`` here;
-    session creation refuses it (D11).
+    A model the map marks as unable to stream is reported ``unverified`` here.
+    Session creation does not refuse it yet: D11 requires that, and it is still
+    open (REA-111 records the gap).
     """
     if provider not in SUPPORTED_PROVIDERS:
         raise ValueError(f"unsupported provider {provider!r}")

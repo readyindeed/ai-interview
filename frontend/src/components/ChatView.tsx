@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { ApiError } from '../api/http'
 import {
   type CallUsage,
+  type Message,
   type SessionDetail,
   getSession,
   retryPath,
@@ -80,6 +81,24 @@ const ACTION_HINTS: Partial<Record<TurnErrorData['user_action'], string>> = {
 const RELOAD_FAILED =
   'The session could not be reloaded. Check that the app is running.'
 
+/**
+ * A message shown before the server's copy could be loaded. Its id is local
+ * (`local-…`); the next successful load replaces the whole transcript.
+ */
+function localMessage(
+  clientTurnId: string,
+  role: Message['role'],
+  content: string,
+): Message {
+  return {
+    id: `local-${role}-${clientTurnId}`,
+    turn_id: '',
+    role,
+    content,
+    created_at: '',
+  }
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -111,8 +130,10 @@ export default function ChatView({
   // the server has no turn with this id. Resending it keeps the same
   // client_turn_id, so the server can never store it twice.
   const [unsent, setUnsent] = useState<TurnBody | null>(null)
-  // The client_turn_id of the turn the page last ran, for "Check again".
+  // The client_turn_id of the turn the page last ran, and how its stream
+  // ended, for "Check again".
   const [lastClientTurnId, setLastClientTurnId] = useState<string | null>(null)
+  const [lastOutcome, setLastOutcome] = useState<StreamOutcome | null>(null)
   // Stop calls abort() on this controller; it belongs to the running request.
   const abortRef = useRef<AbortController | null>(null)
   const aliveRef = useRef(true)
@@ -235,12 +256,16 @@ export default function ChatView({
     setShownMessage(sent?.content ?? null)
     setLastClientTurnId(clientTurnId)
     let started = false
+    // The answer text, also kept here: `draft` state is not readable from this
+    // function after an await (it sees the value of its own render).
+    let answer = ''
     let outcome: StreamOutcome
     try {
       outcome = await streamTurn(path, sent, {
         signal: controller.signal,
         onEvent: (event) => {
           if (event.type === 'turn_started') started = true
+          if (event.type === 'message_delta') answer += event.data.text
           handleEvent(event)
         },
       })
@@ -254,6 +279,7 @@ export default function ChatView({
     }
     abortRef.current = null
     if (!isAlive()) return
+    setLastOutcome(outcome)
     setPhase('syncing')
     // The stored session is the truth: it has the candidate message (stored
     // before the stream started), the turn's final status and, after success,
@@ -261,6 +287,24 @@ export default function ChatView({
     const loaded = await reconcile()
     if (!isAlive()) return
     setPhase('idle')
+    if (loaded === null && outcome.kind === 'completed') {
+      // The server committed the turn, but the reload failed. Keep the answer
+      // (and a new message) on screen until the next successful load replaces
+      // `detail`, instead of letting a finished answer vanish (REA-111). A
+      // retried turn's message is already in the transcript.
+      const key = clientTurnId ?? crypto.randomUUID()
+      const kept = [
+        ...(sent !== null
+          ? [localMessage(key, 'candidate', sent.content)]
+          : []),
+        localMessage(key, 'assistant', answer),
+      ]
+      setDetail((current) =>
+        current
+          ? { ...current, messages: [...current.messages, ...kept] }
+          : current,
+      )
+    }
     setShownMessage(null)
     setDraft('')
     settle(outcome, loaded, clientTurnId, sent, started)
@@ -306,7 +350,15 @@ export default function ChatView({
     if (!isAlive()) return
     setPhase('idle')
     if (loaded !== null) {
-      settle({ kind: 'disconnected' }, loaded, lastClientTurnId, null, true)
+      // Settle with how the stream really ended (Stop stays "stopped"), not a
+      // made-up lost connection (REA-111).
+      settle(
+        lastOutcome ?? { kind: 'disconnected' },
+        loaded,
+        lastClientTurnId,
+        null,
+        true,
+      )
     }
   }
 

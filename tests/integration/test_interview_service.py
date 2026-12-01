@@ -393,8 +393,13 @@ async def test_twenty_concurrent_duplicates_create_one_candidate_message(
 async def test_the_partial_index_allows_one_running_turn_per_session(
     sessionmaker: Maker, interview: InterviewSession
 ) -> None:
-    """The database itself refuses a second running turn, and the service maps
-    that violation to ``turn_in_progress`` rather than letting it become a 500."""
+    """The database itself refuses a second running turn, and the service's
+    predicate recognises that violation.
+
+    Scope (REA-111): this checks the predicate only. ``begin_turn`` and
+    ``begin_retry`` lock the session row and refuse a running turn before the
+    insert, so their ``except IntegrityError`` mapping to ``turn_in_progress`` is
+    a defensive fallback that no test reaches today."""
     begun = await service.begin_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="hi"
     )
