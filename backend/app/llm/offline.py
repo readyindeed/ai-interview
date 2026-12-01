@@ -5,6 +5,12 @@ Two parts:
 * **Variables.** LiteLLM reads its offline switches at import time: the local
   model cost map instead of a download from GitHub, no release check, no remote
   presets. LangSmith tracing is off and its API keys are removed.
+  ``LITELLM_MODE=PRODUCTION`` (REA-112, D10 amendment of 2026-12-02) stops the
+  ``dotenv.load_dotenv()`` that ``import litellm`` otherwise runs: on a host run
+  it finds the repository's ``.env`` and copies every entry into the process
+  environment, bringing back ``LANGSMITH_API_KEY`` and proxy settings. In
+  litellm 1.111.0 that load is the only thing the variable changes outside the
+  proxy server.
 * **A verified tiktoken cache** (REA-109, D10 amendment of 2026-11-29). LiteLLM
   points tiktoken at encoding files bundled in its wheel. The litellm 1.111.0
   Windows wheel ships them with CRLF line endings, so their sha256 does not
@@ -36,6 +42,7 @@ OFFLINE_ENV: dict[str, str] = {
     "LITELLM_DISABLE_LATEST_RELEASE_CHECK": "true",
     "LANGSMITH_TRACING": "false",
     "LANGCHAIN_TRACING_V2": "false",
+    "LITELLM_MODE": "PRODUCTION",
 }
 
 # Never set: their presence would allow LangSmith uploads.

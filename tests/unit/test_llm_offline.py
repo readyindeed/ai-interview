@@ -114,6 +114,13 @@ def test_configure_sets_the_offline_variables_and_the_cache(tmp_path: Path) -> N
     )
 
 
+def test_configure_turns_off_litellms_dotenv_load_even_if_dev_was_set(tmp_path: Path) -> None:
+    """REA-112: any ``LITELLM_MODE`` other than ``DEV`` stops ``load_dotenv()`` at import."""
+    environ = {"LITELLM_MODE": "DEV"}
+    configure_offline_env(environ, cache_dir=tmp_path / "cache")
+    assert environ["LITELLM_MODE"] == "PRODUCTION"
+
+
 def test_the_process_environment_is_configured_once_litellm_is_loaded() -> None:
     """Importing the LiteLLM adapter module configures the real environment first."""
     import app.llm.adapters.litellm_common  # noqa: F401
