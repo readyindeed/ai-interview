@@ -44,22 +44,33 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 5. The gateway passes `TextDelta`, `UsageReport` and `StreamEnd` through and writes one `AttemptRecord`
    per attempt to its `recorder`. Callers iterate inside `contextlib.aclosing(...)`, so a cancelled
    caller closes the provider stream at once.
+6. A refusal before any call (`LlmError.before_call`: a missing or blank key, or a request for another
+   provider) is not a provider attempt, so it gets **no** `AttemptRecord` and no `llm_calls` row (D5,
+   REA-113). It shows up in the turn's `error_code` and in an `llm_call_refused` log line with the
+   correlation IDs. Writing a row with unknown usage would mark the session totals as partial for good,
+   although every real call was measured. Only an adapter that has yielded nothing can refuse: an
+   error after any provider chunk is always recorded.
 
 ## Retries and timeouts (D10)
 
 Only the gateway retries. LiteLLM and the OpenAI SDK get `num_retries=0` and `max_retries=0`, and a
 loopback test counts the HTTP requests to prove one call is one request.
 
-- **When:** only for transient errors (`provider_rate_limited`, `provider_unavailable`,
-  `provider_timeout`) and only **before the first `TextDelta`**. After text has reached the caller, any
-  error becomes `stream_interrupted` and is not retried: a retry would repeat text the user already
-  saw. A timeout after text stays `provider_timeout`, also not retried.
+- **When:** only for transient errors (`provider_rate_limited`, `provider_unavailable`, and
+  `provider_timeout` when the provider SDK raised it, for example a connect timeout) and only **before
+  the first `TextDelta`**. After text has reached the caller, any error becomes `stream_interrupted`
+  and is not retried: a retry would repeat text the user already saw.
 - **How long:** at most 2 retries. Full jitter: retry *n* waits a random time in
   `[0, min(8 s, 1 s · 2^(n-1))]`. A provider `Retry-After` replaces it, capped at 20 s. No retry
   starts if it would end more than 30 s after the first attempt.
 - **Timeouts:** 45 s to the first chunk, 30 s between chunks, 120 s per attempt. "Chunk" means a
   provider chunk, not only text: `ProviderChunk` resets the timer, so role-only or keep-alive chunks before
-  the first text do not cause a timeout.
+  the first text do not cause a timeout. A gateway timeout is `provider_timeout` (retryable: the user
+  may press Retry) and is **never retried automatically** (REA-113, amending D10). Each one fires at
+  30 s or later, so the 30 s budget never left room for a retry; and waiting another 45 s inside the
+  turn is worse than an immediate Retry button. Rejected alternatives: counting only the backoff waits
+  against the budget (a turn could then run past 90 s), or a first-chunk timeout under 30 s (too short
+  for slow-starting reasoning models).
 - **`Retry-After`:** seconds, `retry-after-ms`, or an HTTP date (converted to the seconds left, 0 if past).
 - **Not transient:** quota exhausted (`insufficient_quota` is a 429 at OpenAI, but retrying cannot
   help), auth, permission, model not found, bad request, context too large, content policy.

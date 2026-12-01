@@ -9,8 +9,13 @@ caller shows the user:
 
 ``transient`` is separate and only for the gateway: the error may go away by
 itself, so the gateway may retry it automatically before the first text delta
-(rate limits, timeouts, connection and server errors). ``retry_after`` is the
-provider's hint in seconds, if it sent one.
+(rate limits, connection and server errors, and a timeout raised by the
+provider SDK). ``retry_after`` is the provider's hint in seconds, if it sent one.
+
+``before_call`` marks a refusal raised before any request reached the provider:
+a missing or blank key, or a request for another provider. The gateway writes no
+attempt record for it (REA-113, M01 D5: one row per provider attempt); it logs
+``llm_call_refused`` instead. Such a refusal is never transient.
 
 Messages are fixed, safe strings. They never contain request content (prompts,
 candidate text, model output) or raw provider error text, because errors end up
@@ -67,11 +72,14 @@ class LlmError(Exception):
         transient: bool = False,
         retry_after: float | None = None,
         retryable: bool | None = None,
+        before_call: bool = False,
     ) -> None:
         if code not in ERROR_TABLE:
             raise ValueError(f"unknown LlmError code: {code!r}")
         if retry_after is not None and not transient:
             raise ValueError("retry_after only makes sense for a transient error")
+        if before_call and transient:
+            raise ValueError("a refusal before any call is never transient")
         super().__init__(message)
         default_retryable, self.user_action = ERROR_TABLE[code]
         self.code: ErrorCode = code
@@ -79,6 +87,7 @@ class LlmError(Exception):
         self.retryable: bool = default_retryable if retryable is None else retryable
         self.transient = transient
         self.retry_after = retry_after
+        self.before_call = before_call
 
     def __reduce__(self) -> tuple[Any, ...]:
         # Exception's default rebuilds with ``cls(*args)``, which our keyword-only
@@ -105,6 +114,7 @@ class ProviderMismatchError(LlmError):
             f"provider mismatch: the session uses {expected!r}, got {actual!r}",
             code="internal_error",
             retryable=False,
+            before_call=True,
         )
 
 

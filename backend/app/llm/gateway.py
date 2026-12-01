@@ -13,17 +13,26 @@ One gateway serves one interview session and its one selected provider and
   total per attempt. They are measured on the provider's chunks: adapters yield
   ``ProviderChunk`` for a chunk without text, which resets the timer and is
   never passed on, so a provider that sends role or keep-alive chunks before
-  its first text does not time out. Each maps to ``provider_timeout``. Before any text it is
-  transient (retried); after text it is not.
-* **Attempt metadata.** Every attempt, including failed, cancelled and retried
-  ones, is passed to the ``recorder`` callback as an ``AttemptRecord``
+  its first text does not time out. Each maps to ``provider_timeout``
+  (``retryable``: the user may press Retry) and is **never retried
+  automatically** (REA-113, amending D10). With the D10 numbers every gateway
+  timeout fires at 30 s or later, past the 30 s retry budget, so a retry could
+  never start anyway; and another 45 s of waiting inside the turn is worse than
+  an immediate Retry button. A timeout raised by the provider SDK (LiteLLM
+  ``Timeout``, such as a connect timeout) is a different error and stays
+  transient.
+* **Attempt metadata.** Every attempt that reached the provider, including
+  failed, cancelled and retried ones, is passed to the ``recorder`` callback as
+  an ``AttemptRecord``
   (M01-T06 persists it). The record carries the cost estimate (D13): the
   adapter's local prices (``LlmAdapter.pricing``) applied to the reported
   usage by ``app.llm.usage``. It is computed here, inside ``app.llm``, because
   code outside the package may not import ``usage`` or an adapter. A failing
   price lookup leaves the cost unknown; it never fails the call. The record is
   written even when the caller is cancelled (``asyncio.shield``); a failing
-  recorder is logged, never fatal.
+  recorder is logged, never fatal. A refusal before any call
+  (``LlmError.before_call``: no key, wrong provider) is not a provider attempt
+  (D5): it gets no record, only an ``llm_call_refused`` log line (REA-113).
 
 The adapter's stream is always closed (``aclosing``), also on cancellation and
 when the caller stops reading early. ``CancelledError`` is never swallowed.
@@ -121,6 +130,8 @@ class _Attempt:
     started_at: datetime
     status: AttemptStatus = "failed"
     error_code: str | None = None
+    answered: bool = False  # the adapter yielded something: the request reached the provider
+    refused: bool = False  # refused before any call: no attempt record
     text_seen: bool = False
     ttft_ms: float | None = None
     usage: Usage | None = None
@@ -243,9 +254,10 @@ class LlmGateway:
         try:
             async with (
                 aclosing(self._adapter.stream(request)) as raw,
-                aclosing(self._with_timeouts(raw, attempt)) as events,
+                aclosing(self._with_timeouts(raw)) as events,
             ):
                 async for event in events:
+                    attempt.answered = True
                     if isinstance(event, ProviderChunk):
                         continue  # it only reset the chunk timeouts; never passed on
                     if isinstance(event, TextDelta) and not attempt.text_seen:
@@ -267,6 +279,8 @@ class LlmGateway:
                     "the provider stream was interrupted", code="stream_interrupted"
                 ) from None
             attempt.error_code = error.code
+            # Only an adapter that has yielded nothing can have refused before the call.
+            attempt.refused = error.before_call and not attempt.answered
             raise
         except Exception as exc:
             # Never let unknown exception text (it may hold provider output) escape.
@@ -280,10 +294,13 @@ class LlmGateway:
             )
             raise LlmError("unexpected error in the LLM adapter", code="internal_error") from None
         finally:
-            await self._record(request, attempt)
+            if attempt.refused:
+                _log_refusal(request, attempt, self._adapter.name)
+            else:
+                await self._record(request, attempt)
 
     async def _with_timeouts(
-        self, events: AsyncIterator[AdapterStreamEvent], attempt: _Attempt
+        self, events: AsyncIterator[AdapterStreamEvent]
     ) -> AsyncGenerator[AdapterStreamEvent]:
         loop = asyncio.get_running_loop()
         total_deadline = loop.time() + self._timeouts.total_seconds
@@ -298,10 +315,9 @@ class LlmGateway:
             except StopAsyncIteration:
                 return
             except TimeoutError:
+                # Never retried automatically (REA-113); see the module docstring.
                 raise LlmError(
-                    "the provider did not answer in time",
-                    code="provider_timeout",
-                    transient=not attempt.text_seen,
+                    "the provider did not answer in time", code="provider_timeout"
                 ) from None
             first = False
             yield event
@@ -358,6 +374,27 @@ class LlmGateway:
         task.add_done_callback(functools.partial(_record_done, attempt=attempt.number))
         with contextlib.suppress(Exception):  # logged by ``_record_done``
             await asyncio.shield(task)
+
+
+def _log_refusal(request: LlmRequest, attempt: _Attempt, adapter: str) -> None:
+    """The trace of a refusal before any call, which has no ``llm_calls`` row (REA-113)."""
+    correlation = request.correlation
+    logger.warning(
+        "llm_call_refused",
+        error_code=attempt.error_code,
+        provider=request.provider,
+        adapter=adapter,
+        task=request.task,
+        profile=request.profile,
+        model_requested=request.model,
+        attempt=attempt.number,
+        session_id=str(correlation.session_id) if correlation.session_id else None,
+        turn_id=str(correlation.turn_id) if correlation.turn_id else None,
+        request_id=correlation.request_id,
+        parent_execution_id=(
+            str(correlation.parent_execution_id) if correlation.parent_execution_id else None
+        ),
+    )
 
 
 # Record writes that may outlive their caller. Holding them here keeps them from

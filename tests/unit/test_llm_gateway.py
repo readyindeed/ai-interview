@@ -221,15 +221,85 @@ async def test_an_unexpected_adapter_exception_becomes_a_safe_internal_error() -
     assert "secret prompt text" not in repr(logs)
 
 
+# --- Refusals before any call (REA-113, decision 1a) ---------------------------------
+
+
+def key_missing() -> LlmError:
+    return AdapterError("no key", code="provider_key_missing", before_call=True)
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [key_missing(), ProviderMismatchError(expected="openai", actual="baseten")],
+    ids=["key_missing", "provider_mismatch"],
+)
+async def test_a_refusal_before_any_call_writes_no_attempt_record(refusal: LlmError) -> None:
+    records: list[AttemptRecord] = []
+    adapter = FakeLlmAdapter("openai", script=[refusal, FakeStream.ok("never")])
+    gateway = make_gateway(adapter, records=records)
+    with structlog.testing.capture_logs() as logs, pytest.raises(LlmError) as raised:
+        await collect(gateway)
+    assert raised.value is refusal
+    assert records == []
+    assert len(adapter.requests) == 1, "never retried"
+    # Still visible: one log line with the code and the correlation, and no attempt row.
+    (entry,) = [e for e in logs if e["event"] == "llm_call_refused"]
+    assert entry["error_code"] == refusal.code
+    assert (entry["provider"], entry["task"], entry["attempt"]) == (
+        "openai",
+        "baseline_response",
+        1,
+    )
+
+
+def test_a_provider_mismatch_is_always_a_refusal_before_any_call() -> None:
+    assert ProviderMismatchError(expected="openai", actual="baseten").before_call is True
+
+
+def test_errors_are_not_refusals_before_a_call_by_default() -> None:
+    assert AdapterError("auth", code="provider_auth_failed").before_call is False
+
+
+def test_a_refusal_before_any_call_cannot_be_transient() -> None:
+    with pytest.raises(ValueError, match="never transient"):
+        AdapterError("x", code="provider_unavailable", transient=True, before_call=True)
+
+
+async def test_attempts_that_reached_the_provider_are_still_recorded_around_a_refusal() -> None:
+    """A transient failure is recorded; the retry is refused before its call and is not."""
+    records: list[AttemptRecord] = []
+    adapter = FakeLlmAdapter("openai", script=[transient(), key_missing()])
+    with pytest.raises(LlmError) as raised:
+        await collect(make_gateway(adapter, records=records))
+    assert raised.value.code == "provider_key_missing"
+    assert [(r.attempt, r.status, r.error_code) for r in records] == [
+        (1, "failed", "provider_unavailable")
+    ]
+
+
+async def test_a_refusal_after_the_provider_answered_is_still_recorded() -> None:
+    """Defence: an adapter that marks an error as pre-call after a chunk arrived is wrong;
+    the attempt did reach the provider, so its row is kept (unknown usage, never dropped)."""
+    records: list[AttemptRecord] = []
+    adapter = FakeLlmAdapter("openai", script=[FakeStream((ProviderChunk(), key_missing()))])
+    with pytest.raises(LlmError):
+        await collect(make_gateway(adapter, records=records))
+    assert [(r.status, r.error_code) for r in records] == [("failed", "provider_key_missing")]
+
+
 # --- Timeouts --------------------------------------------------------------------
 
 
-async def test_first_chunk_timeout_is_provider_timeout() -> None:
+async def test_first_chunk_timeout_is_provider_timeout_and_not_retried() -> None:
+    clock = Clock()
     adapter = FakeLlmAdapter("openai", script=[FakeStream((FakePause(5),))] * 3)
     with pytest.raises(LlmError) as raised:
-        await collect(make_gateway(adapter, timeouts=Timeouts(0.05, 1, 5)))
+        await collect(make_gateway(adapter, clock=clock, timeouts=Timeouts(0.05, 1, 5)))
     assert raised.value.code == "provider_timeout"
-    assert len(adapter.requests) == 3, "a timeout before any text is transient"
+    # REA-113: a gateway timeout is never retried automatically; the user may press Retry.
+    assert (raised.value.transient, raised.value.retryable) == (False, True)
+    assert len(adapter.requests) == 1
+    assert clock.sleeps == []
 
 
 async def test_idle_timeout_is_provider_timeout_and_not_retried_after_text() -> None:
@@ -252,6 +322,68 @@ async def test_total_timeout_is_provider_timeout() -> None:
 
 def test_default_timeouts_are_the_d10_numbers() -> None:
     assert Timeouts() == Timeouts(first_chunk_seconds=45, idle_seconds=30, total_seconds=120)
+
+
+class VirtualTime(Clock):
+    """One fake clock for the gateway's retry budget and the event loop's timers.
+
+    ``asyncio.timeout`` reads ``loop.time()``, so the running loop's ``time`` is
+    replaced by real time plus ``self.now``. ``advance`` moves both forward at
+    once: a timer that is due then fires on the loop's next pass, with no real wait.
+    """
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        super().__init__()
+        loop = asyncio.get_running_loop()
+        real_time = loop.time
+        monkeypatch.setattr(loop, "time", lambda: real_time() + self.now)
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+class SilentProvider(FakeLlmAdapter):
+    """Sends ``chunks`` provider chunks, ``every`` virtual seconds apart, then goes silent."""
+
+    def __init__(self, time: VirtualTime, *, chunks: int, every: float, silence: float) -> None:
+        super().__init__("openai", script=[])
+        self._time, self._chunks, self._every, self._silence = time, chunks, every, silence
+        self.calls = 0
+
+    async def stream(self, request: LlmRequest) -> AsyncIterator[LlmStreamEvent]:
+        self.calls += 1
+        for _ in range(self._chunks):
+            self._time.advance(self._every)
+            yield ProviderChunk()
+        self._time.advance(self._silence)
+        await asyncio.Event().wait()  # never answers; only the gateway's timer ends this
+        yield ProviderChunk()  # pragma: no cover
+
+
+@pytest.mark.parametrize(
+    ("chunks", "every", "silence"),
+    [(0, 0, 46), (1, 1, 31), (5, 25, 0)],
+    ids=["first_chunk_45s", "idle_30s", "total_120s"],
+)
+async def test_a_gateway_timeout_with_the_d10_numbers_is_not_retried(
+    monkeypatch: pytest.MonkeyPatch, chunks: int, every: float, silence: float
+) -> None:
+    """REA-113, decision 2a: no automatic retry after any of the three gateway timeouts.
+
+    With the D10 numbers this matches what the 30 s retry budget allowed anyway
+    (every gateway timeout fires at 30 s or later); now it is explicit.
+    """
+    time = VirtualTime(monkeypatch)
+    adapter = SilentProvider(time, chunks=chunks, every=every, silence=silence)
+    records: list[AttemptRecord] = []
+    gateway = make_gateway(adapter, clock=time, timeouts=Timeouts(), records=records)
+    with pytest.raises(LlmError) as raised:
+        await collect(gateway)
+    assert raised.value.code == "provider_timeout"
+    assert (raised.value.transient, raised.value.retryable) == (False, True)
+    assert adapter.calls == 1
+    assert time.sleeps == []
+    assert [(r.status, r.error_code) for r in records] == [("failed", "provider_timeout")]
 
 
 # --- Cancellation and closing ------------------------------------------------------
