@@ -202,14 +202,16 @@ async def test_a_running_turn_blocks_pause_and_finish(
 
 
 async def test_a_running_turn_blocks_resume(client: httpx.AsyncClient, sessionmaker: Maker) -> None:
-    """Spec §3: pause, resume and finish all need no running turn. Turn start
-    does not refuse a paused session until T04, so this can happen today."""
+    """Spec §3: pause, resume and finish all need no running turn. Since T04
+    (REA-23) turn start refuses a paused session, so the API cannot reach this
+    state any more; the test builds it directly (a turn left running from
+    before the pause) to keep resume's own check covered."""
     session_id = await new_session(client)
-    await call(client, session_id, "pause", expected_state_version=1)
     await service.begin_turn(
         sessionmaker, session_id=session_id, client_turn_id=uuid.uuid4(), content="hello"
     )
-    assert code(await call(client, session_id, "resume", expected_state_version=2)) == (
+    await _set(sessionmaker, session_id, status="paused", active_since=None)
+    assert code(await call(client, session_id, "resume", expected_state_version=1)) == (
         "turn_in_progress"
     )
 

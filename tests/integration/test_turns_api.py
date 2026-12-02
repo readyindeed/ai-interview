@@ -30,7 +30,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.content.loader import CANARY_PATTERN
 from app.factory import create_app
-from app.interview import baseline, service
+from app.interview import baseline, service, turn_commit
 from app.interview.models import InterviewSession, Message, Turn
 from app.llm.contracts import ChatMessage, ModelConfig, StreamEnd, TextDelta
 from app.llm.errors import AdapterError
@@ -130,7 +130,13 @@ async def post_retry(
 
 def assert_well_ordered(events: list[Sse]) -> None:
     """D8, M02 D11: turn_started, decision_started, response_started, deltas,
-    usage, exactly one terminal; seq 1, 2, 3, ..."""
+    usage, then on success phase_changed? and session_state, exactly one
+    terminal; seq 1, 2, 3, ...
+
+    The post-commit events (REA-23) come only on a completed turn: a stream
+    that ends with ``error`` never carries them, and a completed one always
+    carries exactly one ``session_state``.
+    """
     types = [e.event for e in events]
     assert types[0] == "turn_started"
     assert types[-1] in TERMINAL
@@ -141,10 +147,16 @@ def assert_well_ordered(events: list[Sse]) -> None:
         "response_started": 2,
         "message_delta": 3,
         "usage_updated": 4,
-        "turn_completed": 5,
-        "error": 5,
+        "phase_changed": 5,
+        "session_state": 6,
+        "turn_completed": 7,
+        "error": 7,
     }
     assert [rank[t] for t in types] == sorted(rank[t] for t in types)
+    if types[-1] == "turn_completed":
+        assert types.count("session_state") == 1 and types.count("phase_changed") <= 1
+    else:
+        assert "session_state" not in types and "phase_changed" not in types
     seqs = [e.payload["seq"] for e in events]
     assert seqs == list(range(1, len(events) + 1))
     for e in events:
@@ -197,10 +209,11 @@ async def test_a_turn_streams_ordered_events_and_commits_the_reply(
         "message_delta",
         "usage_updated",
         "usage_updated",
+        "session_state",
         "turn_completed",
     ]
     # The first usage event is the decision call's (the demo decision reports none).
-    started, decision_usage, usage, completed = events[0], events[5], events[6], events[7]
+    started, decision_usage, usage, completed = events[0], events[5], events[6], events[8]
     assert decision_usage.payload["data"]["call"]["input_tokens"] is None
     assert started.payload["data"] == {"session_id": str(session_id), "attempt": 1}
     reply = "".join(e.payload["data"]["text"] for e in events if e.event == "message_delta")
@@ -228,7 +241,10 @@ async def test_a_turn_streams_ordered_events_and_commits_the_reply(
             )
         ).scalar_one()
     assert assistant.content == reply
-    assert completed.payload["data"] == {"assistant_message_id": str(assistant.id)}
+    assert completed.payload["data"] == {
+        "assistant_message_id": str(assistant.id),
+        "state_version": 2,
+    }
 
     # What the provider received for the streamed reply: the session's provider
     # and balanced model, the response prompt, and the candidate text in the user
@@ -396,7 +412,7 @@ async def test_a_failing_commit_yields_error_not_turn_completed(
     async def broken_commit(*args: object, **kwargs: object) -> None:
         raise RuntimeError("the database went away")
 
-    monkeypatch.setattr(service, "complete_turn", broken_commit)
+    monkeypatch.setattr(turn_commit, "commit_turn", broken_commit)
     gateways = ScriptedGateways([fixture("baseline_ok")])
     async with serve(app_with(test_settings, gateways)) as client:
         session_id = await new_session(client)
@@ -472,7 +488,7 @@ async def test_pre_stream_errors_are_json_with_d7_status_codes(
         )
         assert await code_of(await post_retry(client, session_id, ok[0].payload["turn_id"])) == (
             409,
-            "turn_not_retryable",
+            "turn_already_completed",
         )
 
         failed_id = uuid.uuid4()
@@ -488,9 +504,10 @@ async def test_pre_stream_errors_are_json_with_d7_status_codes(
             sessionmaker, session_id=session_id, client_turn_id=uuid.uuid4(), content="busy"
         )
         assert await code_of(await post_turn(client, session_id)) == (409, "turn_in_progress")
+        # Spec §11: a running turn answers before the turn's own codes.
         assert await code_of(
             await post_retry(client, session_id, failed[0].payload["turn_id"])
-        ) == (409, "turn_not_retryable")
+        ) == (409, "turn_in_progress")
 
 
 async def test_unknown_body_fields_are_rejected(
@@ -720,7 +737,7 @@ async def test_a_failing_failure_write_still_ends_with_one_error_event(
     async def broken(*args: object, **kwargs: object) -> None:
         raise RuntimeError("the database went away")
 
-    monkeypatch.setattr(service, "complete_turn", broken)
+    monkeypatch.setattr(turn_commit, "commit_turn", broken)
     monkeypatch.setattr(service, "fail_turn", broken)
     gateways = ScriptedGateways([fixture(script)])
     async with serve(app_with(test_settings, gateways)) as client:

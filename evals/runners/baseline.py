@@ -140,6 +140,7 @@ async def _seed_history(sessionmaker: Sessionmaker, session_id: uuid.UUID, case:
             sessionmaker,
             turn_id=begun.turn.id,
             attempt=begun.turn.attempt_count,
+            expected_state_version=begun.state_version,
             content=assistant.content,
         )
 

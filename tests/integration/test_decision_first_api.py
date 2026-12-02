@@ -119,9 +119,10 @@ async def test_a_normal_turn_is_two_calls_two_rows_and_the_d11_event_order(
         "message_delta",
         "usage_updated",
         "usage_updated",
+        "session_state",
         "turn_completed",
     ]
-    assert [int(e.id) for e in events] == list(range(1, 9))
+    assert [int(e.id) for e in events] == list(range(1, 10))
     assert events[1].payload["data"] == {} and events[2].payload["data"] == {}
 
     (used,) = adapters.used

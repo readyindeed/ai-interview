@@ -278,7 +278,11 @@ async def test_same_client_turn_id_after_completion(
         sessionmaker, session_id=interview.id, client_turn_id=client_turn_id, content="hi"
     )
     await service.complete_turn(
-        sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count, content="answer"
+        sessionmaker,
+        turn_id=begun.turn.id,
+        attempt=begun.turn.attempt_count,
+        expected_state_version=begun.state_version,
+        content="answer",
     )
     with pytest.raises(InterviewError) as excinfo:
         await service.begin_turn(
@@ -338,7 +342,11 @@ async def test_turns_are_numbered_per_session(
             sessionmaker, session_id=session_id, client_turn_id=uuid.uuid4(), content="hi"
         )
         await service.complete_turn(
-            sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count, content="ok"
+            sessionmaker,
+            turn_id=begun.turn.id,
+            attempt=begun.turn.attempt_count,
+            expected_state_version=begun.state_version,
+            content="ok",
         )
         seqs.append(begun.turn.seq)
     assert seqs == [1, 2, 1]
@@ -425,7 +433,11 @@ async def test_other_unique_violations_are_not_mistaken_for_a_running_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="hi"
     )
     await service.complete_turn(
-        sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count, content="ok"
+        sessionmaker,
+        turn_id=begun.turn.id,
+        attempt=begun.turn.attempt_count,
+        expected_state_version=begun.state_version,
+        content="ok",
     )
     with pytest.raises(IntegrityError) as excinfo:
         async with sessionmaker() as db, db.begin():
@@ -450,15 +462,50 @@ async def test_complete_turn_writes_the_assistant_message_and_bumps_state_versio
     begun = await service.begin_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="hi"
     )
-    message = await service.complete_turn(
-        sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count, content="answer"
+    completed = await service.complete_turn(
+        sessionmaker,
+        turn_id=begun.turn.id,
+        attempt=begun.turn.attempt_count,
+        expected_state_version=begun.state_version,
+        content="answer",
     )
 
     turn = await _turn(sessionmaker, begun.turn.id)
     assert turn.status == "completed"
     assert turn.finished_at is not None
+    message = completed.assistant
     assert message.role == "assistant" and message.content == "answer"
     assert await _roles(sessionmaker, turn.id) == ["candidate", "assistant"]
+    assert begun.state_version == 1
+    assert (await _session_row(sessionmaker, interview.id)).state_version == 2
+    assert completed.state_version == 2
+
+
+async def test_complete_turn_is_a_compare_and_set_on_the_version_tx1_saw(
+    sessionmaker: Maker, interview: InterviewSession
+) -> None:
+    """D7 (M01 review, REA-111): a session changed since Tx1 refuses the commit,
+    and nothing of the turn is written."""
+    begun = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="hi"
+    )
+    async with sessionmaker() as db, db.begin():
+        await db.execute(
+            update(InterviewSession)
+            .where(InterviewSession.id == interview.id)
+            .values(state_version=InterviewSession.state_version + 1)
+        )
+    with pytest.raises(InterviewError) as excinfo:
+        await service.complete_turn(
+            sessionmaker,
+            turn_id=begun.turn.id,
+            attempt=begun.turn.attempt_count,
+            expected_state_version=begun.state_version,
+            content="answer",
+        )
+    assert excinfo.value.code == "state_conflict"
+    assert await _roles(sessionmaker, begun.turn.id) == ["candidate"]
+    assert (await _turn(sessionmaker, begun.turn.id)).status == "running"
     assert (await _session_row(sessionmaker, interview.id)).state_version == 2
 
 
@@ -503,7 +550,11 @@ async def test_a_turn_that_is_no_longer_running_cannot_complete(
     )
     with pytest.raises(InterviewError) as excinfo:
         await service.complete_turn(
-            sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count, content="late"
+            sessionmaker,
+            turn_id=begun.turn.id,
+            attempt=begun.turn.attempt_count,
+            expected_state_version=begun.state_version,
+            content="late",
         )
     assert excinfo.value.code == "turn_not_running"
     assert await _roles(sessionmaker, begun.turn.id) == ["candidate"]
@@ -517,7 +568,11 @@ async def test_fail_turn_leaves_a_finished_turn_alone(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="hi"
     )
     await service.complete_turn(
-        sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count, content="ok"
+        sessionmaker,
+        turn_id=begun.turn.id,
+        attempt=begun.turn.attempt_count,
+        expected_state_version=begun.state_version,
+        content="ok",
     )
     await service.fail_turn(
         sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count, code="internal_error"
@@ -578,7 +633,13 @@ async def test_retry_reruns_the_latest_failed_turn(
     assert retried.candidate.id == begun.candidate.id
     assert await _count(sessionmaker, Message) == 1
 
-    await service.complete_turn(sessionmaker, turn_id=turn.id, attempt=2, content="ok")
+    await service.complete_turn(
+        sessionmaker,
+        turn_id=turn.id,
+        attempt=2,
+        expected_state_version=retried.state_version,
+        content="ok",
+    )
     assert await _roles(sessionmaker, turn.id) == ["candidate", "assistant"]
 
 
@@ -591,10 +652,13 @@ async def _retry_code(sessionmaker: Maker, session_id: uuid.UUID, turn_id: uuid.
 async def test_retry_is_refused_for_running_completed_and_older_turns(
     sessionmaker: Maker, interview: InterviewSession
 ) -> None:
+    """Spec §11 and REA-23: a running turn answers ``turn_in_progress`` and a
+    completed one ``turn_already_completed``; only an older failed turn is
+    ``turn_not_retryable``."""
     first = await service.begin_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="one"
     )
-    assert await _retry_code(sessionmaker, interview.id, first.turn.id) == "turn_not_retryable"
+    assert await _retry_code(sessionmaker, interview.id, first.turn.id) == "turn_in_progress"
 
     await service.fail_turn(
         sessionmaker,
@@ -606,12 +670,16 @@ async def test_retry_is_refused_for_running_completed_and_older_turns(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="two"
     )
     await service.complete_turn(
-        sessionmaker, turn_id=second.turn.id, attempt=second.turn.attempt_count, content="ok"
+        sessionmaker,
+        turn_id=second.turn.id,
+        attempt=second.turn.attempt_count,
+        expected_state_version=second.state_version,
+        content="ok",
     )
 
     # The failed turn is no longer the latest, and the latest is completed.
     assert await _retry_code(sessionmaker, interview.id, first.turn.id) == "turn_not_retryable"
-    assert await _retry_code(sessionmaker, interview.id, second.turn.id) == "turn_not_retryable"
+    assert await _retry_code(sessionmaker, interview.id, second.turn.id) == "turn_already_completed"
 
 
 async def test_retry_of_a_turn_from_another_session_is_refused(
@@ -655,7 +723,11 @@ async def test_sweep_marks_running_turns_failed(
         sessionmaker, session_id=other.id, client_turn_id=uuid.uuid4(), content="hi"
     )
     await service.complete_turn(
-        sessionmaker, turn_id=done.turn.id, attempt=done.turn.attempt_count, content="ok"
+        sessionmaker,
+        turn_id=done.turn.id,
+        attempt=done.turn.attempt_count,
+        expected_state_version=done.state_version,
+        content="ok",
     )
 
     assert await service.sweep_running_turns(sessionmaker) == 1
@@ -675,7 +747,11 @@ async def test_history_has_completed_turns_and_the_current_candidate_message(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="q1"
     )
     await service.complete_turn(
-        sessionmaker, turn_id=first.turn.id, attempt=first.turn.attempt_count, content="a1"
+        sessionmaker,
+        turn_id=first.turn.id,
+        attempt=first.turn.attempt_count,
+        expected_state_version=first.state_version,
+        content="a1",
     )
     failed = await service.begin_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="lost"
@@ -705,7 +781,11 @@ async def test_session_view_lists_turns_and_messages_in_order(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="q1"
     )
     await service.complete_turn(
-        sessionmaker, turn_id=first.turn.id, attempt=first.turn.attempt_count, content="a1"
+        sessionmaker,
+        turn_id=first.turn.id,
+        attempt=first.turn.attempt_count,
+        expected_state_version=first.state_version,
+        content="a1",
     )
     second = await service.begin_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="q2"
@@ -811,13 +891,25 @@ async def test_a_late_write_from_an_earlier_attempt_cannot_end_the_retry(
     assert retried.turn.attempt_count == 2
 
     with pytest.raises(InterviewError) as excinfo:
-        await service.complete_turn(sessionmaker, turn_id=begun.turn.id, attempt=1, content="old")
+        await service.complete_turn(
+            sessionmaker,
+            turn_id=begun.turn.id,
+            attempt=1,
+            expected_state_version=begun.state_version,
+            content="old",
+        )
     assert excinfo.value.code == "turn_not_running"
     await service.fail_turn(sessionmaker, turn_id=begun.turn.id, attempt=1, code="internal_error")
     await service.cancel_turn(sessionmaker, turn_id=begun.turn.id, attempt=1)
     assert (await _turn(sessionmaker, begun.turn.id)).status == "running"
 
-    await service.complete_turn(sessionmaker, turn_id=begun.turn.id, attempt=2, content="new")
+    await service.complete_turn(
+        sessionmaker,
+        turn_id=begun.turn.id,
+        attempt=2,
+        expected_state_version=begun.state_version,
+        content="new",
+    )
     assert await _roles(sessionmaker, begun.turn.id) == ["candidate", "assistant"]
 
 
@@ -830,7 +922,13 @@ async def test_concurrent_complete_and_retry_do_not_deadlock(
             sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="hi"
         )
         outcomes = await asyncio.gather(
-            service.complete_turn(sessionmaker, turn_id=begun.turn.id, attempt=1, content="ok"),
+            service.complete_turn(
+                sessionmaker,
+                turn_id=begun.turn.id,
+                attempt=1,
+                expected_state_version=begun.state_version,
+                content="ok",
+            ),
             service.begin_retry(sessionmaker, session_id=interview.id, turn_id=begun.turn.id),
             return_exceptions=True,
         )
@@ -898,7 +996,13 @@ async def test_turn_inputs_carry_the_transcript_state_and_the_evidence_ids(
     first = await service.begin_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="one"
     )
-    await service.complete_turn(sessionmaker, turn_id=first.turn.id, attempt=1, content="reply")
+    await service.complete_turn(
+        sessionmaker,
+        turn_id=first.turn.id,
+        attempt=1,
+        expected_state_version=first.state_version,
+        content="reply",
+    )
     failed = await service.begin_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="lost"
     )
@@ -945,7 +1049,13 @@ async def test_turn_inputs_place_m01_turns_in_the_first_phase(
     first = await service.begin_turn(
         sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="m01"
     )
-    await service.complete_turn(sessionmaker, turn_id=first.turn.id, attempt=1, content="reply")
+    await service.complete_turn(
+        sessionmaker,
+        turn_id=first.turn.id,
+        attempt=1,
+        expected_state_version=first.state_version,
+        content="reply",
+    )
     async with sessionmaker() as db, db.begin():
         await db.execute(update(Turn).where(Turn.id == first.turn.id).values(phase_at_start=None))
     current = await service.begin_turn(

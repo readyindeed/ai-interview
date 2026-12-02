@@ -10,8 +10,12 @@ from app.interview.domain.decision import (
     DECISION_SCHEMA_VERSION,
     ApprovedAction,
     InterviewDecision,
+    TurnDecisionRecord,
 )
-from tests.interview_domain_fixtures import decision, update
+from app.interview.domain.guards import GuardState, guard
+from app.interview.domain.phases import Phase
+from app.interview.domain.state import DomainState
+from tests.interview_domain_fixtures import decision, snapshot, update
 
 FIELDS = {
     "intent",
@@ -143,3 +147,24 @@ def test_approved_action_fields() -> None:
         "focus_item_id",
         "response_brief",
     }
+
+
+def test_the_turn_decision_record_round_trips_through_json() -> None:
+    """``turns.decision`` (D6, REA-23): stored as JSON, read back as the same
+    record, the phase strings becoming ``Phase`` values again."""
+    snap = snapshot()
+    proposed = decision(intent="move_on_request", proposed_action="advance_phase")
+    state = GuardState(
+        current_phase=Phase.PROBLEM_INTRODUCTION,
+        phase_turn_count=0,
+        domain_state=DomainState(),
+        candidate_message_ids=frozenset(),
+    )
+    guarded = guard(proposed, state, snap)
+    record = TurnDecisionRecord(
+        decision=proposed, approved=guarded.approved, adjustments=list(guarded.adjustments)
+    )
+    stored = json.loads(json.dumps(record.model_dump(mode="json")))
+    assert set(stored) == {"decision", "approved", "adjustments"}
+    assert stored["approved"]["to_phase"] == "requirements_clarification"
+    assert TurnDecisionRecord.model_validate(stored) == record

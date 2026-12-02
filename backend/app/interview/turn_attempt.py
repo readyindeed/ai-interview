@@ -20,10 +20,9 @@ from dataclasses import dataclass
 import structlog
 
 from app.interview import service
-from app.interview.events import CallUsage, EventSequencer, UsageUpdated
+from app.interview.events import CallUsage, EventSequencer, TurnErrorCode, UsageUpdated
 from app.interview.service import BegunTurn, Sessionmaker
 from app.llm.contracts import AttemptRecord
-from app.llm.errors import ErrorCode
 from app.observability.llm_calls import UsageTotals, record_llm_call, session_usage_totals
 from app.observability.models import LlmCall
 
@@ -71,7 +70,7 @@ class TurnAttempt:
         self._recorded.clear()
         return drained
 
-    async def fail(self, code: ErrorCode, *, log_event: str) -> None:
+    async def fail(self, code: TurnErrorCode, *, log_event: str) -> None:
         """``CancelledError`` is not caught."""
         try:
             await service.fail_turn(

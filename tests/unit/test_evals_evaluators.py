@@ -2,7 +2,7 @@
 
 import uuid
 
-from app.interview.events import CallUsage, EventSequencer, TurnEvent
+from app.interview.events import CallUsage, EventSequencer, TurnError, TurnEvent, error_data
 from app.llm.contracts import ChatMessage
 from app.observability.llm_calls import UsageTotals
 from evals.dataset import Case
@@ -50,13 +50,22 @@ def _events(
     events: list[TurnEvent] = [seq.turn_started(session_id=uuid.uuid4(), attempt=1)]
     events.extend(seq.message_delta(text) for text in texts)
     events.append(seq.usage_updated(usage or _usage(), TOTALS))
-    if terminal == "completed":
-        events.append(seq.turn_completed(assistant_message_id=uuid.uuid4()))
+    if terminal in {"completed", "both"}:
+        seq.mark_committed()
+        completed = seq.turn_completed(assistant_message_id=uuid.uuid4(), state_version=2)
+        events.append(completed)
+        if terminal == "both":
+            # The sequencer refuses a second terminal event (REA-23), so a broken
+            # stream has to be built by hand.
+            events.append(
+                TurnError(
+                    seq=completed.seq + 1,
+                    turn_id=completed.turn_id,
+                    data=error_data("internal_error"),
+                )
+            )
     elif terminal == "error":
         events.append(seq.error("provider_unavailable"))
-    elif terminal == "both":
-        events.append(seq.turn_completed(assistant_message_id=uuid.uuid4()))
-        events.append(seq.error("internal_error"))
     return events
 
 

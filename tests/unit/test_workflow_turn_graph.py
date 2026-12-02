@@ -15,8 +15,9 @@ import anyio
 import pytest
 
 from app.content.loader import CANARY_PATTERN
-from app.interview.domain.decision import InterviewDecision
+from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.events import EventSequencer, TurnEvent
+from app.interview.turn_commit import CommittedTurn
 from app.interview.workflow.context import TurnContext
 from app.interview.workflow.turn_graph import (
     TURN_GRAPH,
@@ -32,6 +33,15 @@ from tests.unit.test_workflow_prompts import KNOWLEDGE_LINE, context
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
 CONFIG = ModelConfig(fast="fast-model", balanced="balanced-model", quality="quality-model")
+
+
+# What the fake commit returns; the graph only passes it on to the runner.
+COMMITTED = CommittedTurn(
+    assistant_message_id=uuid.UUID(int=99),
+    state_version=2,
+    phase_change=None,
+    state=None,  # type: ignore[arg-type]
+)
 
 
 def decision(**fields: Any) -> InterviewDecision:
@@ -64,14 +74,16 @@ class Harness:
         self.ctx = ctx or context()
         self.records: list[AttemptRecord] = []
         self.committed: list[str] = []
+        self.records_committed: list[TurnDecisionRecord] = []
         self.outcome = TurnOutcome()
 
         async def recorder(record: AttemptRecord) -> None:
             self.records.append(record)
 
-        async def commit(reply: str) -> uuid.UUID:
+        async def commit(reply: str, record: TurnDecisionRecord) -> CommittedTurn:
             self.committed.append(reply)
-            return uuid.UUID(int=99)
+            self.records_committed.append(record)
+            return COMMITTED
 
         self.events = EventSequencer(self.ctx.turn_id)
         self.deps = TurnDeps(
@@ -125,7 +137,21 @@ async def test_a_normal_turn_is_one_structured_call_then_one_stream() -> None:
     assert "tools" not in response_request.model_dump()
     assert [r.task for r in harness.records] == ["decision", "response"]
     assert harness.committed == ["How many redirects?"]
-    assert harness.outcome.assistant_message_id == uuid.UUID(int=99)
+    assert harness.outcome.committed is COMMITTED
+
+
+async def test_the_commit_gets_the_proposal_the_approved_action_and_the_adjustments() -> None:
+    """D6: ``turns.decision`` keeps what the model proposed apart from what the
+    guards approved (shape approved on 2026-12-02)."""
+    proposed = decision(proposed_action="advance_phase", assessment_note="Too early.")
+    harness = Harness(fake(FakeStructured.of(proposed)))
+    await harness.run()
+    (record,) = harness.records_committed
+    assert record.decision == proposed
+    assert record.approved.action == "ask_question"
+    assert [(a.rule, a.original, a.applied) for a in record.adjustments] == [
+        ("advance_not_allowed", "advance_phase", "ask_question")
+    ]
 
 
 async def test_each_call_sees_only_what_d10_allows() -> None:

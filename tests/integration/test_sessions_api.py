@@ -47,7 +47,11 @@ async def test_create_and_read_a_session(
             sessionmaker, session_id=session_id, client_turn_id=uuid.uuid4(), content="hello"
         )
         await service.complete_turn(
-            sessionmaker, turn_id=begun.turn.id, attempt=begun.turn.attempt_count, content="welcome"
+            sessionmaker,
+            turn_id=begun.turn.id,
+            attempt=begun.turn.attempt_count,
+            expected_state_version=begun.state_version,
+            content="welcome",
         )
 
         read = await client.get(f"/api/sessions/{session_id}")

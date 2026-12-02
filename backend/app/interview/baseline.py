@@ -157,8 +157,12 @@ async def run_turn(
             await record_failure("internal_error")
             yield events.error("internal_error")
             return
-        assistant = await service.complete_turn(
-            sessionmaker, turn_id=turn.id, attempt=attempt, content=reply
+        completed = await service.complete_turn(
+            sessionmaker,
+            turn_id=turn.id,
+            attempt=attempt,
+            expected_state_version=begun.state_version,
+            content=reply,
         )
     except LlmError as error:
         await record_failure(error.code)
@@ -178,4 +182,7 @@ async def run_turn(
         yield events.error("internal_error")
         return
     # Tx2 has committed: only now is the reply part of the session (D6).
-    yield events.turn_completed(assistant_message_id=assistant.id)
+    events.mark_committed()
+    yield events.turn_completed(
+        assistant_message_id=completed.assistant.id, state_version=completed.state_version
+    )
