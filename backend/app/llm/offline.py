@@ -140,3 +140,23 @@ def configure_offline_env(
         atexit.register(shutil.rmtree, cache_dir, ignore_errors=True)
     prepare_tiktoken_cache(bundled_tokenizer_dir(), cache_dir)
     target_env[CACHE_DIR_VARIABLE] = str(cache_dir)
+
+
+_process_cache_dir: Path | None = None
+
+
+def ensure_offline_env() -> Path:
+    """Applies D10 to the process environment once; later calls change nothing.
+
+    Two places need it before their library loads: the LiteLLM adapter module
+    (before ``import litellm``) and the M02 workflow (before LangChain and
+    LangGraph, REA-19). Both call this, so the process has one tokenizer cache.
+    Returns the cache directory.
+    """
+    global _process_cache_dir
+    if _process_cache_dir is None:
+        cache_dir = Path(tempfile.mkdtemp(prefix="ai-interview-tiktoken-"))
+        atexit.register(shutil.rmtree, cache_dir, ignore_errors=True)
+        configure_offline_env(cache_dir=cache_dir)
+        _process_cache_dir = cache_dir
+    return _process_cache_dir

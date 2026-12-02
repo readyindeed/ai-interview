@@ -21,6 +21,19 @@ streams:
   - error: {code: provider_rate_limited, transient: true, retry_after: 2}   # refuse the call
 ```
 
+A fixture may also script the structured decision calls of an M02 turn (REA-19).
+They are played in their own order, one per `complete_structured()` call, then
+the demo decision:
+
+```yaml
+decisions:
+  - json: {intent: answer, proposed_action: ask_question, coverage_updates: [], focus_item_id: null,
+           hint_level: 0, assessment_note: "...", response_brief: "..."}
+    usage: {input_tokens: 300, output_tokens: 40, total_tokens: 340}   # optional
+  - content: '{"intent": "answer"'   # raw text that does not parse: decision_invalid
+  - error: {code: provider_unavailable, transient: true}
+```
+
 Load script and pricing together with `app.llm.fake.load_fixture(path)`. Fixture
 prices are recorded with `pricing_source = "fake-fixture"`, never as LiteLLM prices.
 

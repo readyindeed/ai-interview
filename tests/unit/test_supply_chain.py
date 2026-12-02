@@ -84,3 +84,24 @@ def test_no_unexpected_startup_hooks() -> None:
         if path.suffix == ".pth" or path.name in {"sitecustomize.py", "usercustomize.py"}
     }
     assert {name for name in found if not KNOWN_PTH.match(name)} == set()
+
+
+# M02 D14: the LangChain family enters with exact pins on the latest patch that
+# was at least 7 days old on 2026-12-02 (REA-19). langchain-litellm is not used
+# in T03 (D14 amendment of 2026-11-30), so it must not be locked.
+M02_PINS = {"langchain-core": "1.8.4", "langgraph": "1.2.24"}
+
+
+@pytest.mark.parametrize(("package", "version"), sorted(M02_PINS.items()))
+def test_m02_packages_have_exact_pins_and_are_locked_once(package: str, version: str) -> None:
+    assert f"{package}=={version}" in PYPROJECT["project"]["dependencies"]
+    assert [p["version"] for p in _locked(package)] == [version]
+
+
+def test_langchain_litellm_is_not_locked() -> None:
+    assert _locked("langchain-litellm") == []
+
+
+def test_langsmiths_pytest_plugin_is_not_loaded(pytestconfig: pytest.Config) -> None:
+    """LangSmith stays off (M00 D10): its pytest plugin never runs in our test sessions."""
+    assert pytestconfig.pluginmanager.get_plugin("langsmith_plugin") is None

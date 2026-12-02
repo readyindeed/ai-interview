@@ -13,6 +13,10 @@ set as well, as a second safeguard.
 The hook checks the environment again **after** LiteLLM's code has run
 (REA-112): importing LiteLLM must not undo D10, for example by loading a
 ``.env`` file that brings ``LANGSMITH_API_KEY`` back.
+
+Since M02 (REA-19) the same gate covers the LangChain family: ``langchain_core``,
+``langgraph`` and ``langsmith`` read the LangSmith variables, so they too load
+only after the offline environment is complete.
 """
 
 import json
@@ -29,6 +33,8 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 GATE = r"""
 import importlib.abc, importlib.machinery, json, os, sys
 
+GUARDED = {"litellm", "langchain_core", "langgraph", "langsmith"}
+started = set()  # roots whose first module has begun to execute
 REQUIRED = json.loads(sys.argv[1])
 CACHE = sys.argv[2]
 FORBIDDEN = json.loads(sys.argv[3])
@@ -53,20 +59,25 @@ class CheckedLoader(importlib.abc.Loader):
         return self.inner.create_module(spec)
 
     def exec_module(self, module):
+        name = module.__name__
+        started.add(name.partition(".")[0])
         before = problems()
         if before:
-            violations.append({"when": "before", "problems": before})
-            raise ImportError(f"litellm imported before the offline environment: {before}")
+            violations.append({"module": name, "when": "before", "problems": before})
+            raise ImportError(f"{name} imported before the offline environment: {before}")
         self.inner.exec_module(module)
         after = problems()
         if after:
-            violations.append({"when": "after", "problems": after})
-            raise ImportError(f"importing litellm changed the offline environment: {after}")
+            violations.append({"module": name, "when": "after", "problems": after})
+            raise ImportError(f"importing {name} changed the offline environment: {after}")
 
 
 class OfflineGate(importlib.abc.MetaPathFinder):
     def find_spec(self, name, path=None, target=None):
-        if name != "litellm":
+        # The first module of each package that runs code: ``langgraph`` is a
+        # namespace package, so for it that is a submodule such as ``langgraph.graph``.
+        root = name.partition(".")[0]
+        if root not in GUARDED or root in started:
             return None
         spec = importlib.machinery.PathFinder.find_spec(name, path, target)
         if spec is not None and spec.loader is not None:
@@ -128,7 +139,21 @@ def test_the_gate_refuses_an_import_without_the_offline_environment() -> None:
     result, violations = _run("import litellm")
     assert result.returncode != 0
     assert violations and violations[0]["when"] == "before"
+    assert violations[0]["module"] == "litellm"
     assert CACHE_DIR_VARIABLE in violations[0]["problems"]
+
+
+def test_the_gate_also_refuses_langchain_before_the_offline_environment() -> None:
+    """REA-19: LangChain and LangGraph read the LangSmith variables too."""
+    for module in ("langchain_core", "langgraph.graph", "langsmith"):
+        result, violations = _run(f"import {module}")
+        assert result.returncode != 0, module
+        assert violations and violations[0]["when"] == "before", module
+        assert violations[0]["module"].partition(".")[0] in {
+            "langchain_core",
+            "langgraph",
+            "langsmith",
+        }
 
 
 # Passes the "before" check (the gate is told LITELLM_MODE is not required), then
@@ -152,7 +177,7 @@ def test_the_gate_refuses_an_import_that_changes_the_environment(tmp_path: Path)
     required = {k: v for k, v in OFFLINE_ENV.items() if k != "LITELLM_MODE"}
     result, violations = _run(DOTENV_RESTORES_A_KEY.format(fixture=str(fixture)), required)
     assert result.returncode != 0
-    assert violations == [{"when": "after", "problems": ["LANGSMITH_API_KEY"]}]
+    assert violations == [{"module": "litellm", "when": "after", "problems": ["LANGSMITH_API_KEY"]}]
 
 
 def test_collecting_every_test_imports_litellm_only_after_the_offline_environment() -> None:

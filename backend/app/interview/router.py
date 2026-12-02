@@ -43,11 +43,12 @@ from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, StrictStr
 
 from app.api.errors import ErrorBody, error_response
-from app.interview import baseline, lifecycle, service
+from app.interview import lifecycle, service
 from app.interview.domain.state import SessionStateView
 from app.interview.events import TurnEvent
 from app.interview.models import InterviewSession, Message, Turn
 from app.interview.service import BegunTurn, ErrorCode, InterviewError
+from app.interview.workflow import runner
 from app.llm.contracts import ModelConfig
 from app.observability.llm_calls import session_usage_totals
 
@@ -209,7 +210,7 @@ async def _owned_stream(
     """
     state = request.app.state
     request_id = structlog.contextvars.get_contextvars().get("request_id")
-    stream = baseline.run_turn(
+    stream = runner.run_turn(
         state.sessionmaker,
         gateway_factory=state.gateway_factory,
         provider=config.provider,
@@ -244,6 +245,7 @@ async def _new_turn(
         session_id=session_id,
         client_turn_id=body.client_turn_id,
         content=body.content,
+        workflow_version=runner.WORKFLOW_VERSION,
     )
     async with _owned_stream(request, config, begun) as stream:
         yield stream
@@ -254,8 +256,13 @@ async def _retry_turn(
 ) -> AsyncIterator[TurnStream]:
     """Tx1 for a retry: the stored candidate message, the session's provider and models."""
     config = await service.load_llm_config(request.app.state.sessionmaker, session_id)
+    # A retry runs, and records, the decision-first workflow, also for a turn
+    # that first ran under the M01 baseline (decided on 2026-12-02).
     begun = await service.begin_retry(
-        request.app.state.sessionmaker, session_id=session_id, turn_id=turn_id
+        request.app.state.sessionmaker,
+        session_id=session_id,
+        turn_id=turn_id,
+        workflow_version=runner.WORKFLOW_VERSION,
     )
     async with _owned_stream(request, config, begun) as stream:
         yield stream

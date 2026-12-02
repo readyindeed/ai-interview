@@ -34,6 +34,9 @@ D10: dict[str, tuple[bool, str]] = {
     "provider_timeout": (True, "retry"),
     "stream_interrupted": (True, "retry"),
     "internal_error": (True, "retry"),
+    # M02 D9 (REA-19).
+    "decision_invalid": (True, "retry"),
+    "model_capability_missing": (False, "none"),
 }
 
 
@@ -144,3 +147,29 @@ def test_error_event_is_terminal_shape() -> None:
         "retryable": True,
         "user_action": "retry",
     }
+
+
+def test_decision_and_response_started_have_empty_data_and_parse_back() -> None:
+    """M02 D11: the two phases of a decision-first turn; the decision itself is never sent."""
+    seq = EventSequencer(TURN_ID)
+    events = [
+        seq.turn_started(session_id=SESSION_ID, attempt=1),
+        seq.decision_started(),
+        seq.response_started(),
+    ]
+    assert [(e.type, e.seq) for e in events] == [
+        ("turn_started", 1),
+        ("decision_started", 2),
+        ("response_started", 3),
+    ]
+    for event in events[1:]:
+        dumped = event.model_dump(mode="json")
+        assert dumped["data"] == {}
+        assert TypeAdapter(TurnEvent).validate_python(dumped) == event
+
+
+def test_new_error_codes_have_user_messages() -> None:
+    assert error_data("decision_invalid").retryable is True
+    capability = error_data("model_capability_missing")
+    assert (capability.retryable, capability.user_action) == (False, "none")
+    assert "another model" in capability.message

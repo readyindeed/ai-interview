@@ -18,7 +18,8 @@ from typing import Any, Self
 class Reply:
     status: int = 200
     headers: dict[str, str] = field(default_factory=dict)
-    # SSE ``data:`` payloads for a 200; a JSON body otherwise.
+    # SSE ``data:`` payloads for a streamed 200; a JSON body for an error, or for a
+    # 200 that answers a non-streamed call (``completion_body``).
     chunks: tuple[dict[str, Any], ...] = ()
     body: dict[str, Any] | None = None
 
@@ -58,6 +59,26 @@ def usage_chunk(prompt: int, completion: int) -> dict[str, Any]:
     }
 
 
+def completion_body(content: str | None, *, usage: dict[str, int] | None = None) -> dict[str, Any]:
+    """A non-streamed chat completion, as OpenAI's wire format has it."""
+    body: dict[str, Any] = {
+        "id": "chatcmpl-test",
+        "object": "chat.completion",
+        "created": 1,
+        "model": "gpt-5.4-mini-2026-03-17",
+        "choices": [
+            {
+                "index": 0,
+                "message": {"role": "assistant", "content": content},
+                "finish_reason": "stop",
+            }
+        ],
+    }
+    if usage is not None:
+        body["usage"] = usage
+    return body
+
+
 def error_reply(status: int, code: str, headers: dict[str, str] | None = None) -> Reply:
     return Reply(
         status=status,
@@ -92,7 +113,7 @@ class FakeOpenAI:
             def do_POST(self) -> None:
                 length = int(self.headers.get("Content-Length", "0"))
                 reply = fake._next(json.loads(self.rfile.read(length) or b"{}"))
-                if reply.status != 200:
+                if reply.status != 200 or reply.body is not None:
                     payload = json.dumps(reply.body or {}).encode()
                     self.send_response(reply.status)
                     self.send_header("Content-Type", "application/json")

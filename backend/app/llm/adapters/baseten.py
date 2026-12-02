@@ -32,11 +32,22 @@ from typing import Any
 
 from app.llm.adapters.litellm_common import (
     capability_status,
+    complete_structured,
     fits_context,
     model_pricing,
     stream_completion,
+    structured_output_support,
 )
-from app.llm.contracts import AdapterStreamEvent, CapabilityStatus, LlmRequest, ModelPricing, Task
+from app.llm.contracts import (
+    AdapterStreamEvent,
+    CapabilityStatus,
+    LlmRequest,
+    ModelPricing,
+    StructuredOutput,
+    StructuredResult,
+    StructuredSupport,
+    Task,
+)
 from app.llm.errors import AdapterError, ProviderMismatchError
 
 BASETEN_PROVIDER = "baseten"
@@ -77,15 +88,32 @@ class BasetenAdapter:
     def capability_status(self, model: str) -> CapabilityStatus:
         return capability_status(self.litellm_model(model))
 
+    def structured_output_support(self, model: str) -> StructuredSupport:
+        return structured_output_support(self.litellm_model(model))
+
+    async def complete_structured(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> StructuredResult:
+        """The M02 decision call (D9): strict JSON schema, not streamed, no tools."""
+        if request.provider != BASETEN_PROVIDER:
+            raise ProviderMismatchError(expected=BASETEN_PROVIDER, actual=request.provider)
+        return await complete_structured(
+            model=self.litellm_model(request.model),
+            request=request,
+            output=output,
+            api_key=self._require_key(),
+            api_base=BASETEN_API_BASE,
+            options=self.call_options(request),
+        )
+
     def fits_context(self, request: LlmRequest) -> bool | None:
         return fits_context(self.litellm_model(request.model), request)
 
     def pricing(self, model: str) -> ModelPricing | None:
         return model_pricing(self.litellm_model(model))
 
-    async def stream(self, request: LlmRequest) -> AsyncGenerator[AdapterStreamEvent]:
-        if request.provider != BASETEN_PROVIDER:
-            raise ProviderMismatchError(expected=BASETEN_PROVIDER, actual=request.provider)
+    def _require_key(self) -> str:
+        """The key for this call; refused before any call when missing or blank (L3)."""
         key = self._key_provider()
         if key is None or not key.strip():
             raise AdapterError(
@@ -93,6 +121,12 @@ class BasetenAdapter:
                 code="provider_key_missing",
                 before_call=True,
             )
+        return key
+
+    async def stream(self, request: LlmRequest) -> AsyncGenerator[AdapterStreamEvent]:
+        if request.provider != BASETEN_PROVIDER:
+            raise ProviderMismatchError(expected=BASETEN_PROVIDER, actual=request.provider)
+        key = self._require_key()
         async with aclosing(
             stream_completion(
                 model=self.litellm_model(request.model),

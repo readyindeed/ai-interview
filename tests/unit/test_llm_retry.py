@@ -72,5 +72,12 @@ def test_errors_that_are_not_transient_are_never_retried(error: LlmError) -> Non
 
 
 def test_task_profiles() -> None:
-    assert TASK_PROFILES == {"baseline_response": "balanced"}
+    # M02 D8: the decision runs on Fast, the response on Balanced.
+    assert TASK_PROFILES == {
+        "baseline_response": "balanced",
+        "decision": "fast",
+        "response": "balanced",
+    }
     assert profile_for("baseline_response") == "balanced"
+    assert profile_for("decision") == "fast"
+    assert profile_for("response") == "balanced"

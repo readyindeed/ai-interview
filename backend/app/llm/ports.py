@@ -7,7 +7,14 @@ and the gateway depend on this port, never on a concrete adapter or SDK.
 from collections.abc import AsyncGenerator
 from typing import Protocol
 
-from app.llm.contracts import AdapterStreamEvent, LlmRequest, ModelPricing
+from app.llm.contracts import (
+    AdapterStreamEvent,
+    LlmRequest,
+    ModelPricing,
+    StructuredOutput,
+    StructuredResult,
+    StructuredSupport,
+)
 
 
 class LlmAdapter(Protocol):
@@ -33,6 +40,25 @@ class LlmAdapter(Protocol):
         adapter releases its HTTP stream at once. Failures are raised as
         ``LlmError`` with a D10 code. The adapter never retries; the gateway
         owns retries and timeouts.
+        """
+        ...
+
+    async def complete_structured(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> StructuredResult:
+        """One non-streamed call that must answer with ``output``'s strict JSON schema (M02 D9).
+
+        Returns the answer's raw text and the usage the provider reported; it
+        does not parse the text (the gateway does). Failures are ``LlmError``
+        with a D10 code, a refusal before the call marked ``before_call``. Never
+        a fallback to JSON mode or prompt-only JSON, and never retried here.
+        """
+        ...
+
+    def structured_output_support(self, model: str) -> StructuredSupport:
+        """Whether ``model`` can answer with a strict JSON schema, from a local table.
+
+        No network. ``unknown`` when the table does not know the model.
         """
         ...
 

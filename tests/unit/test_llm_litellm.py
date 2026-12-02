@@ -31,7 +31,12 @@ import pytest
 from app.config import DEFAULT_BASETEN_MODEL
 from app.llm.adapters import litellm_common
 from app.llm.adapters.baseten import BASETEN_API_BASE, BasetenAdapter
-from app.llm.adapters.litellm_common import capability_status, map_exception, stream_completion
+from app.llm.adapters.litellm_common import (
+    capability_status,
+    complete_structured,
+    map_exception,
+    stream_completion,
+)
 from app.llm.adapters.openai import OPENAI_API_BASE, OpenAIAdapter
 from app.llm.contracts import (
     AttemptRecord,
@@ -42,13 +47,23 @@ from app.llm.contracts import (
     PromptRef,
     ProviderChunk,
     StreamEnd,
+    StructuredOutput,
+    StructuredResult,
     TextDelta,
     Usage,
     UsageReport,
 )
 from app.llm.errors import LlmError, ProviderMismatchError
 from app.llm.gateway import LlmGateway, Timeouts
-from tests.fake_openai import FakeOpenAI, Reply, error_reply, finish_chunk, text_chunk, usage_chunk
+from tests.fake_openai import (
+    FakeOpenAI,
+    Reply,
+    completion_body,
+    error_reply,
+    finish_chunk,
+    text_chunk,
+    usage_chunk,
+)
 from tests.outbound_guard import OutboundGuard
 
 # Through the adapter module, which configures the offline environment first (D10).
@@ -774,3 +789,235 @@ def _append_to(records: list[AttemptRecord]) -> Callable[[AttemptRecord], Any]:
 
 async def _no_sleep(seconds: float) -> None:
     return None
+
+
+# --- Structured calls (M02 D9, REA-19) ------------------------------------------------
+
+STRUCTURED = StructuredOutput(
+    name="Answer",
+    json_schema={
+        "type": "object",
+        "properties": {"word": {"type": "string"}},
+        "required": ["word"],
+        "additionalProperties": False,
+    },
+)
+
+
+def _decision_request(provider: ProviderCase) -> LlmRequest:
+    return provider.request().model_copy(update={"task": "decision", "profile": "fast"})
+
+
+class FakeCompletion:
+    """Shaped like LiteLLM's non-streamed ``ModelResponse``."""
+
+    def __init__(self, content: str | None, usage: dict[str, Any] | None, model: str | None):
+        self.choices = [{"message": {"content": content}, "finish_reason": "stop"}]
+        self.usage = usage
+        self._hidden_params = {"provider_response_model": model}
+
+
+async def test_a_structured_call_sends_a_strict_schema_and_no_stream(
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
+) -> None:
+    fake = _install(monkeypatch, FakeCompletion('{"word": "hi"}', USAGE, PROVIDER_MODEL))  # type: ignore[arg-type]
+    request = _decision_request(provider)
+    result = await provider.adapter().complete_structured(request, STRUCTURED)
+    (call,) = fake.calls
+    assert call["response_format"] == {
+        "type": "json_schema",
+        "json_schema": {"name": "Answer", "schema": STRUCTURED.json_schema, "strict": True},
+    }
+    assert call["stream"] is False
+    assert "stream_options" not in call
+    assert (call["num_retries"], call["max_retries"]) == (0, 0)
+    assert (call["api_key"], call["api_base"], call["model"]) == (
+        FAKE_KEY,
+        provider.api_base,
+        provider.litellm_model,
+    )
+    assert "tools" not in call and "tool_choice" not in call
+    assert call["max_tokens"] == request.max_output_tokens
+    assert result == StructuredResult(
+        content='{"word": "hi"}',
+        usage=Usage(input_tokens=7, output_tokens=2, total_tokens=9),
+        model_reported=PROVIDER_MODEL,
+    )
+
+
+async def test_baseten_structured_calls_keep_retries_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake = _install(monkeypatch, FakeCompletion("{}", USAGE, None))  # type: ignore[arg-type]
+    await BASETEN.adapter().complete_structured(_decision_request(BASETEN), STRUCTURED)
+    assert fake.calls[0]["allowed_openai_params"] == ["max_retries"]
+    # Decided on 2026-12-02: the new tasks send no reasoning_effort (the model default).
+    assert "reasoning_effort" not in fake.calls[0]
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [None, {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}],
+    ids=["absent", "all_zero"],
+)
+async def test_a_structured_call_without_provider_usage_reports_none(
+    monkeypatch: pytest.MonkeyPatch, usage: dict[str, int] | None, provider: ProviderCase
+) -> None:
+    """D13: LiteLLM fills a non-streamed response without usage with zeros (see the
+    loopback guard below). A request always has input, so all-zero is not a count."""
+    _install(monkeypatch, FakeCompletion("{}", usage, None))  # type: ignore[arg-type]
+    result = await provider.adapter().complete_structured(_decision_request(provider), STRUCTURED)
+    assert result.usage is None
+    assert result.model_reported is None
+
+
+async def test_a_structured_answer_without_text_is_empty_content(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, FakeCompletion(None, USAGE, None))  # type: ignore[arg-type]
+    result = await OPENAI.adapter().complete_structured(_decision_request(OPENAI), STRUCTURED)
+    assert result.content == ""  # the gateway's parse then fails: decision_invalid
+
+
+@pytest.mark.parametrize("key", [None, "", "  "])
+async def test_a_structured_call_without_a_key_is_refused_before_the_call(
+    monkeypatch: pytest.MonkeyPatch, key: str | None, provider: ProviderCase
+) -> None:
+    fake = _install(monkeypatch, FakeCompletion("{}", USAGE, None))  # type: ignore[arg-type]
+    with pytest.raises(LlmError) as raised:
+        await provider.adapter(key).complete_structured(_decision_request(provider), STRUCTURED)
+    assert (raised.value.code, raised.value.before_call) == ("provider_key_missing", True)
+    assert fake.calls == []
+
+
+async def test_a_structured_call_maps_provider_errors(
+    monkeypatch: pytest.MonkeyPatch, provider: ProviderCase
+) -> None:
+    error = litellm.exceptions.AuthenticationError(
+        message="secret provider text", llm_provider="openai", model="x"
+    )
+    _install(monkeypatch, error)
+    with pytest.raises(LlmError) as raised:
+        await provider.adapter().complete_structured(_decision_request(provider), STRUCTURED)
+    assert raised.value.code == "provider_auth_failed"
+    assert "secret provider text" not in str(raised.value)
+
+
+@pytest.mark.parametrize(
+    ("info", "expected"),
+    [
+        ({"supports_response_schema": True}, "supported"),
+        ({"supports_response_schema": False}, "unsupported"),
+        ({}, "unknown"),
+        (None, "unknown"),
+    ],
+    ids=["supported", "unsupported", "not_in_map_entry", "unknown_model"],
+)
+def test_structured_output_support_comes_from_the_local_map(
+    monkeypatch: pytest.MonkeyPatch,
+    info: dict[str, Any] | None,
+    expected: str,
+    provider: ProviderCase,
+) -> None:
+    def get_model_info(model: str) -> dict[str, Any]:
+        assert model == provider.litellm_model
+        if info is None:
+            raise Exception("unknown model")  # LiteLLM raises for a model it does not know
+        return info
+
+    monkeypatch.setattr(litellm_common.litellm, "get_model_info", get_model_info)
+    assert provider.adapter().structured_output_support(provider.model) == expected
+
+
+def test_the_default_models_support_structured_output_in_the_pinned_map() -> None:
+    assert OPENAI.adapter().structured_output_support(OPENAI.model) == "supported"
+    assert BASETEN.adapter().structured_output_support(BASETEN.model) == "supported"
+
+
+async def test_loopback_structured_call_reads_the_provider_answer(provider: ProviderCase) -> None:
+    body = completion_body(
+        '{"word": "hi"}', usage={"prompt_tokens": 11, "completion_tokens": 5, "total_tokens": 16}
+    )
+    with FakeOpenAI(Reply(body=body)) as server:
+        result = await complete_structured(
+            model=provider.litellm_model,
+            request=_decision_request(provider),
+            output=STRUCTURED,
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+            options=provider.adapter().call_options(_decision_request(provider)),
+        )
+    assert len(server.requests) == 1
+    sent = server.requests[0]
+    assert sent["response_format"]["json_schema"]["strict"] is True
+    assert "stream" not in sent or sent["stream"] is False
+    assert result == StructuredResult(
+        content='{"word": "hi"}',
+        usage=Usage(input_tokens=11, output_tokens=5, total_tokens=16),
+        model_reported=PROVIDER_MODEL,
+    )
+
+
+async def test_loopback_guard_litellm_invents_zero_usage_for_a_structured_call() -> None:
+    """Guard: litellm 1.111.0 turns a non-streamed response without usage into
+    ``0/0/0``. The adapter reads that as unknown. If a LiteLLM upgrade stops
+    inventing it, this fails, and the all-zero rule can be revisited."""
+    request = _decision_request(OPENAI)
+    no_usage = Reply(body=completion_body('{"word": "hi"}'))
+    with FakeOpenAI(no_usage, no_usage) as server:
+        response = await litellm.acompletion(
+            model=OPENAI.litellm_model,
+            messages=[m.model_dump() for m in request.messages],
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+            stream=False,
+            num_retries=0,
+            max_retries=0,
+        )
+        result = await complete_structured(
+            model=OPENAI.litellm_model,
+            request=request,
+            output=STRUCTURED,
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+        )
+    assert (response.usage.prompt_tokens, response.usage.completion_tokens) == (0, 0)
+    assert result.usage is None
+
+
+async def test_loopback_structured_errors_make_exactly_one_http_attempt(
+    provider: ProviderCase,
+) -> None:
+    replies = (error_reply(503, "overloaded"), Reply(body=completion_body("{}")))
+    with FakeOpenAI(*replies) as server, pytest.raises(LlmError) as raised:
+        await complete_structured(
+            model=provider.litellm_model,
+            request=_decision_request(provider),
+            output=STRUCTURED,
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+            options=provider.adapter().call_options(_decision_request(provider)),
+        )
+    assert len(server.requests) == 1
+    assert raised.value.code == "provider_unavailable"
+
+
+@pytest.mark.parametrize(
+    ("hidden", "expected"),
+    [
+        ({"provider_response_model": "baseten/m-1", "custom_llm_provider": "baseten"}, "m-1"),
+        (
+            {"provider_response_model": "deepseek-ai/V4", "custom_llm_provider": "baseten"},
+            "deepseek-ai/V4",
+        ),
+        ({"provider_response_model": "gpt-x", "custom_llm_provider": "openai"}, "gpt-x"),
+        ({}, None),
+    ],
+    ids=["litellm_prefix_removed", "model_slash_kept", "no_prefix", "absent"],
+)
+async def test_the_structured_model_is_the_providers_name(
+    monkeypatch: pytest.MonkeyPatch, hidden: dict[str, str], expected: str | None
+) -> None:
+    completion = FakeCompletion("{}", USAGE, None)
+    completion._hidden_params = hidden  # type: ignore[assignment]
+    _install(monkeypatch, completion)  # type: ignore[arg-type]
+    result = await OPENAI.adapter().complete_structured(_decision_request(OPENAI), STRUCTURED)
+    assert result.model_reported == expected

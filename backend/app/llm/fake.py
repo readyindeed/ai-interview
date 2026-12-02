@@ -27,6 +27,15 @@ one under ``pricing``. Such prices are labelled ``fake-fixture``, never
 has no test fixtures, so ``demo_script`` gives it a short, synthetic answer for
 every turn. It reports no usage: unknown, never invented.
 
+**Structured calls (M02 D9, REA-19).** ``complete_structured`` plays its own
+script, separate from the stream script: a decision-first turn makes one
+structured call and one stream, and each list is read in its own order. An
+entry is a ``FakeStructured`` (the answer's raw text, so a test can script
+output that does not parse) or an ``LlmError``. ``structured_support`` is what
+``structured_output_support`` answers, ``supported`` by default. The demo
+decision (``DEMO_DECISION_JSON``, synthetic) answers once a book's ``decisions``
+run out, so fake mode can run a decision-first turn without a fixture.
+
 **Fake script per session (REA-86, approved 2026-11-30).** ``APP_FAKE_SCRIPT``
 names a fixture for the running app in fake mode. ``FakeScriptBook`` plays it
 for every session from that session's first call, and the demo answer once it
@@ -36,8 +45,9 @@ because the app builds a new adapter for every turn attempt.
 """
 
 import asyncio
+import json
 from collections.abc import AsyncGenerator, Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -53,6 +63,9 @@ from app.llm.contracts import (
     ModelPricing,
     ProviderChunk,
     StreamEnd,
+    StructuredOutput,
+    StructuredResult,
+    StructuredSupport,
     TextDelta,
     Usage,
     UsageReport,
@@ -70,6 +83,20 @@ DEMO_DELTAS = (
     "What are the main requirements of the system?",
 )
 DEMO_ANSWER = "".join(DEMO_DELTAS)
+# The demo decision: a valid ``InterviewDecision`` (decision.v1) that changes
+# nothing and asks a question. Kept as text: ``app.llm`` does not import the
+# interview domain; a test parses it with the real model.
+DEMO_DECISION_JSON = json.dumps(
+    {
+        "intent": "answer",
+        "proposed_action": "ask_question",
+        "coverage_updates": [],
+        "focus_item_id": None,
+        "hint_level": 0,
+        "assessment_note": "Fake decision. No provider was called.",
+        "response_brief": "Ask the candidate about the main requirements of the system.",
+    }
+)
 
 
 @dataclass(frozen=True)
@@ -97,6 +124,24 @@ class FakeStream:
 type ScriptEntry = FakeStream | LlmError
 
 
+@dataclass(frozen=True)
+class FakeStructured:
+    """One scripted structured answer: raw text, as a provider would send it."""
+
+    content: str
+    usage: Usage | None = None
+    model_reported: str | None = "fake-model"
+    pause: float = 0.0
+
+    @classmethod
+    def of(cls, answer: BaseModel, *, usage: Usage | None = None) -> FakeStructured:
+        """A valid answer: ``answer`` as JSON."""
+        return cls(answer.model_dump_json(), usage=usage)
+
+
+type StructuredEntry = FakeStructured | LlmError
+
+
 def demo_script() -> list[ScriptEntry]:
     """One successful stream of ``DEMO_DELTAS``, without usage."""
     return [FakeStream.ok(*DEMO_DELTAS)]
@@ -107,14 +152,21 @@ class FakeScriptBook:
     its own first call, then the demo answer for every later call. Calls without
     a session id share one position."""
 
-    def __init__(self, entries: Iterable[ScriptEntry], pricing: ModelPricing | None = None) -> None:
+    def __init__(
+        self,
+        entries: Iterable[ScriptEntry],
+        pricing: ModelPricing | None = None,
+        decisions: Iterable[StructuredEntry] = (),
+    ) -> None:
         self._entries = list(entries)
+        self._decisions = list(decisions)
         self.pricing = pricing
         self._next: dict[UUID | None, int] = {}
+        self._next_decision: dict[UUID | None, int] = {}
 
     @classmethod
     def from_fixture(cls, fixture: StreamFixture) -> FakeScriptBook:
-        return cls(fixture.script, fixture.pricing)
+        return cls(fixture.script, fixture.pricing, fixture.decisions)
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -126,6 +178,14 @@ class FakeScriptBook:
             return self._entries[index]
         return FakeStream.ok(*DEMO_DELTAS)
 
+    def next_decision(self, session_id: UUID | None) -> StructuredEntry:
+        """The session's next structured answer, then the demo decision."""
+        index = self._next_decision.get(session_id, 0)
+        self._next_decision[session_id] = index + 1
+        if index < len(self._decisions):
+            return self._decisions[index]
+        return FakeStructured(DEMO_DECISION_JSON)
+
 
 class FakeLlmAdapter:
     def __init__(
@@ -136,6 +196,8 @@ class FakeLlmAdapter:
         book: FakeScriptBook | None = None,
         fits_context: bool | None = None,
         pricing: ModelPricing | None = None,
+        structured: Iterable[StructuredEntry] | None = None,
+        structured_support: StructuredSupport = "supported",
     ) -> None:
         """Plays ``script`` (one entry per call, then ``AdapterError``) or ``book``
         (per session, then the demo answer). Exactly one of the two is given."""
@@ -152,9 +214,20 @@ class FakeLlmAdapter:
         self._book = book
         self._fits_context = fits_context
         self._pricing = pricing if book is None else book.pricing
+        # None: every structured call gets the demo decision (a script that only
+        # cares about the stream). A list is played strictly, then exhausted.
+        structured_entries = list(structured) if structured is not None else []
+        self._structured_demo = structured is None
+        for structured_entry in structured_entries:
+            if not isinstance(structured_entry, FakeStructured | LlmError):
+                raise TypeError("structured entries must be FakeStructured or LlmError instances")
         self._next = 0
         self._requests: list[LlmRequest] = []
         self.closed_streams = 0
+        self._structured = structured_entries
+        self._next_structured = 0
+        self._structured_support: StructuredSupport = structured_support
+        self._structured_requests: list[tuple[LlmRequest, StructuredOutput]] = []
 
     @property
     def provider(self) -> str:
@@ -168,6 +241,40 @@ class FakeLlmAdapter:
     def requests(self) -> tuple[LlmRequest, ...]:
         """Every request received, in order, including those that failed."""
         return tuple(self._requests)
+
+    @property
+    def structured_requests(self) -> tuple[tuple[LlmRequest, StructuredOutput], ...]:
+        """Every structured call received (request and schema), in order."""
+        return tuple(self._structured_requests)
+
+    def structured_output_support(self, model: str) -> StructuredSupport:
+        return self._structured_support
+
+    async def complete_structured(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> StructuredResult:
+        self._structured_requests.append((request.model_copy(deep=True), output))
+        if request.provider != self._provider:
+            raise ProviderMismatchError(expected=self._provider, actual=request.provider)
+        if self._book is not None:
+            entry = self._book.next_decision(request.correlation.session_id)
+        elif self._structured_demo:
+            entry = FakeStructured(DEMO_DECISION_JSON)
+        else:
+            if self._next_structured >= len(self._structured):
+                raise AdapterError(
+                    f"fake structured script exhausted after {len(self._structured)} call(s)",
+                    code="internal_error",
+                )
+            entry = self._structured[self._next_structured]
+            self._next_structured += 1
+        if isinstance(entry, LlmError):
+            raise entry
+        if entry.pause:
+            await asyncio.sleep(entry.pause)
+        return StructuredResult(
+            content=entry.content, usage=entry.usage, model_reported=entry.model_reported
+        )
 
     def fits_context(self, request: LlmRequest) -> bool | None:
         """Scripted answer to the context check; unknown (``None``) by default."""
@@ -274,6 +381,26 @@ class _Entry(_Fixture):
         return FakeStream(tuple(step.build() for step in self.events or ()))
 
 
+class _DecisionSpec(_Fixture):
+    """A scripted structured answer: ``json`` (an object, dumped as is), raw
+    ``content`` (for output that does not parse) or an ``error``."""
+
+    json_answer: dict[str, Any] | None = Field(default=None, alias="json")
+    content: str | None = None
+    error: _ErrorSpec | None = None
+    usage: Usage | None = None
+    pause: Annotated[float, Field(ge=0)] = 0.0
+
+    def build(self) -> StructuredEntry:
+        given = [v for v in (self.json_answer, self.content, self.error) if v is not None]
+        if len(given) != 1:
+            raise ValueError("a decision needs exactly one of json, content, error")
+        if self.error is not None:
+            return self.error.build()
+        content = self.content if self.content is not None else json.dumps(self.json_answer)
+        return FakeStructured(content, usage=self.usage, pause=self.pause)
+
+
 class _PricingSpec(_Fixture):
     """USD per token. Strings keep the decimal exact (``"7.5e-7"``)."""
 
@@ -291,12 +418,15 @@ class _File(_Fixture):
     # Absent: the fake model is unpriced, as an unknown model would be (D13).
     pricing: _PricingSpec | None = None
     streams: list[_Entry] = Field(min_length=1)
+    # Structured answers (M02 decision calls), played in their own order.
+    decisions: list[_DecisionSpec] = Field(default_factory=list)
 
 
 @dataclass(frozen=True)
 class StreamFixture:
     script: list[ScriptEntry]
     pricing: ModelPricing | None
+    decisions: list[StructuredEntry] = field(default_factory=list)
 
 
 def parse_fixture(data: Any) -> StreamFixture:
@@ -304,6 +434,7 @@ def parse_fixture(data: Any) -> StreamFixture:
     return StreamFixture(
         script=[entry.build() for entry in parsed.streams],
         pricing=parsed.pricing.build() if parsed.pricing is not None else None,
+        decisions=[decision.build() for decision in parsed.decisions],
     )
 
 

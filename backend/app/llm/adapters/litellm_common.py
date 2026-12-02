@@ -45,9 +45,9 @@ from typing import Any
 
 import structlog
 
-from app.llm.offline import configure_offline_env
+from app.llm.offline import ensure_offline_env
 
-configure_offline_env()
+ensure_offline_env()
 
 import litellm  # noqa: E402  # only after the offline environment is set
 from litellm import exceptions as errors  # noqa: E402
@@ -77,6 +77,9 @@ from app.llm.contracts import (  # noqa: E402
     ModelPricing,
     ProviderChunk,
     StreamEnd,
+    StructuredOutput,
+    StructuredResult,
+    StructuredSupport,
     TextDelta,
     Usage,
     UsageReport,
@@ -307,6 +310,104 @@ async def stream_completion(
         if close is not None:
             with contextlib.suppress(Exception):  # best effort; the outcome is already known
                 await close()
+
+
+async def complete_structured(
+    *,
+    model: str,
+    request: LlmRequest,
+    output: StructuredOutput,
+    api_key: str,
+    api_base: str,
+    options: Mapping[str, Any] | None = None,
+) -> StructuredResult:
+    """One non-streamed call with a strict JSON schema (M02 D9). Returns the raw text.
+
+    The same rules as ``stream_completion``: retries off, an explicit key and
+    base, a blank key refused before the call, mapped errors with fixed messages.
+    ``response_format`` is ``json_schema`` with ``strict: true``; there is no
+    fallback to JSON mode. No ``tools`` argument is ever sent.
+
+    **Usage as the provider reported it (D13).** For a non-streamed response
+    LiteLLM 1.111.0 puts ``0/0/0`` usage in place of usage the provider did not
+    send (a loopback guard test pins this). A request always has input, so an
+    all-zero count is not a measurement and is reported as unknown. The model
+    name the provider answered with is in ``_hidden_params``, an internal
+    attribute (guarded the same way); without it the model is unknown.
+    """
+    if not api_key.strip():
+        raise AdapterError(
+            _MESSAGES["provider_key_missing"], code="provider_key_missing", before_call=True
+        )
+    try:
+        response = await litellm.acompletion(
+            model=model,
+            messages=[message.model_dump() for message in request.messages],
+            api_key=api_key,
+            api_base=api_base,
+            max_tokens=request.max_output_tokens,
+            stream=False,
+            response_format={
+                "type": "json_schema",
+                "json_schema": {"name": output.name, "schema": output.json_schema, "strict": True},
+            },
+            num_retries=0,
+            max_retries=0,
+            **dict(options or {}),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        raise map_exception(exc) from None
+    choices = _get(response, "choices") or []
+    content = _get(_get(choices[0], "message"), "content") if choices else None
+    return StructuredResult(
+        content=content if isinstance(content, str) else "",
+        usage=_reported_usage(_get(response, "usage")),
+        model_reported=_hidden_model(response),
+    )
+
+
+def _reported_usage(raw: Any) -> Usage | None:
+    if raw is None:
+        return None
+    usage = _usage(raw)
+    counts = (usage.input_tokens, usage.output_tokens, usage.total_tokens)
+    if all(count in (None, 0) for count in counts):
+        return None  # LiteLLM's stand-in for "the provider sent none"
+    return usage
+
+
+def _hidden_model(response: Any) -> str | None:
+    """The provider's model name. For some providers (``baseten/``) LiteLLM puts its
+    own provider prefix in front of it; that prefix is not the provider's and is removed."""
+    hidden = getattr(response, "_hidden_params", None)
+    if not isinstance(hidden, Mapping):
+        return None
+    model = hidden.get("provider_response_model")
+    if not isinstance(model, str) or not model:
+        return None
+    prefix = hidden.get("custom_llm_provider")
+    if isinstance(prefix, str) and prefix and model.startswith(f"{prefix}/"):
+        model = model.removeprefix(f"{prefix}/")
+    return model or None
+
+
+def structured_output_support(model: str) -> StructuredSupport:
+    """From LiteLLM's local model map (``supports_response_schema``); no network.
+
+    ``unknown`` when the map does not know the model or says nothing about it.
+    """
+    try:
+        info = litellm.get_model_info(model)
+    except Exception:
+        return "unknown"
+    supported = info.get("supports_response_schema")
+    if supported is True:
+        return "supported"
+    if supported is False:
+        return "unsupported"
+    return "unknown"
 
 
 def capability_status(model: str) -> CapabilityStatus:

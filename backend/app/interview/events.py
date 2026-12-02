@@ -1,4 +1,4 @@
-"""Typed application events of one turn (M01 D8), independent of the transport.
+"""Typed application events of one turn (M01 D8, M02 D11), independent of the transport.
 
 The workflow yields these; the router only encodes them as SSE. Every event has
 the same envelope::
@@ -9,6 +9,15 @@ the same envelope::
 is fixed:
 
     turn_started -> message_delta* -> usage_updated* -> turn_completed | error
+
+A decision-first turn (M02, REA-19) adds two events with empty data:
+``decision_started`` before the decision call and ``response_started`` before
+the response call, so the order is::
+
+    turn_started -> decision_started -> response_started -> message_delta*
+                 -> usage_updated* -> turn_completed | error
+
+The decision, its assessment note and its response brief are never sent.
 
 ``EventSequencer`` assigns ``seq`` and builds the events, so the workflow cannot
 number them wrongly. ``TurnEvent`` is a Pydantic discriminated union on
@@ -41,6 +50,10 @@ class TurnStartedData(_Model):
 
 class MessageDeltaData(_Model):
     text: str
+
+
+class EmptyData(_Model):
+    """No payload: the event itself is the news."""
 
 
 class CallUsage(_Model):
@@ -90,6 +103,16 @@ class TurnStarted(_Envelope):
     data: TurnStartedData
 
 
+class DecisionStarted(_Envelope):
+    type: Literal["decision_started"] = "decision_started"
+    data: EmptyData = EmptyData()
+
+
+class ResponseStarted(_Envelope):
+    type: Literal["response_started"] = "response_started"
+    data: EmptyData = EmptyData()
+
+
 class MessageDelta(_Envelope):
     type: Literal["message_delta"] = "message_delta"
     data: MessageDeltaData
@@ -111,7 +134,13 @@ class TurnError(_Envelope):
 
 
 type TurnEvent = Annotated[
-    TurnStarted | MessageDelta | UsageUpdated | TurnCompleted | TurnError,
+    TurnStarted
+    | DecisionStarted
+    | ResponseStarted
+    | MessageDelta
+    | UsageUpdated
+    | TurnCompleted
+    | TurnError,
     Field(discriminator="type"),
 ]
 
@@ -133,6 +162,9 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     "provider_timeout": "The provider did not answer in time. Retry the turn.",
     "stream_interrupted": "The answer was interrupted. Retry the turn.",
     "internal_error": "Something went wrong on our side. Retry the turn.",
+    "decision_invalid": "The interviewer's decision could not be read. Retry the turn.",
+    "model_capability_missing": "This session's model cannot make structured decisions. "
+    "Start a new session with another model.",
 }
 if set(ERROR_MESSAGES) != set(ERROR_TABLE):  # every D10 code has exactly one message
     raise RuntimeError("ERROR_MESSAGES and the D10 table disagree")
@@ -166,6 +198,12 @@ class EventSequencer:
             turn_id=self._turn_id,
             data=TurnStartedData(session_id=session_id, attempt=attempt),
         )
+
+    def decision_started(self) -> DecisionStarted:
+        return DecisionStarted(seq=self._next(), turn_id=self._turn_id)
+
+    def response_started(self) -> ResponseStarted:
+        return ResponseStarted(seq=self._next(), turn_id=self._turn_id)
 
     def message_delta(self, text: str) -> MessageDelta:
         return MessageDelta(

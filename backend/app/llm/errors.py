@@ -38,6 +38,9 @@ type ErrorCode = Literal[
     "provider_timeout",
     "stream_interrupted",
     "internal_error",
+    # M02 D9: the structured call.
+    "decision_invalid",
+    "model_capability_missing",
 ]
 type UserAction = Literal[
     "configure_key", "check_provider_account", "edit_input", "retry", "wait_and_retry", "none"
@@ -58,6 +61,12 @@ ERROR_TABLE: dict[ErrorCode, tuple[bool, UserAction]] = {
     "provider_timeout": (True, "retry"),
     "stream_interrupted": (True, "retry"),
     "internal_error": (True, "retry"),
+    # The model's structured answer did not parse. No repair call; the user may retry.
+    "decision_invalid": (True, "retry"),
+    # The session's model cannot answer with a strict JSON schema. Its models are
+    # frozen (D11), so only a new session with another model helps: "none" here,
+    # the message says so (D9's "choose another model").
+    "model_capability_missing": (False, "none"),
 }
 if set(ERROR_TABLE) != set(get_args(ErrorCode.__value__)):  # every code has exactly one row
     raise RuntimeError("ERROR_TABLE and ErrorCode disagree")

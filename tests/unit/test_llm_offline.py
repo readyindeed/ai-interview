@@ -22,6 +22,7 @@ from app.llm.offline import (
     TokenizerFile,
     bundled_tokenizer_dir,
     configure_offline_env,
+    ensure_offline_env,
     prepare_tiktoken_cache,
 )
 
@@ -128,3 +129,12 @@ def test_the_process_environment_is_configured_once_litellm_is_loaded() -> None:
     for name, value in OFFLINE_ENV.items():
         assert os.environ[name] == value
     assert Path(os.environ["CUSTOM_TIKTOKEN_CACHE_DIR"]).is_dir()
+
+
+def test_ensure_offline_env_configures_the_process_once() -> None:
+    """REA-19: the workflow and the LiteLLM adapter both ask for D10; one cache dir."""
+    first = ensure_offline_env()
+    second = ensure_offline_env()
+    assert first == second == Path(os.environ["CUSTOM_TIKTOKEN_CACHE_DIR"])
+    for name, value in OFFLINE_ENV.items():
+        assert os.environ[name] == value

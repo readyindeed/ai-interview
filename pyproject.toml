@@ -10,6 +10,10 @@ dependencies = [
     "alembic>=1.20.1,<2",
     "asyncpg>=0.32.0,<1",
     "fastapi>=0.165.0,<1",
+    # Exact pins (M02 D14, REA-19): the latest patches at least 7 days old on
+    # 2026-12-02. tests/unit/test_supply_chain.py checks the pins and the lock.
+    "langchain-core==1.8.4",
+    "langgraph==1.2.24",
     # Exact pin (M00 D10, M01 D2 amendment of 2026-11-29). Never 1.107.0, 1.82.7
     # or 1.82.8. tests/unit/test_supply_chain.py checks the pin and the lock.
     "litellm==1.111.0",
@@ -84,4 +88,11 @@ ignore_missing_imports = true
 testpaths = ["tests"]
 asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
-addopts = ["--strict-markers", "--strict-config"]
+# langsmith (a langchain-core dependency) ships a pytest plugin that would import
+# it, and read its environment, before any test runs. LangSmith stays off (M00 D10).
+addopts = ["--strict-markers", "--strict-config", "-p", "no:langsmith_plugin"]
+# langsmith 0.16.0 calls asyncio.iscoroutinefunction, deprecated in Python 3.14.
+# Its own warning only; every other DeprecationWarning still shows.
+filterwarnings = [
+    "ignore:'asyncio.iscoroutinefunction' is deprecated:DeprecationWarning:langsmith",
+]

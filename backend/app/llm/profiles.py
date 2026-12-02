@@ -8,7 +8,12 @@ gateway never picks another model at run time.
 
 from app.llm.contracts import Profile, Task
 
-TASK_PROFILES: dict[Task, Profile] = {"baseline_response": "balanced"}
+TASK_PROFILES: dict[Task, Profile] = {
+    "baseline_response": "balanced",
+    # M02 D8: the structured decision is a small, fast call; the reply is Balanced.
+    "decision": "fast",
+    "response": "balanced",
+}
 
 
 def profile_for(task: Task) -> Profile:
