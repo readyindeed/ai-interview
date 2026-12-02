@@ -35,6 +35,7 @@ POSTGRES_PASSWORD=${password}
 POSTGRES_DB=smoke
 APP_HOST_PORT=${PORT}
 APP_ALLOWED_ORIGINS=["http://127.0.0.1:${PORT}","http://localhost:${PORT}"]
+APP_LLM_ADAPTER=fake
 EOF
 
 # Every variable compose.yaml reads. Compose lets a shell variable win over
@@ -42,6 +43,8 @@ EOF
 # file decides, whatever the caller's shell exports.
 # The LLM settings matter too: a provider key exported in the caller's shell
 # must never reach the smoke project.
+# The env file above forces the fake adapter (M01 D15: CI and E2E run in fake
+# mode), so the smoke app never selects LiteLLM, even without a key (REA-114).
 COMPOSE_VARIABLES=(
   POSTGRES_USER POSTGRES_PASSWORD POSTGRES_DB
   APP_HOST_PORT APP_ENV APP_LOG_LEVEL APP_ALLOWED_HOSTS APP_ALLOWED_ORIGINS

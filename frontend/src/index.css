@@ -125,11 +125,18 @@ h3 {
 }
 
 textarea,
-input[type='password'] {
+input.masked-key {
   padding: 0.5rem;
   font: inherit;
   border: 1px solid #d1d9e0;
   border-radius: 6px;
+}
+
+/* The API key field is a text input, so the browser's password manager never
+   offers to save it (REA-114). Non-standard, but supported by Chromium and
+   WebKit; where it is not, the key is shown while typed. */
+input.masked-key {
+  -webkit-text-security: disc;
 }
 
 dl {
