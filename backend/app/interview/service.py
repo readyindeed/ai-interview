@@ -24,6 +24,7 @@ import asyncio
 import uuid
 from collections.abc import Coroutine
 from dataclasses import dataclass
+from datetime import datetime
 from importlib import metadata
 from typing import Any, Literal
 
@@ -36,6 +37,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.content.loader import ScenarioCatalog
 from app.content.projection import SNAPSHOT_SCHEMA_VERSION, ScenarioSnapshot
+from app.interview.domain.state import DomainState
 from app.interview.models import ONE_RUNNING_TURN_INDEX, InterviewSession, Message, Turn
 from app.llm.contracts import ModelConfig
 from app.settings.credentials import PROVIDERS, CredentialStore
@@ -44,8 +46,14 @@ logger = structlog.stdlib.get_logger(__name__)
 
 type Sessionmaker = async_sessionmaker[AsyncSession]
 
-# D16: the M01 baseline workflow. Recorded on every turn.
+# D16: the M01 baseline workflow, the default of ``begin_turn``: the eval runner
+# still runs it for the T08 comparison.
 WORKFLOW_VERSION = "baseline-single-pass@1"
+# M02 D8: the decision-first turn graph, which the HTTP API runs.
+DECISION_FIRST_WORKFLOW_VERSION = "decision-first@1"
+# Turns stored before M02 have no ``phase_at_start``. Every such session was still
+# in its first phase (the migration's default), so that is where they belong.
+PRE_M02_PHASE = "problem_introduction"
 # D7: candidate content is 1 to 8000 characters after trimming.
 MAX_CONTENT_CHARS = 8000
 
@@ -115,6 +123,40 @@ class BegunTurn:
 class HistoryMessage:
     role: Literal["candidate", "assistant"]
     content: str
+
+
+@dataclass(frozen=True)
+class TranscriptEntry:
+    """One message the model may see, with its id (coverage evidence cites it) and
+    the phase its turn started in."""
+
+    message_id: uuid.UUID
+    role: Literal["candidate", "assistant"]
+    content: str
+    phase: str
+
+
+@dataclass(frozen=True)
+class TurnInputs:
+    """What a decision-first turn reads from the database before its calls (REA-19).
+
+    ``transcript`` follows the D6 history rule: completed turns before this one,
+    then this turn's candidate message. ``evidence_message_ids`` are every
+    candidate message of the session in the current phase, as strings, this
+    turn's included (module spec §8): the only valid coverage evidence.
+    """
+
+    session_id: uuid.UUID
+    turn_id: uuid.UUID
+    candidate_message_id: uuid.UUID
+    snapshot: ScenarioSnapshot
+    current_phase: str
+    phase_turn_count: int
+    phase_active_ms: int
+    active_since: datetime | None
+    domain_state: DomainState
+    transcript: list[TranscriptEntry]
+    evidence_message_ids: frozenset[str]
 
 
 @dataclass(frozen=True)
@@ -283,8 +325,12 @@ async def begin_turn(
     session_id: uuid.UUID,
     client_turn_id: uuid.UUID,
     content: str,
+    workflow_version: str = WORKFLOW_VERSION,
 ) -> BegunTurn:
     """Stores a ``running`` turn and its candidate message (Tx1, D6).
+
+    The turn records the workflow that runs it and the phase it starts in
+    (``phase_at_start``, M02 D6), read under the session lock.
 
     Idempotency (D7), checked under the session lock:
 
@@ -297,7 +343,8 @@ async def begin_turn(
     cleaned = _clean_content(content)
     try:
         async with sessionmaker() as db, db.begin():
-            require_current_snapshot(await _get_session(db, session_id, lock=True))
+            session = await _get_session(db, session_id, lock=True)
+            require_current_snapshot(session)
             existing = (
                 await db.execute(
                     select(Turn, Message.content)
@@ -328,7 +375,8 @@ async def begin_turn(
                 client_turn_id=client_turn_id,
                 status="running",
                 attempt_count=1,
-                workflow_version=WORKFLOW_VERSION,
+                workflow_version=workflow_version,
+                phase_at_start=session.current_phase,
             )
             db.add(turn)
             await db.flush()  # the message's FK needs the turn row first
@@ -366,13 +414,23 @@ def _duplicate_code(status: str, same_content: bool) -> ErrorCode:
 
 
 async def begin_retry(
-    sessionmaker: Sessionmaker, *, session_id: uuid.UUID, turn_id: uuid.UUID
+    sessionmaker: Sessionmaker,
+    *,
+    session_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    workflow_version: str = WORKFLOW_VERSION,
 ) -> BegunTurn:
     """Sets the session's latest turn back to ``running`` when it failed or was
-    cancelled, and counts the attempt. The stored candidate message is reused."""
+    cancelled, and counts the attempt. The stored candidate message is reused.
+
+    The attempt runs ``workflow_version`` and records it: a baseline turn retried
+    after M02 runs decision-first and says so (decided on 2026-12-02). Its
+    ``phase_at_start`` is the session's current phase.
+    """
     try:
         async with sessionmaker() as db, db.begin():
-            require_current_snapshot(await _get_session(db, session_id, lock=True))
+            session = await _get_session(db, session_id, lock=True)
+            require_current_snapshot(session)
             latest = (
                 await db.execute(
                     select(Turn)
@@ -399,6 +457,8 @@ async def begin_retry(
                     .values(
                         status="running",
                         attempt_count=Turn.attempt_count + 1,
+                        workflow_version=workflow_version,
+                        phase_at_start=session.current_phase,
                         error_code=None,
                         finished_at=None,
                         updated_at=func.now(),
@@ -556,3 +616,67 @@ async def load_history(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) -> lis
             HistoryMessage(role="candidate" if role == "candidate" else "assistant", content=text)
             for role, text in rows
         ]
+
+
+async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) -> TurnInputs:
+    """The session state, transcript and evidence ids for a running turn (REA-19).
+
+    Read in one transaction. Under READ COMMITTED that is not one snapshot, but
+    nothing it reads can change meanwhile: the turn is ``running``, so no other
+    turn commits and pause, resume and finish are refused (D7).
+    """
+    async with sessionmaker() as db, db.begin():
+        current = (await db.execute(select(Turn).where(Turn.id == turn_id))).scalar_one()
+        row = await _get_session(db, current.session_id)
+        phase = func.coalesce(Turn.phase_at_start, PRE_M02_PHASE)
+        transcript_rows = await db.execute(
+            select(Message.id, Message.role, Message.content, phase)
+            .join(Turn, Message.turn_id == Turn.id)
+            .where(
+                Message.session_id == current.session_id,
+                ((Turn.status == "completed") & (Turn.seq < current.seq))
+                | ((Turn.id == current.id) & (Message.role == "candidate")),
+            )
+            .order_by(Turn.seq, _role_order())
+        )
+        transcript = [
+            TranscriptEntry(
+                message_id=message_id,
+                role="candidate" if role == "candidate" else "assistant",
+                content=content,
+                phase=message_phase,
+            )
+            for message_id, role, content, message_phase in transcript_rows
+        ]
+        evidence = await db.execute(
+            select(Message.id)
+            .join(Turn, Message.turn_id == Turn.id)
+            .where(
+                Message.session_id == current.session_id,
+                Message.role == "candidate",
+                phase == row.current_phase,
+            )
+        )
+        candidate_id = (
+            await db.execute(
+                select(Message.id).where(Message.turn_id == turn_id, Message.role == "candidate")
+            )
+        ).scalar_one()
+    try:
+        snapshot = ScenarioSnapshot.model_validate(row.scenario_snapshot)
+        domain_state = DomainState.model_validate(row.domain_state)
+    except ValidationError:
+        raise StoredDataError("interview_sessions state failed validation") from None
+    return TurnInputs(
+        session_id=row.id,
+        turn_id=current.id,
+        candidate_message_id=candidate_id,
+        snapshot=snapshot,
+        current_phase=row.current_phase,
+        phase_turn_count=row.phase_turn_count,
+        phase_active_ms=row.phase_active_ms,
+        active_since=row.active_since,
+        domain_state=domain_state,
+        transcript=transcript,
+        evidence_message_ids=frozenset(str(message_id) for (message_id,) in evidence),
+    )

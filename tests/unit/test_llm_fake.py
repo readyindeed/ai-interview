@@ -270,3 +270,37 @@ async def test_the_e2e_fixture_fails_first_after_text_then_answers_with_usage() 
     second = await _collect(adapter, _session_request(session))
     assert any(isinstance(e, UsageReport) for e in second)
     assert isinstance(second[-1], StreamEnd)
+
+
+def test_a_fixture_can_script_decisions() -> None:
+    """REA-19: structured answers in their own list, as json, raw content or an error."""
+    from app.llm.fake import FakeStructured, parse_fixture
+
+    fixture = parse_fixture(
+        {
+            "schema_version": 1,
+            "streams": [{"events": [{"text": "hi"}]}],
+            "decisions": [
+                {"json": {"a": 1}, "usage": {"input_tokens": 3}},
+                {"content": "not json"},
+                {"error": {"code": "provider_unavailable", "transient": True}},
+            ],
+        }
+    )
+    first, second, third = fixture.decisions
+    assert first == FakeStructured('{"a": 1}', usage=Usage(input_tokens=3))
+    assert second == FakeStructured("not json")
+    assert isinstance(third, LlmError) and third.code == "provider_unavailable"
+
+
+def test_a_decision_needs_exactly_one_kind() -> None:
+    from app.llm.fake import parse_fixture
+
+    with pytest.raises((ValidationError, ValueError)):  # as for streams
+        parse_fixture(
+            {
+                "schema_version": 1,
+                "streams": [{"events": [{"text": "hi"}]}],
+                "decisions": [{"json": {"a": 1}, "content": "x"}],
+            }
+        )

@@ -13,11 +13,12 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 |---|---|---|
 | `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord` | yes |
 | `errors.py` | `LlmError` with a D10 `code`, `retryable`, `user_action`, `transient`, `retry_after`; the code table `ERROR_TABLE`; `ProviderMismatchError`; `AdapterError` | yes |
-| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `fits_context(request)` (D16 pre-check; `None` = unknown window) | yes |
-| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records. `check_context_fit(request)` raises `context_too_large` before any call (D16). `GatewayFactory` is the type the app builds a gateway per turn attempt with. `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
+| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `complete_structured(request, output)` and `structured_output_support(model)` (M02 D9), `fits_context(request)` (D16 pre-check; `None` = unknown window) | yes |
+| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records; `stream(request)` and `invoke_structured(request, schema)` share one attempt loop. `check_context_fit(request)` raises `context_too_large` before any call (D16). `GatewayFactory` is the type the app builds a gateway per turn attempt with. `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
 | `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
 | `usage.py` | `estimate_cost(usage, pricing)`: the D13 cost rule (REA-74) | no, used by the gateway |
-| `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109) | no |
+| `structured.py` | `strict_json_schema(model)`: a Pydantic model as a strict JSON schema, `$ref` inlined (M02 D9) | no, used by the gateway |
+| `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109); `ensure_offline_env()` applies it once per process | no |
 | `adapters/litellm_common.py` | The only `import litellm`: streaming loop, exception mapping, capability check, context fit (`token_counter` estimate + `max_output_tokens` ≤ `max_input_tokens`) | no |
 | `adapters/openai.py` | `OpenAIAdapter` on LiteLLM | no |
 | `adapters/baseten.py` | `BasetenAdapter` on LiteLLM (REA-76): Model API base URL, `baseten/<model>`, `allowed_openai_params=["max_retries"]` (REA-39 L1: otherwise LiteLLM drops `max_retries=0` and the SDK retries twice), `reasoning_effort="none"` for `baseline_response` (D11 amendment) | no |
@@ -78,6 +79,34 @@ loopback test counts the HTTP requests to prove one call is one request.
 Alternatives considered: retrying inside LiteLLM (`num_retries`) would stack with the gateway and the
 SDK, and cannot tell "before" from "after" the first delta. Resuming a cut stream is not possible with
 these APIs (architecture: no resumable token stream).
+
+## Structured calls (M02 D9, REA-19)
+
+`gateway.invoke_structured(request, schema)` makes one **non-streamed** call that must answer with
+`schema`'s strict JSON schema, and returns the parsed model. The M02 decision call uses it with
+`InterviewDecision`.
+
+1. **Before any call:** the session's provider and model (as `stream`), then the adapter's
+   `structured_output_support(model)` from LiteLLM's local map (`supports_response_schema`):
+   `unsupported` raises `model_capability_missing` (not retryable, no record), `unknown` is allowed
+   with the warning `llm_structured_output_unverified`.
+2. **The schema** comes from `structured.strict_json_schema`: every field required (an optional value is
+   `null`), `additionalProperties: false` everywhere, `$ref` inlined, limits (`maxLength`, `maxItems`)
+   kept. The adapter sends `response_format={"type": "json_schema", ..., "strict": true}`. There is no
+   fallback to JSON mode or prompt-only JSON, and no `tools` argument.
+3. **The attempt** runs through the same loop as `stream` (`_attempts` / `_recorded`): retries of
+   transient errors, the recorded `AttemptRecord` (`stream=False`, `response_format=json_schema`),
+   pre-call refusals without a record. One limit covers the whole call, `Timeouts.structured_seconds`
+   = 45 s (decided on 2026-12-02): a non-streamed answer has no first chunk to wait for separately. A
+   timeout is not retried automatically (REA-113).
+4. **Parsing** happens in the gateway, never in the adapter: text that does not parse into `schema`
+   fails the attempt with `decision_invalid` (retryable by the user). There is no repair call. The
+   attempt keeps its usage: the provider answered and was paid.
+
+**Usage of a non-streamed response (D13).** litellm 1.111.0 puts `0/0/0` usage in place of usage the
+provider did not send. A request always has input, so an all-zero count is reported as unknown; a
+loopback guard test fails if a LiteLLM upgrade changes this. The provider's model name comes from
+`_hidden_params["provider_response_model"]`, without the provider prefix LiteLLM adds for `baseten/`.
 
 ## Usage and model, as the provider reported them (D13)
 

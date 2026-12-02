@@ -524,6 +524,7 @@ async def test_the_record_carries_the_non_sensitive_call_parameters() -> None:
     assert record.params.model_dump() == {
         "max_output_tokens": 321,
         "stream": True,
+        "response_format": "text",
         "first_chunk_timeout_s": FAST.first_chunk_seconds,
         "idle_timeout_s": FAST.idle_seconds,
         "total_timeout_s": FAST.total_seconds,

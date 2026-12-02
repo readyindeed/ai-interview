@@ -3,10 +3,17 @@
 Each test builds the app with a gateway factory that plays a scripted
 ``FakeLlmAdapter`` per turn and keeps the adapters, so tests can assert on the
 requests the "provider" received.
+
+Since M02 (REA-19) the routes run the decision-first workflow: every turn makes
+a structured decision call (the fake's demo decision unless a test scripts one,
+with no usage: unknown) and then the streamed response that the script plays.
+These tests keep their M01 subject, the transport, persistence and failure
+rules; ``test_decision_first_api`` covers what is new.
 """
 
 import asyncio
 import json
+import re
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
@@ -25,7 +32,7 @@ from app.content.loader import CANARY_PATTERN
 from app.factory import create_app
 from app.interview import baseline, service
 from app.interview.models import InterviewSession, Message, Turn
-from app.llm.contracts import ModelConfig, StreamEnd, TextDelta
+from app.llm.contracts import ChatMessage, ModelConfig, StreamEnd, TextDelta
 from app.llm.errors import AdapterError
 from app.llm.fake import (
     DEMO_ANSWER,
@@ -122,13 +129,21 @@ async def post_retry(
 
 
 def assert_well_ordered(events: list[Sse]) -> None:
-    """D8: turn_started, deltas, usage, exactly one terminal; seq 1, 2, 3, ..."""
+    """D8, M02 D11: turn_started, decision_started, response_started, deltas,
+    usage, exactly one terminal; seq 1, 2, 3, ..."""
     types = [e.event for e in events]
     assert types[0] == "turn_started"
     assert types[-1] in TERMINAL
     assert sum(t in TERMINAL for t in types) == 1
-    rank = {"turn_started": 0, "message_delta": 1, "usage_updated": 2, "turn_completed": 3}
-    rank["error"] = 3
+    rank = {
+        "turn_started": 0,
+        "decision_started": 1,
+        "response_started": 2,
+        "message_delta": 3,
+        "usage_updated": 4,
+        "turn_completed": 5,
+        "error": 5,
+    }
     assert [rank[t] for t in types] == sorted(rank[t] for t in types)
     seqs = [e.payload["seq"] for e in events]
     assert seqs == list(range(1, len(events) + 1))
@@ -137,6 +152,13 @@ def assert_well_ordered(events: list[Sse]) -> None:
         assert e.id == str(e.payload["seq"])
         assert set(e.payload) == {"type", "seq", "turn_id", "data"}
     assert len({e.payload["turn_id"] for e in events}) == 1
+
+
+def untagged(content: str) -> str:
+    """A candidate message's text, without its ``<candidate_message>`` tag (M02 D10)."""
+    match = re.fullmatch(r'<candidate_message id="[0-9a-f-]{36}">(.*)</candidate_message>', content)
+    assert match is not None, content
+    return match.group(1)
 
 
 async def turn_row(sessionmaker: Maker, turn_id: str) -> Turn:
@@ -169,12 +191,17 @@ async def test_a_turn_streams_ordered_events_and_commits_the_reply(
     assert_well_ordered(events)
     assert [e.event for e in events] == [
         "turn_started",
+        "decision_started",
+        "response_started",
         "message_delta",
         "message_delta",
         "usage_updated",
+        "usage_updated",
         "turn_completed",
     ]
-    started, usage, completed = events[0], events[3], events[4]
+    # The first usage event is the decision call's (the demo decision reports none).
+    started, decision_usage, usage, completed = events[0], events[5], events[6], events[7]
+    assert decision_usage.payload["data"]["call"]["input_tokens"] is None
     assert started.payload["data"] == {"session_id": str(session_id), "attempt": 1}
     reply = "".join(e.payload["data"]["text"] for e in events if e.event == "message_delta")
     call = usage.payload["data"]["call"]
@@ -193,7 +220,7 @@ async def test_a_turn_streams_ordered_events_and_commits_the_reply(
     turn_id = started.payload["turn_id"]
     turn = await turn_row(sessionmaker, turn_id)
     assert (turn.status, turn.error_code, turn.attempt_count) == ("completed", None, 1)
-    assert turn.workflow_version == "baseline-single-pass@1"
+    assert turn.workflow_version == "decision-first@1"
     async with sessionmaker() as db:
         assistant = (
             await db.execute(
@@ -203,20 +230,21 @@ async def test_a_turn_streams_ordered_events_and_commits_the_reply(
     assert assistant.content == reply
     assert completed.payload["data"] == {"assistant_message_id": str(assistant.id)}
 
-    # What the provider received: the session's provider and balanced model, the
-    # baseline prompt version, and the candidate text in the user role only.
+    # What the provider received for the streamed reply: the session's provider
+    # and balanced model, the response prompt, and the candidate text in the user
+    # role only (tagged as data, M02 D10).
     (request,) = gateways.adapters[0].requests
     assert (request.provider, request.model, request.profile) == (
         "openai",
         "gpt-5.4-mini",
         "balanced",
     )
-    assert (request.task, request.max_output_tokens) == ("baseline_response", 1024)
-    assert request.prompt_ref == baseline.PROMPT_REF
+    assert (request.task, request.max_output_tokens) == ("response", 1024)
+    assert request.prompt_ref.prompt_id == "response"
     assert request.correlation.session_id == session_id
     assert str(request.correlation.turn_id) == turn_id
     assert [m.role for m in request.messages] == ["system", "user"]
-    assert request.messages[1].content == "I would start with the requirements."
+    assert untagged(request.messages[1].content) == "I would start with the requirements."
 
 
 async def test_the_next_turn_sees_the_completed_history(
@@ -227,12 +255,19 @@ async def test_the_next_turn_sees_the_completed_history(
         session_id = await new_session(client)
         await post_turn(client, session_id, "one")
         await post_turn(client, session_id, "two")
-    second = gateways.adapters[1].requests[0]
-    assert [(m.role, m.content) for m in second.messages[1:]] == [
-        ("user", "one"),
-        ("assistant", "first reply"),
-        ("user", "two"),
-    ]
+
+    # The decision call of the second turn sees the whole history (M02: the full
+    # transcript), candidate text tagged as data.
+    def history(messages: list[ChatMessage]) -> list[tuple[str, str]]:
+        return [
+            (m.role, untagged(m.content) if m.role == "user" else m.content) for m in messages[1:]
+        ]
+
+    expected = [("user", "one"), ("assistant", "first reply"), ("user", "two")]
+    second, _ = gateways.adapters[1].structured_requests[0]
+    assert history(second.messages) == expected
+    # The response call sees the current phase's messages: the same two turns here.
+    assert history(gateways.adapters[1].requests[0].messages) == expected
 
 
 # --- Failure and retry ----------------------------------------------------------
@@ -247,7 +282,15 @@ async def test_a_stream_that_fails_after_text_ends_with_stream_interrupted(
         events = parse_sse((await post_turn(client, session_id)).text)
 
     assert_well_ordered(events)
-    assert [e.event for e in events] == ["turn_started", "message_delta", "usage_updated", "error"]
+    assert [e.event for e in events] == [
+        "turn_started",
+        "decision_started",
+        "response_started",
+        "message_delta",
+        "usage_updated",
+        "usage_updated",
+        "error",
+    ]
     assert events[-1].payload["data"] == {
         "code": "stream_interrupted",
         "message": events[-1].payload["data"]["message"],
@@ -313,7 +356,14 @@ async def test_a_provider_refusal_becomes_an_error_event(
         events = parse_sse((await post_turn(client, session_id)).text)
 
     assert_well_ordered(events)
-    assert [e.event for e in events] == ["turn_started", "usage_updated", "error"]
+    assert [e.event for e in events] == [
+        "turn_started",
+        "decision_started",
+        "response_started",
+        "usage_updated",
+        "usage_updated",
+        "error",
+    ]
     error = events[-1].payload["data"]
     assert (error["code"], error["retryable"], error["user_action"]) == (
         code,
@@ -332,10 +382,12 @@ async def test_a_context_that_does_not_fit_is_refused_before_any_call(
         session_id = await new_session(client)
         events = parse_sse((await post_turn(client, session_id)).text)
 
-    assert [e.event for e in events] == ["turn_started", "error"]
+    # The decision call's fit check refuses it first (M02: both calls are checked).
+    assert [e.event for e in events] == ["turn_started", "decision_started", "error"]
     error = events[-1].payload["data"]
     assert (error["code"], error["user_action"]) == ("context_too_large", "edit_input")
     assert gateways.adapters[0].requests == ()
+    assert gateways.adapters[0].structured_requests == ()
 
 
 async def test_a_failing_commit_yields_error_not_turn_completed(
@@ -570,13 +622,22 @@ async def test_a_client_disconnect_cancels_the_turn(
             {"client_turn_id": str(uuid.uuid4()), "content": "please wait"},
         )
     events = parse_sse(received.decode())
-    assert [e.event for e in events] == ["turn_started", "message_delta"]
+    assert [e.event for e in events] == [
+        "turn_started",
+        "decision_started",
+        "response_started",
+        "message_delta",
+    ]
     turn_id = events[0].payload["turn_id"]
 
     turn = await _wait_until_not_running(sessionmaker, turn_id)
     assert (turn.status, turn.error_code) == ("cancelled", "cancelled_by_client")
     assert await messages_of(sessionmaker, turn_id) == [("candidate", "please wait")]
     # The provider stream was closed, not left running for 30 s.
+    for _ in range(100):
+        if gateways.adapters[0].closed_streams == 1:
+            break
+        await asyncio.sleep(0.02)
     assert gateways.adapters[0].closed_streams == 1
 
 
@@ -591,8 +652,9 @@ async def test_the_default_factory_in_fake_mode_streams_the_demo_answer(
     assert events[-1].event == "turn_completed"
     reply = "".join(e.payload["data"]["text"] for e in events if e.event == "message_delta")
     assert reply == DEMO_ANSWER
-    usage = next(e for e in events if e.event == "usage_updated").payload["data"]["call"]
-    assert usage["input_tokens"] is None  # the demo reports no usage: unknown, not zero
+    usages = [e.payload["data"]["call"] for e in events if e.event == "usage_updated"]
+    # The demo decision and the demo answer report no usage: unknown, not zero.
+    assert [u["input_tokens"] for u in usages] == [None, None]
 
 
 # --- Review fixes (REA-66 review) ---------------------------------------------------

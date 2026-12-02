@@ -106,7 +106,9 @@ def test_every_d10_code_has_retryable_and_user_action() -> None:
     assert ERROR_TABLE["provider_key_missing"] == (False, "configure_key")
     assert ERROR_TABLE["provider_rate_limited"] == (True, "wait_and_retry")
     assert ERROR_TABLE["stream_interrupted"] == (True, "retry")
-    assert len(ERROR_TABLE) == 13
+    assert ERROR_TABLE["decision_invalid"] == (True, "retry")  # M02 D9
+    assert ERROR_TABLE["model_capability_missing"] == (False, "none")  # M02 D9
+    assert len(ERROR_TABLE) == 15
 
 
 def test_error_takes_retryable_and_user_action_from_the_table() -> None:

@@ -838,3 +838,119 @@ async def test_concurrent_complete_and_retry_do_not_deadlock(
             if isinstance(outcome, BaseException):
                 assert isinstance(outcome, InterviewError), repr(outcome)
         assert (await _turn(sessionmaker, begun.turn.id)).status == "completed"
+
+
+# --- M02 decision-first turns (REA-19) ----------------------------------------------
+
+
+async def test_begin_turn_records_the_phase_and_the_workflow_version(
+    sessionmaker: Maker, interview: InterviewSession
+) -> None:
+    begun = await service.begin_turn(
+        sessionmaker,
+        session_id=interview.id,
+        client_turn_id=uuid.uuid4(),
+        content="hi",
+        workflow_version=service.DECISION_FIRST_WORKFLOW_VERSION,
+    )
+    turn = await _turn(sessionmaker, begun.turn.id)
+    assert (turn.phase_at_start, turn.workflow_version) == (
+        "problem_introduction",
+        "decision-first@1",
+    )
+
+
+async def test_begin_turn_keeps_the_m01_baseline_version_by_default(
+    sessionmaker: Maker, interview: InterviewSession
+) -> None:
+    """The eval runner still runs the baseline for the T08 comparison."""
+    begun = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="hi"
+    )
+    assert (await _turn(sessionmaker, begun.turn.id)).workflow_version == "baseline-single-pass@1"
+
+
+async def test_a_retry_runs_and_records_the_workflow_it_is_given(
+    sessionmaker: Maker, interview: InterviewSession
+) -> None:
+    """Decided on 2026-12-02: a baseline turn retried after M02 runs decision-first
+    and says so."""
+    begun = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="hi"
+    )
+    await service.fail_turn(sessionmaker, turn_id=begun.turn.id, attempt=1, code="internal_error")
+    async with sessionmaker() as db, db.begin():
+        await db.execute(update(Turn).where(Turn.id == begun.turn.id).values(phase_at_start=None))
+
+    retried = await service.begin_retry(
+        sessionmaker,
+        session_id=interview.id,
+        turn_id=begun.turn.id,
+        workflow_version=service.DECISION_FIRST_WORKFLOW_VERSION,
+    )
+    assert retried.turn.workflow_version == "decision-first@1"
+    assert retried.turn.phase_at_start == "problem_introduction"
+
+
+async def test_turn_inputs_carry_the_transcript_state_and_the_evidence_ids(
+    sessionmaker: Maker, interview: InterviewSession
+) -> None:
+    first = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="one"
+    )
+    await service.complete_turn(sessionmaker, turn_id=first.turn.id, attempt=1, content="reply")
+    failed = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="lost"
+    )
+    await service.fail_turn(sessionmaker, turn_id=failed.turn.id, attempt=1, code="internal_error")
+    # A candidate message of an earlier phase is never evidence for this one.
+    older = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="old phase"
+    )
+    await service.fail_turn(sessionmaker, turn_id=older.turn.id, attempt=1, code="internal_error")
+    async with sessionmaker() as db, db.begin():
+        await db.execute(
+            update(Turn).where(Turn.id == older.turn.id).values(phase_at_start="deep_dive")
+        )
+    current = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="two"
+    )
+
+    inputs = await service.load_turn_inputs(sessionmaker, turn_id=current.turn.id)
+
+    assert (inputs.session_id, inputs.turn_id) == (interview.id, current.turn.id)
+    assert inputs.candidate_message_id == current.candidate.id
+    assert inputs.current_phase == "problem_introduction"
+    assert inputs.phase_turn_count == 0
+    assert inputs.domain_state.coverage == {}
+    assert inputs.snapshot.scenario.id == SCENARIO_ID
+    # D6: completed turns, then this turn's candidate message. Failed turns are left out.
+    assert [(e.role, e.content, e.phase) for e in inputs.transcript] == [
+        ("candidate", "one", "problem_introduction"),
+        ("assistant", "reply", "problem_introduction"),
+        ("candidate", "two", "problem_introduction"),
+    ]
+    assert inputs.transcript[0].message_id == first.candidate.id
+    # Module spec §8: every candidate message of this session in the current phase.
+    assert inputs.evidence_message_ids == frozenset(
+        {str(first.candidate.id), str(failed.candidate.id), str(current.candidate.id)}
+    )
+
+
+async def test_turn_inputs_place_m01_turns_in_the_first_phase(
+    sessionmaker: Maker, interview: InterviewSession
+) -> None:
+    """Turns stored before M02 have no ``phase_at_start``; every such session was
+    still in its first phase, the migration's default."""
+    first = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="m01"
+    )
+    await service.complete_turn(sessionmaker, turn_id=first.turn.id, attempt=1, content="reply")
+    async with sessionmaker() as db, db.begin():
+        await db.execute(update(Turn).where(Turn.id == first.turn.id).values(phase_at_start=None))
+    current = await service.begin_turn(
+        sessionmaker, session_id=interview.id, client_turn_id=uuid.uuid4(), content="m02"
+    )
+    inputs = await service.load_turn_inputs(sessionmaker, turn_id=current.turn.id)
+    assert [e.phase for e in inputs.transcript] == ["problem_introduction"] * 3
+    assert str(first.candidate.id) in inputs.evidence_message_ids

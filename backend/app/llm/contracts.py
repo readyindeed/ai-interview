@@ -15,21 +15,31 @@ model after it is built. A call streams ``LlmStreamEvent`` values:
 Adapters also yield ``ProviderChunk`` for a provider chunk that produced none of
 these (a role-only or finish-only chunk, for example). The gateway uses it only
 to reset its chunk timeouts and never passes it on.
+
+A **structured call** (M02 D9) is not streamed: the adapter gets a
+``StructuredOutput`` (a strict JSON schema) and returns one
+``StructuredResult``, the raw text of the answer plus usage as the provider
+reported it. The gateway parses the text; adapters never do.
 """
 
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
 type Role = Literal["system", "user", "assistant"]
-type Task = Literal["baseline_response"]
+# ``baseline_response``: the M01 single-pass baseline (kept for the T08 comparison).
+# ``decision`` and ``response``: the two calls of an M02 decision-first turn (D8).
+type Task = Literal["baseline_response", "decision", "response"]
 type Profile = Literal["fast", "balanced", "quality"]
 type FinishReason = Literal["stop", "length", "content_filter", "other"]
 # D11: ``verified`` when LiteLLM's local model map knows the model; checked locally, no network.
 type CapabilityStatus = Literal["verified", "unverified"]
+# M02 D9: whether a model can answer with a strict JSON schema, from a local table.
+# ``unknown`` is allowed with a logged warning; ``unsupported`` is refused before any call.
+type StructuredSupport = Literal["supported", "unsupported", "unknown"]
 
 
 class _Contract(BaseModel):
@@ -126,6 +136,31 @@ type AdapterStreamEvent = Annotated[
 ]
 
 
+# --- Structured calls (M02 D9) ----------------------------------------------
+
+
+class StructuredOutput(_Contract):
+    """The strict JSON schema a structured call must answer with (M02 D9).
+
+    ``json_schema`` comes from ``app.llm.structured.strict_json_schema``:
+    every field required, no extra properties, no ``$ref``.
+    """
+
+    name: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    json_schema: dict[str, Any]
+
+
+class StructuredResult(_Contract):
+    """What an adapter returns for a structured call: the answer's raw text, not parsed.
+
+    ``usage`` is as the provider reported it, ``None`` when it reported none (D13).
+    """
+
+    content: str
+    usage: Usage | None = None
+    model_reported: str | None = None
+
+
 # --- Attempt metadata (persisted by M01-T06) -----------------------------------
 
 type AttemptStatus = Literal["succeeded", "failed", "cancelled"]
@@ -146,12 +181,17 @@ class ModelPricing(_Contract):
 
 
 class CallParams(_Contract):
-    """The non-sensitive parameters of one call (D5): never messages, prompts or keys."""
+    """The non-sensitive parameters of one call (D5): never messages, prompts or keys.
+
+    A structured call (``response_format = json_schema``) is not streamed: it has
+    no chunk timeouts, only ``total_timeout_s`` (45 s, decided on 2026-12-02).
+    """
 
     max_output_tokens: int = Field(ge=1)
     stream: bool = True
-    first_chunk_timeout_s: float
-    idle_timeout_s: float
+    response_format: Literal["text", "json_schema"] = "text"
+    first_chunk_timeout_s: float | None
+    idle_timeout_s: float | None
     total_timeout_s: float
 
 

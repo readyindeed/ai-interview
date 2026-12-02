@@ -1,4 +1,4 @@
-"""The single entry point for runtime AI inference (M01 D9, D10).
+"""The single entry point for runtime AI inference (M01 D9, D10; M02 D9).
 
 One gateway serves one interview session and its one selected provider and
 ``ModelConfig``. What it adds on top of the adapter:
@@ -37,6 +37,11 @@ One gateway serves one interview session and its one selected provider and
 The adapter's stream is always closed (``aclosing``), also on cancellation and
 when the caller stops reading early. ``CancelledError`` is never swallowed.
 
+**Structured calls (M02 D9).** ``invoke_structured`` makes one non-streamed
+call with a strict JSON schema and parses the answer; see its docstring. It
+shares the attempt loop (``_attempts`` and ``_recorded``) with ``stream``, so
+retries, records and pre-call refusals follow one set of rules.
+
 **Context fit (D16).** ``check_context_fit`` asks the adapter whether the
 request fits the model window before any call; it raises ``context_too_large``
 when it does not. Callers run it before ``stream``.
@@ -59,6 +64,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import structlog
+from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
 from app.llm.contracts import (
@@ -76,6 +82,7 @@ from app.llm.contracts import (
     PromptRef,
     ProviderChunk,
     StreamEnd,
+    StructuredOutput,
     Task,
     TextDelta,
     Usage,
@@ -89,9 +96,11 @@ from app.llm.fake import (
     demo_script,
     load_fixture,
 )
+from app.llm.offline import ensure_offline_env
 from app.llm.ports import LlmAdapter
 from app.llm.profiles import profile_for
 from app.llm.retry import RetryPolicy
+from app.llm.structured import strict_json_schema
 from app.llm.usage import estimate_cost
 
 if TYPE_CHECKING:  # the adapters import LiteLLM; only their types are needed here
@@ -115,6 +124,9 @@ class Timeouts:
     first_chunk_seconds: float = 45
     idle_seconds: float = 30
     total_seconds: float = 120
+    # A structured call is not streamed: one limit for the whole call (decided
+    # on 2026-12-02, REA-19). Like the stream timeouts, never retried automatically.
+    structured_seconds: float = 45
 
 
 DEFAULT_RETRY_POLICY = RetryPolicy()
@@ -226,6 +238,72 @@ class LlmGateway:
         not later when the event loop finalizes the abandoned generator.
         """
         self._check(request)
+        params = self._stream_params(request)
+        run = functools.partial(self._stream_attempt, request)
+        async with aclosing(self._attempts(request, params, run)) as events:
+            async for event in events:
+                yield event
+
+    async def invoke_structured[M: BaseModel](self, request: LlmRequest, schema: type[M]) -> M:
+        """One structured, non-streamed call, parsed into ``schema`` (M02 D9).
+
+        * Before any call: the session's provider and model (as ``stream``), then
+          the model's structured-output support. ``unsupported`` raises
+          ``model_capability_missing`` (not retryable) and nothing is recorded;
+          ``unknown`` is allowed with a logged warning.
+        * The schema sent is strict (``strict_json_schema``). There is never a
+          fallback to JSON mode or to prompt-only JSON.
+        * The same attempt loop as ``stream``: retries, the recorded attempt,
+          pre-call refusals. One limit covers the whole call
+          (``Timeouts.structured_seconds``, 45 s): with no stream there is no
+          first chunk to wait for separately.
+        * An answer that does not parse into ``schema`` fails the attempt with
+          ``decision_invalid`` (retryable by the user, not automatically). There
+          is no repair call. The attempt is recorded with its usage: the
+          provider answered.
+        """
+        self._check(request)
+        self._check_structured_support(request)
+        output = StructuredOutput(name=schema.__name__, json_schema=strict_json_schema(schema))
+        params = self._structured_params(request)
+        run = functools.partial(self._structured_attempt, request, output, schema)
+        async with aclosing(self._attempts(request, params, run)) as results:
+            # Read to the end, so the attempt finishes (and is recorded) as succeeded.
+            parsed = [result async for result in results]
+        if len(parsed) != 1:
+            raise LlmError("the structured call gave no single answer", code="internal_error")
+        return parsed[0]
+
+    def _check_structured_support(self, request: LlmRequest) -> None:
+        support = self._adapter.structured_output_support(request.model)
+        if support == "unsupported":
+            logger.warning(
+                "llm_structured_output_unsupported",
+                provider=request.provider,
+                model=request.model,
+            )
+            raise LlmError(
+                "the session's model cannot answer with a strict JSON schema",
+                code="model_capability_missing",
+                before_call=True,
+            )
+        if support == "unknown":
+            # D9: unverified is allowed, with a warning (re-validated at milestone start).
+            logger.warning(
+                "llm_structured_output_unverified", provider=request.provider, model=request.model
+            )
+
+    async def _attempts[T](
+        self,
+        request: LlmRequest,
+        params: CallParams,
+        run: Callable[[_Attempt], AsyncGenerator[T]],
+    ) -> AsyncGenerator[T]:
+        """The retry loop shared by ``stream`` and ``invoke_structured`` (D10).
+
+        ``run`` performs one attempt and yields its results. Transient errors are
+        retried per ``RetryPolicy``, but never once text has reached the caller.
+        """
         first_started = self._clock()
         number = 0
         while True:
@@ -233,10 +311,12 @@ class LlmGateway:
             attempt = _Attempt(number, self._clock(), datetime.now(UTC))
             try:
                 # aclosing: if the caller stops reading, the attempt (and the
-                # adapter stream inside it) is closed now, not at garbage collection.
-                async with aclosing(self._run_attempt(request, attempt)) as events:
-                    async for event in events:
-                        yield event
+                # adapter call inside it) is closed now, not at garbage collection.
+                async with aclosing(
+                    self._recorded(request, params, attempt, run(attempt))
+                ) as items:
+                    async for item in items:
+                        yield item
                 return
             except LlmError as error:
                 if attempt.text_seen:
@@ -248,26 +328,18 @@ class LlmGateway:
                     raise
                 await self._sleep(delay)
 
-    async def _run_attempt(
-        self, request: LlmRequest, attempt: _Attempt
-    ) -> AsyncGenerator[LlmStreamEvent]:
+    async def _recorded[T](
+        self,
+        request: LlmRequest,
+        params: CallParams,
+        attempt: _Attempt,
+        items: AsyncGenerator[T],
+    ) -> AsyncGenerator[T]:
+        """Runs one attempt, maps its failure and records it, whatever happened."""
         try:
-            async with (
-                aclosing(self._adapter.stream(request)) as raw,
-                aclosing(self._with_timeouts(raw)) as events,
-            ):
-                async for event in events:
-                    attempt.answered = True
-                    if isinstance(event, ProviderChunk):
-                        continue  # it only reset the chunk timeouts; never passed on
-                    if isinstance(event, TextDelta) and not attempt.text_seen:
-                        attempt.text_seen = True
-                        attempt.ttft_ms = (self._clock() - attempt.started_clock) * 1000
-                    elif isinstance(event, UsageReport):
-                        attempt.usage = event.usage
-                    elif isinstance(event, StreamEnd):
-                        attempt.model_reported = event.model_reported
-                    yield event
+            async with aclosing(items) as inner:
+                async for item in inner:
+                    yield item
             attempt.status = "succeeded"
         except asyncio.CancelledError, GeneratorExit:
             attempt.status = "cancelled"
@@ -297,7 +369,48 @@ class LlmGateway:
             if attempt.refused:
                 _log_refusal(request, attempt, self._adapter.name)
             else:
-                await self._record(request, attempt)
+                await self._record(request, params, attempt)
+
+    async def _stream_attempt(
+        self, request: LlmRequest, attempt: _Attempt
+    ) -> AsyncGenerator[LlmStreamEvent]:
+        async with (
+            aclosing(self._adapter.stream(request)) as raw,
+            aclosing(self._with_timeouts(raw)) as events,
+        ):
+            async for event in events:
+                attempt.answered = True
+                if isinstance(event, ProviderChunk):
+                    continue  # it only reset the chunk timeouts; never passed on
+                if isinstance(event, TextDelta) and not attempt.text_seen:
+                    attempt.text_seen = True
+                    attempt.ttft_ms = (self._clock() - attempt.started_clock) * 1000
+                elif isinstance(event, UsageReport):
+                    attempt.usage = event.usage
+                elif isinstance(event, StreamEnd):
+                    attempt.model_reported = event.model_reported
+                yield event
+
+    async def _structured_attempt[M: BaseModel](
+        self, request: LlmRequest, output: StructuredOutput, schema: type[M], attempt: _Attempt
+    ) -> AsyncGenerator[M]:
+        try:
+            async with asyncio.timeout(self._timeouts.structured_seconds):
+                result = await self._adapter.complete_structured(request, output)
+        except TimeoutError:
+            # Not retried automatically (REA-113), as the stream timeouts.
+            raise LlmError("the provider did not answer in time", code="provider_timeout") from None
+        attempt.answered = True
+        attempt.usage = result.usage
+        attempt.model_reported = result.model_reported
+        try:
+            parsed = schema.model_validate_json(result.content)
+        except ValidationError:
+            # The model's output is never quoted: it may echo the conversation.
+            raise LlmError(
+                "the model's structured answer did not match the schema", code="decision_invalid"
+            ) from None
+        yield parsed
 
     async def _with_timeouts(
         self, events: AsyncIterator[AdapterStreamEvent]
@@ -329,7 +442,7 @@ class LlmGateway:
             logger.warning("llm_pricing_lookup_failed", error_type=type(exc).__name__)
             return None
 
-    def _params(self, request: LlmRequest) -> CallParams:
+    def _stream_params(self, request: LlmRequest) -> CallParams:
         return CallParams(
             max_output_tokens=request.max_output_tokens,
             stream=True,
@@ -338,7 +451,17 @@ class LlmGateway:
             total_timeout_s=self._timeouts.total_seconds,
         )
 
-    async def _record(self, request: LlmRequest, attempt: _Attempt) -> None:
+    def _structured_params(self, request: LlmRequest) -> CallParams:
+        return CallParams(
+            max_output_tokens=request.max_output_tokens,
+            stream=False,
+            response_format="json_schema",
+            first_chunk_timeout_s=None,
+            idle_timeout_s=None,
+            total_timeout_s=self._timeouts.structured_seconds,
+        )
+
+    async def _record(self, request: LlmRequest, params: CallParams, attempt: _Attempt) -> None:
         if self._recorder is None:
             return
         pricing = self._pricing(request.model)
@@ -355,7 +478,7 @@ class LlmGateway:
             profile=request.profile,
             prompt_ref=request.prompt_ref,
             correlation=request.correlation,
-            params=self._params(request),
+            params=params,
             usage=attempt.usage,
             estimated_cost_usd=cost,
             # The source of an estimate that exists; nothing when the cost is unknown.
@@ -408,6 +531,16 @@ def _record_done(task: asyncio.Task[None], *, attempt: int) -> None:
         return
     if (exc := task.exception()) is not None:
         logger.warning("llm_attempt_record_failed", attempt=attempt, exc_info=exc)
+
+
+def prepare_offline_environment() -> None:
+    """Applies the D10 offline environment to the process, once (REA-19).
+
+    For code outside ``app.llm`` that loads LangChain or LangGraph: those read
+    the LangSmith variables, so D10 must be in place first. Fake mode never
+    loads the LiteLLM adapter, which would otherwise apply it.
+    """
+    ensure_offline_env()
 
 
 # REA-86: the per-session fake script of ``APP_FAKE_SCRIPT``. Code outside

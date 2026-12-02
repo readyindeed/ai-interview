@@ -44,7 +44,6 @@ stream at any ``yield`` cancels the turn.
 import asyncio
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
 from typing import Literal
@@ -53,14 +52,13 @@ import structlog
 
 from app.content.projection import InterviewProjection
 from app.interview import service
-from app.interview.events import CallUsage, EventSequencer, TurnEvent, UsageUpdated
+from app.interview.events import TurnEvent
 from app.interview.service import BegunTurn, HistoryMessage, Sessionmaker
-from app.llm.contracts import AttemptRecord, ChatMessage, Correlation, ModelConfig, PromptRef
+from app.interview.turn_attempt import TurnAttempt
+from app.llm.contracts import ChatMessage, Correlation, ModelConfig, PromptRef
 from app.llm.contracts import TextDelta as LlmTextDelta
 from app.llm.errors import ErrorCode, LlmError
 from app.llm.gateway import GatewayFactory
-from app.observability.llm_calls import UsageTotals, record_llm_call, session_usage_totals
-from app.observability.models import LlmCall
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -98,27 +96,6 @@ def build_messages(
     return messages
 
 
-@dataclass(frozen=True)
-class _RecordedCall:
-    row: LlmCall
-    session_totals: UsageTotals
-
-
-def _call_usage(row: LlmCall) -> CallUsage:
-    return CallUsage(
-        llm_call_id=row.id,
-        input_tokens=row.input_tokens,
-        output_tokens=row.output_tokens,
-        cached_input_tokens=row.cached_input_tokens,
-        reasoning_tokens=row.reasoning_tokens,
-        estimated_cost_usd=None
-        if row.estimated_cost_usd is None
-        else float(row.estimated_cost_usd),
-        ttft_ms=row.ttft_ms,
-        latency_ms=row.latency_ms,
-    )
-
-
 async def run_turn(
     sessionmaker: Sessionmaker,
     *,
@@ -134,34 +111,15 @@ async def run_turn(
     Consume it inside ``contextlib.aclosing`` so that closing the consumer
     cancels the turn at once.
     """
-    turn = begun.turn
-    attempt = turn.attempt_count
-    events = EventSequencer(turn.id)
-    recorded: list[_RecordedCall] = []
-
-    async def record(attempt_record: AttemptRecord) -> None:
-        # Its own transaction (D6): the row stays even if the turn fails.
-        row = await record_llm_call(sessionmaker, attempt_record)
-        totals = await session_usage_totals(sessionmaker, turn.session_id)
-        recorded.append(_RecordedCall(row, totals))
-
-    def usage_events() -> list[UsageUpdated]:
-        drained = [events.usage_updated(_call_usage(r.row), r.session_totals) for r in recorded]
-        recorded.clear()
-        return drained
+    bookkeeping = TurnAttempt(sessionmaker, begun)
+    turn = bookkeeping.turn
+    attempt = bookkeeping.attempt
+    events = bookkeeping.events
+    record = bookkeeping.record
+    usage_events = bookkeeping.usage_events
 
     async def record_failure(code: ErrorCode) -> None:
-        """Marks the attempt failed. If that write fails too, it is logged and the
-        terminal ``error`` event is still sent; the turn then stays ``running``
-        until the startup sweep (D6). ``CancelledError`` is not caught."""
-        try:
-            await service.fail_turn(sessionmaker, turn_id=turn.id, attempt=attempt, code=code)
-        except Exception as exc:
-            logger.error(
-                "baseline_failure_write_failed",
-                turn_id=str(turn.id),
-                error_type=type(exc).__name__,
-            )
+        await bookkeeping.fail(code, log_event="baseline_failure_write_failed")
 
     try:
         # Inside the try: a consumer that closes the stream while this first
@@ -209,7 +167,7 @@ async def run_turn(
         yield events.error(error.code)
         return
     except asyncio.CancelledError, GeneratorExit:
-        await service.cancel_turn(sessionmaker, turn_id=turn.id, attempt=attempt)
+        await bookkeeping.cancel()
         raise
     except Exception as exc:
         # The type only: exception text can quote prompts or provider output.
