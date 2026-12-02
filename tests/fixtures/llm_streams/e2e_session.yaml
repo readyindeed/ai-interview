@@ -1,13 +1,39 @@
 schema_version: 1
 description: >-
-  Browser E2E (REA-86), played per session with APP_FAKE_SCRIPT. The first call
-  breaks after its first text (stream_interrupted, retryable); the retry streams
-  a short answer with usage and a fake price. Later calls get the demo answer.
+  Browser E2E (REA-86, REA-38), played per session with APP_FAKE_SCRIPT. Each
+  turn makes one decision call (decisions, in order) and, unless the decision
+  fails, one stream (streams, in order). Turn 1: the stream breaks after its
+  first text (stream_interrupted, retryable); the retry streams a short answer
+  with usage and a fake price. Turn 2: the decision does not parse
+  (decision_invalid); the retry moves on to requirements_clarification with a
+  slow answer. Turn 3: a long, slow answer for Stop; the retry moves on to
+  capacity_estimation. Later calls get the demo decision and answer.
 pricing: {input_per_token: "7.5e-7", cached_input_per_token: "7.5e-8", output_per_token: "4.5e-6"}
+decisions:
+  # Turn 1, first attempt and retry: ask a question, stay in the phase.
+  - json: {intent: answer, proposed_action: ask_question, coverage_updates: [], focus_item_id: null,
+           hint_level: 0, assessment_note: "E2E turn 1.", response_brief: "Ask about users and scale."}
+  - json: {intent: answer, proposed_action: ask_question, coverage_updates: [], focus_item_id: null,
+           hint_level: 0, assessment_note: "E2E turn 1 retry.", response_brief: "Ask about users and scale."}
+  # Turn 2, first attempt: output that does not parse.
+  - content: '{"intent": "answer"'
+  # Turn 2, retry: the candidate asks to move on (candidate_request).
+  - json: {intent: move_on_request, proposed_action: advance_phase, coverage_updates: [],
+           focus_item_id: null, hint_level: 0, assessment_note: "E2E turn 2 retry.",
+           response_brief: "Open the requirements phase."}
+  # Turn 3, first attempt (stopped by the user): ask a question.
+  - json: {intent: answer, proposed_action: ask_question, coverage_updates: [], focus_item_id: null,
+           hint_level: 0, assessment_note: "E2E turn 3.", response_brief: "Ask about features."}
+  # Turn 3, retry: move on again.
+  - json: {intent: move_on_request, proposed_action: advance_phase, coverage_updates: [],
+           focus_item_id: null, hint_level: 0, assessment_note: "E2E turn 3 retry.",
+           response_brief: "Open the capacity phase."}
 streams:
+  # Turn 1, first attempt: breaks after its first text.
   - events:
       - text: "Let's"
       - error: {code: provider_unavailable, transient: true}
+  # Turn 1, retry.
   - events:
       - text: "Thanks. "
       - pause: 0.2
@@ -15,4 +41,21 @@ streams:
       - pause: 0.2
       - text: "and how many are created per day?"
       - usage: {input_tokens: 120, output_tokens: 18, cached_input_tokens: 0, total_tokens: 138}
+      - end: {finish_reason: stop, model_reported: fake-model}
+  # Turn 2, retry (advances): slow, so the E2E can check the stepper mid-stream.
+  - events:
+      - text: "Good, let us clarify the requirements. "
+      - pause: 1.5
+      - text: "Which features matter most to the users?"
+      - end: {finish_reason: stop, model_reported: fake-model}
+  # Turn 3, first attempt: long enough for the user to press Stop.
+  - events:
+      - text: "Let me think about the features you listed. "
+      - pause: 20
+      - text: "This part is never reached in the E2E."
+      - end: {finish_reason: stop, model_reported: fake-model}
+  # Turn 3, retry (advances).
+  - events:
+      - text: "Now let us estimate the scale. "
+      - text: "How many new links are created per second?"
       - end: {finish_reason: stop, model_reported: fake-model}

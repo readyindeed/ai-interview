@@ -87,13 +87,33 @@ describe('parseTurnEvent', () => {
   })
 
   it('ignores unknown event types', () => {
+    // A type a newer backend might add (M05 tools, for example).
     expect(
       parseTurnEvent({
-        event: 'phase_changed',
+        event: 'tool_called',
         id: '3',
-        data: envelope('phase_changed', 3, {}),
+        data: envelope('tool_called', 3, {}),
       }),
     ).toBeNull()
+  })
+
+  it.each([
+    ['decision_started', {}],
+    ['response_started', {}],
+    [
+      'phase_changed',
+      {
+        from: 'problem_introduction',
+        to: 'requirements_clarification',
+        exit_reason: 'candidate_request',
+        unmet_count: 1,
+      },
+    ],
+    ['session_state', { status: 'active', state_version: 2 }],
+  ])('parses the M02 event %s (D11)', (type, data) => {
+    expect(
+      parseTurnEvent({ event: type, id: '2', data: envelope(type, 2, data) }),
+    ).toEqual({ type, seq: 2, turn_id: expect.any(String) as string, data })
   })
 
   it('throws on a body that is not a D8 envelope', () => {

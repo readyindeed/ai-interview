@@ -4,18 +4,25 @@ import {
   type CallUsage,
   type Message,
   type SessionDetail,
+  type SessionStateView,
   getSession,
+  getSessionState,
   retryPath,
   turnPath,
 } from '../api/interview'
 import {
+  type PhaseChangedData,
   type StreamOutcome,
   type TurnErrorData,
   type TurnEvent,
   streamTurn,
 } from '../api/sse'
+import CompletedSummary from './CompletedSummary'
+import PhaseStepper from './PhaseStepper'
 import SafeMarkdown from './SafeMarkdown'
+import SessionControls from './SessionControls'
 import UsageDisplay from './UsageDisplay'
+import { phaseLabel } from './phaseLabels'
 
 // The composer limit of the turn API (M01 D7).
 const MAX_MESSAGE_CHARS = 8000
@@ -26,6 +33,11 @@ const MAX_MESSAGE_CHARS = 8000
 // page asks again, up to this many times.
 const POLL_ATTEMPTS = 10
 const POLL_DELAY_MS = 500
+
+// While the session is active and no turn runs, the page asks for the state
+// this often. Only the soft-target notice depends on it: the phase changes
+// only through a turn, whose `session_state` event arrives anyway.
+const STATE_POLL_MS = 30_000
 
 /** The body of `POST .../turns`. */
 interface TurnBody {
@@ -100,6 +112,10 @@ function localMessage(
   }
 }
 
+function isOutdated(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.code === 'session_outdated'
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -110,14 +126,32 @@ interface Props {
   onConfigureKey: () => void
   /** Tests shorten the wait between status checks. */
   pollDelayMs?: number
+  /** Tests shorten the interval of the idle state poll. */
+  statePollMs?: number
 }
 
 export default function ChatView({
   sessionId,
   onConfigureKey,
   pollDelayMs = POLL_DELAY_MS,
+  statePollMs = STATE_POLL_MS,
 }: Props) {
   const [detail, setDetail] = useState<SessionDetail | null>(null)
+  // The committed phase and lifecycle state (M02 D12). It changes only from a
+  // `session_state` event, `GET .../state` or a lifecycle call's answer: the
+  // page never moves the stepper on its own.
+  const [sessionState, setSessionState] = useState<SessionStateView | null>(
+    null,
+  )
+  // Set by `decision_started`, cleared by `response_started` (D11): the
+  // decision itself is never shown, only that the interviewer is thinking.
+  const [thinking, setThinking] = useState(false)
+  // The last committed phase change, shown as a short notice until the next turn.
+  const [phaseNotice, setPhaseNotice] = useState<PhaseChangedData | null>(null)
+  // A session stored before M02 has no state (409 `session_outdated`, D12):
+  // its transcript stays readable, but it cannot be continued. The backend's
+  // message is kept here.
+  const [outdated, setOutdated] = useState<string | null>(null)
   // Set when a session load fails. The chat stays usable; a button reloads.
   const [reloadError, setReloadError] = useState<string | null>(null)
   const [input, setInput] = useState('')
@@ -141,6 +175,16 @@ export default function ChatView({
   // Read through a function: TypeScript would otherwise assume the value
   // cannot change across an `await`, but unmounting changes it.
   const isAlive = () => aliveRef.current
+  // Counts every state the page applied, and every turn it started. A poll
+  // applies its answer only if this did not change while it waited, so an
+  // older answer never overwrites a newer state (a pause, a committed turn).
+  const stateGenRef = useRef(0)
+
+  /** Show a state from an event, a lifecycle answer or a reload. */
+  function applyState(view: SessionStateView) {
+    stateGenRef.current += 1
+    setSessionState(view)
+  }
 
   // First load. `ignore` drops a late answer after the session changed.
   useEffect(() => {
@@ -151,6 +195,18 @@ export default function ChatView({
       },
       () => {
         if (!ignore) setReloadError(RELOAD_FAILED)
+      },
+    )
+    getSessionState(sessionId).then(
+      (loaded) => {
+        if (ignore) return
+        stateGenRef.current += 1
+        setSessionState(loaded)
+      },
+      (error: unknown) => {
+        if (ignore) return
+        if (isOutdated(error)) setOutdated(error.message)
+        else setReloadError(RELOAD_FAILED)
       },
     )
     return () => {
@@ -166,6 +222,29 @@ export default function ChatView({
       abortRef.current?.abort()
     }
   }, [])
+
+  // The idle state poll: only an active session advances its clock, so only
+  // then can `over_soft_target` change without a turn. A failed poll stays
+  // quiet; the next one tries again.
+  const shouldPoll =
+    sessionState?.status === 'active' && phase === 'idle' && outdated === null
+  useEffect(() => {
+    if (!shouldPoll) return
+    const timer = setInterval(() => {
+      const gen = stateGenRef.current
+      getSessionState(sessionId).then(
+        (loaded) => {
+          if (!aliveRef.current || stateGenRef.current !== gen) return
+          stateGenRef.current += 1
+          setSessionState(loaded)
+        },
+        () => undefined,
+      )
+    }, statePollMs)
+    return () => {
+      clearInterval(timer)
+    }
+  }, [shouldPoll, sessionId, statePollMs])
 
   /**
    * Reload the session; while its latest turn is still `running`, wait and
@@ -194,6 +273,18 @@ export default function ChatView({
       await sleep(pollDelayMs)
     }
     return null
+  }
+
+  /** Reload the committed state (after anything but a completed turn). */
+  async function reloadState(): Promise<void> {
+    try {
+      const loaded = await getSessionState(sessionId)
+      if (isAlive()) applyState(loaded)
+    } catch (error) {
+      if (!isAlive()) return
+      if (isOutdated(error)) setOutdated(error.message)
+      else setReloadError(RELOAD_FAILED)
+    }
   }
 
   /** Decide what the page shows, from the stream's outcome and the server's state. */
@@ -232,7 +323,15 @@ export default function ChatView({
   }
 
   function handleEvent(event: TurnEvent) {
-    if (event.type === 'message_delta') {
+    if (event.type === 'decision_started') {
+      setThinking(true)
+    } else if (event.type === 'response_started') {
+      setThinking(false)
+    } else if (event.type === 'session_state') {
+      applyState(event.data)
+    } else if (event.type === 'phase_changed') {
+      setPhaseNotice(event.data)
+    } else if (event.type === 'message_delta') {
       setDraft((text) => text + event.data.text)
     } else if (event.type === 'usage_updated') {
       setLastCall(event.data.call)
@@ -251,8 +350,11 @@ export default function ChatView({
   ) {
     const controller = new AbortController()
     abortRef.current = controller
+    stateGenRef.current += 1 // a poll that is still out is now too old
     setPhase('streaming')
     setNotice(null)
+    setPhaseNotice(null)
+    setThinking(false)
     setDraft('')
     setShownMessage(sent?.content ?? null)
     setLastClientTurnId(clientTurnId)
@@ -280,12 +382,17 @@ export default function ChatView({
     }
     abortRef.current = null
     if (!isAlive()) return
+    setThinking(false)
     setLastOutcome(outcome)
     setPhase('syncing')
     // The stored session is the truth: it has the candidate message (stored
     // before the stream started), the turn's final status and, after success,
     // the assistant message.
     const loaded = await reconcile()
+    // A completed turn sent its `session_state`. After anything else the
+    // server may still have changed (a refusal because the session was paused
+    // elsewhere, or a commit whose events were lost), so ask it.
+    if (outcome.kind !== 'completed') await reloadState()
     if (!isAlive()) return
     setPhase('idle')
     if (loaded === null && outcome.kind === 'completed') {
@@ -348,6 +455,10 @@ export default function ChatView({
   async function handleCheckAgain() {
     setPhase('syncing')
     const loaded = await reconcile()
+    // The turn may have finished meanwhile, and a late commit may have moved
+    // the phase or completed the interview. No `session_state` event reached
+    // this page for it, so read the committed state now, not at the next poll.
+    if (loaded !== null) await reloadState()
     if (!isAlive()) return
     setPhase('idle')
     if (loaded !== null) {
@@ -374,6 +485,8 @@ export default function ChatView({
     if (!isAlive()) return
     setDetail(loaded)
     setReloadError(null)
+    await reloadState()
+    if (!isAlive()) return
     // A kept message may be on the server after all (its request was stored,
     // but the answer and the reload after it were lost). Match it by
     // client_turn_id so Retry takes the right path, as after a send.
@@ -397,15 +510,21 @@ export default function ChatView({
     </div>
   )
 
-  if (detail === null) {
+  if (detail === null || (sessionState === null && outdated === null)) {
     return reloadAlert || <p>Loading the session…</p>
   }
 
   const busy = phase !== 'idle'
+  // Pause, resume and finish need no running turn (D7): not while this page
+  // runs one, nor while the server still reports the latest turn as running.
+  const turnRunning = busy || lastTurn?.status === 'running'
+  const active = sessionState?.status === 'active'
+  const completed = sessionState?.status === 'completed'
   const trimmed = input.trim().length
-  const canSend = !busy && trimmed > 0 && trimmed <= MAX_MESSAGE_CHARS
+  const canSend = !busy && active && trimmed > 0 && trimmed <= MAX_MESSAGE_CHARS
   const canRetry =
     !busy &&
+    active &&
     (unsent !== null || retryableTurn !== null) &&
     (notice?.kind === 'stopped' ||
       (notice?.kind === 'error' && notice.error.retryable))
@@ -413,6 +532,16 @@ export default function ChatView({
   return (
     <div className="chat">
       {reloadAlert}
+      {sessionState !== null && <PhaseStepper phases={sessionState.phases} />}
+      {sessionState !== null && !completed && (
+        <SessionControls
+          sessionId={sessionId}
+          state={sessionState}
+          disabled={turnRunning}
+          onState={applyState}
+          onReload={reloadState}
+        />
+      )}
       <section className="transcript" aria-label="Transcript">
         {detail.messages.map((message) => (
           <article
@@ -440,12 +569,35 @@ export default function ChatView({
           <article className="message message-assistant" aria-busy="true">
             <h3>Interviewer</h3>
             {/* Rendered as it streams, so the text does not change style on commit. */}
-            <div className="message-markdown">
-              <SafeMarkdown>{draft}</SafeMarkdown>
-            </div>
+            {thinking && draft === '' ? (
+              <p className="processing" role="status">
+                Thinking…
+              </p>
+            ) : (
+              <div className="message-markdown">
+                <SafeMarkdown>{draft}</SafeMarkdown>
+              </div>
+            )}
           </article>
         )}
       </section>
+
+      {phaseNotice !== null && (
+        <p className="notice" role="status">
+          Moved on to {phaseLabel(phaseNotice.to)}.
+        </p>
+      )}
+      {sessionState?.status === 'paused' && (
+        <p className="notice">
+          The interview is paused. Its clock is stopped; resume to continue.
+        </p>
+      )}
+      {active && sessionState.over_soft_target && (
+        <p className="notice">
+          This phase has run past its suggested time. Take the time you need, or
+          ask to move on when you are ready.
+        </p>
+      )}
 
       {phase === 'syncing' && (
         <p className="notice">Checking the turn on the server…</p>
@@ -480,32 +632,40 @@ export default function ChatView({
         </button>
       )}
 
-      <form className="composer" onSubmit={handleSend}>
-        <label htmlFor="composer-input">Your message</label>
-        <textarea
-          id="composer-input"
-          value={input}
-          disabled={busy}
-          rows={4}
-          onChange={(event) => {
-            setInput(event.target.value)
-          }}
-        />
-        <p className="hint">
-          {trimmed > MAX_MESSAGE_CHARS
-            ? `Too long: ${String(trimmed)} of ${String(MAX_MESSAGE_CHARS)} characters.`
-            : `${String(trimmed)} / ${String(MAX_MESSAGE_CHARS)}`}
-        </p>
-        {phase === 'streaming' ? (
-          <button type="button" onClick={() => abortRef.current?.abort()}>
-            Stop
-          </button>
-        ) : (
-          <button type="submit" disabled={!canSend}>
-            Send
-          </button>
-        )}
-      </form>
+      {/* Once completed, the summary replaces the composer. A turn that is
+          still finishing keeps its form (and Stop) until it ends. */}
+      {outdated !== null ? (
+        <p className="notice">{outdated}</p>
+      ) : completed && !busy ? (
+        <CompletedSummary state={sessionState} />
+      ) : (
+        <form className="composer" onSubmit={handleSend}>
+          <label htmlFor="composer-input">Your message</label>
+          <textarea
+            id="composer-input"
+            value={input}
+            disabled={busy || !active}
+            rows={4}
+            onChange={(event) => {
+              setInput(event.target.value)
+            }}
+          />
+          <p className="hint">
+            {trimmed > MAX_MESSAGE_CHARS
+              ? `Too long: ${String(trimmed)} of ${String(MAX_MESSAGE_CHARS)} characters.`
+              : `${String(trimmed)} / ${String(MAX_MESSAGE_CHARS)}`}
+          </p>
+          {phase === 'streaming' ? (
+            <button type="button" onClick={() => abortRef.current?.abort()}>
+              Stop
+            </button>
+          ) : (
+            <button type="submit" disabled={!canSend}>
+              Send
+            </button>
+          )}
+        </form>
+      )}
 
       <UsageDisplay totals={detail.usage_totals} lastCall={lastCall} />
     </div>

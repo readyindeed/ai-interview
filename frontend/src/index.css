@@ -195,3 +195,64 @@ button:disabled {
   cursor: default;
   opacity: 0.6;
 }
+
+/* Phase stepper (REA-38). The state is also written in text, so it never
+   depends on colour alone. */
+.stepper ol {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.25rem 1rem;
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+  font-size: 0.875rem;
+}
+
+.stepper li {
+  color: #59636e;
+}
+
+.stepper li[data-state='done'] {
+  color: #1a7f37;
+}
+
+.stepper li[data-state='current'] {
+  color: #1f2328;
+  font-weight: 600;
+}
+
+.stepper-state {
+  font-weight: normal;
+  font-size: 0.75rem;
+}
+
+.session-controls {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: flex-start;
+  margin-bottom: 1rem;
+}
+
+.session-controls .error {
+  flex-basis: 100%;
+}
+
+.confirm,
+.completed {
+  flex-basis: 100%;
+  padding: 1rem;
+  border: 1px solid #d1d9e0;
+  border-radius: 6px;
+  background-color: #ffffff;
+}
+
+.confirm button + button {
+  margin-left: 0.5rem;
+}
+
+.processing {
+  margin: 0;
+  color: #59636e;
+  font-style: italic;
+}

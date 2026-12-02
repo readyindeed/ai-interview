@@ -1,7 +1,8 @@
 # Browser E2E only (REA-86), layered over compose.yaml by scripts/e2e-smoke.sh.
 # The app runs the scripted fake adapter: no provider key, no network call to a
-# provider. Every session first gets a stream that breaks after its first text
-# (a retryable error), then a streamed answer with usage; see
+# provider. Every session plays the same script from its start: a stream that
+# breaks, a decision that does not parse, a long answer to stop, and retries
+# that move through two phases (REA-86, REA-38); see
 # tests/fixtures/llm_streams/e2e_session.yaml. Never use this for a real install.
 services:
   app:
