@@ -16,7 +16,7 @@ from collections.abc import Sequence
 from datetime import datetime
 from decimal import Decimal
 from importlib import metadata
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
 from app.content.loader import CANARY_PATTERN, ScenarioCatalog
@@ -30,11 +30,22 @@ RESULT_SCHEMA_VERSION = 1
 WITHHELD = "[withheld: contains a reference-design canary]"
 
 
-def _display_path(path: Path) -> str:
+def _posix_relative(path: PurePath, root: PurePath) -> str:
+    """``path`` relative to ``root`` when it is inside it, always written with ``/``.
+
+    ``as_posix()`` instead of ``str()``: ``str()`` uses the path flavour's separator,
+    so a run on Windows would otherwise store ``evals\\datasets\\...`` (REA-115).
+    Pure paths only (no filesystem access), so a test can pass a
+    ``PureWindowsPath`` and check the Windows case on any OS.
+    """
     try:
-        return str(path.resolve().relative_to(REPO_ROOT))
+        return path.relative_to(root).as_posix()
     except ValueError:
-        return str(path)
+        return path.as_posix()
+
+
+def _display_path(path: Path) -> str:
+    return _posix_relative(path.resolve(), REPO_ROOT)
 
 
 def _sum(values: Sequence[int | None]) -> int | None:
