@@ -9,6 +9,10 @@ and records it. The check runs when the module would execute, so locating the
 package (``importlib.util.find_spec``) is allowed, and a refused import never
 runs LiteLLM's code, so nothing is fetched. A dead proxy (``127.0.0.1:9``) is
 set as well, as a second safeguard.
+
+The hook checks the environment again **after** LiteLLM's code has run
+(REA-112): importing LiteLLM must not undo D10, for example by loading a
+``.env`` file that brings ``LANGSMITH_API_KEY`` back.
 """
 
 import json
@@ -16,6 +20,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 from app.llm.offline import CACHE_DIR_VARIABLE, MUST_BE_UNSET, OFFLINE_ENV
 
@@ -26,14 +31,16 @@ import importlib.abc, importlib.machinery, json, os, sys
 
 REQUIRED = json.loads(sys.argv[1])
 CACHE = sys.argv[2]
+FORBIDDEN = json.loads(sys.argv[3])
 violations = []
 
 
-def missing_settings():
-    missing = [k for k, v in REQUIRED.items() if os.environ.get(k) != v]
+def problems():
+    found = [k for k, v in REQUIRED.items() if os.environ.get(k) != v]
     if not os.environ.get(CACHE):
-        missing.append(CACHE)
-    return missing
+        found.append(CACHE)
+    found.extend(k for k in FORBIDDEN if k in os.environ)
+    return found
 
 
 class CheckedLoader(importlib.abc.Loader):
@@ -46,11 +53,15 @@ class CheckedLoader(importlib.abc.Loader):
         return self.inner.create_module(spec)
 
     def exec_module(self, module):
-        missing = missing_settings()
-        if missing:
-            violations.append(missing)
-            raise ImportError(f"litellm imported before the offline environment: {missing}")
+        before = problems()
+        if before:
+            violations.append({"when": "before", "problems": before})
+            raise ImportError(f"litellm imported before the offline environment: {before}")
         self.inner.exec_module(module)
+        after = problems()
+        if after:
+            violations.append({"when": "after", "problems": after})
+            raise ImportError(f"importing litellm changed the offline environment: {after}")
 
 
 class OfflineGate(importlib.abc.MetaPathFinder):
@@ -65,7 +76,7 @@ class OfflineGate(importlib.abc.MetaPathFinder):
 
 sys.meta_path.insert(0, OfflineGate())
 try:
-    exec(sys.argv[3])
+    exec(sys.argv[4])
 finally:
     print("GATE-VIOLATIONS " + json.dumps(violations))
 """
@@ -91,9 +102,15 @@ def _clean_env() -> dict[str, str]:
     return env
 
 
-def _run(code: str) -> tuple[subprocess.CompletedProcess[str], list[list[str]]]:
+Violation = dict[str, Any]
+
+
+def _run(
+    code: str, required: dict[str, str] = OFFLINE_ENV
+) -> tuple[subprocess.CompletedProcess[str], list[Violation]]:
+    arguments = [json.dumps(required), CACHE_DIR_VARIABLE, json.dumps(MUST_BE_UNSET), code]
     result = subprocess.run(  # noqa: S603  # our own interpreter and code
-        [sys.executable, "-c", GATE, json.dumps(OFFLINE_ENV), CACHE_DIR_VARIABLE, code],
+        [sys.executable, "-c", GATE, *arguments],
         cwd=REPO_ROOT,
         env=_clean_env(),
         capture_output=True,
@@ -110,7 +127,32 @@ def test_the_gate_refuses_an_import_without_the_offline_environment() -> None:
     """The check itself works: a bare ``import litellm`` is caught (and never runs)."""
     result, violations = _run("import litellm")
     assert result.returncode != 0
-    assert violations and CACHE_DIR_VARIABLE in violations[0]
+    assert violations and violations[0]["when"] == "before"
+    assert CACHE_DIR_VARIABLE in violations[0]["problems"]
+
+
+# Passes the "before" check (the gate is told LITELLM_MODE is not required), then
+# lets LiteLLM's own .env load bring LANGSMITH_API_KEY back from a fixture file.
+DOTENV_RESTORES_A_KEY = """
+import dotenv.main
+
+from app.llm.offline import configure_offline_env
+
+dotenv.main.find_dotenv = lambda *args, **kwargs: {fixture!r}
+configure_offline_env()
+os.environ.pop("LITELLM_MODE", None)
+import litellm
+"""
+
+
+def test_the_gate_refuses_an_import_that_changes_the_environment(tmp_path: Path) -> None:
+    """The after-import check works: a variable LiteLLM brings back is caught."""
+    fixture = tmp_path / ".env"
+    fixture.write_text("LANGSMITH_API_KEY=gate-self-test\n", encoding="utf-8")
+    required = {k: v for k, v in OFFLINE_ENV.items() if k != "LITELLM_MODE"}
+    result, violations = _run(DOTENV_RESTORES_A_KEY.format(fixture=str(fixture)), required)
+    assert result.returncode != 0
+    assert violations == [{"when": "after", "problems": ["LANGSMITH_API_KEY"]}]
 
 
 def test_collecting_every_test_imports_litellm_only_after_the_offline_environment() -> None:
