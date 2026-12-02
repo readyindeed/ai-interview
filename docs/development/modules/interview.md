@@ -144,6 +144,12 @@ phase a 4th turn whose only job is to leave.
   the live value is `phase_active_ms + (now - active_since)`.
 - A phase change resets `phase_active_ms` to 0 and `phase_started_at` and `active_since` to the
   commit time.
+- **Exception: full completion (approved 2026-12-02, REA-23).** The turn that leaves
+  `tradeoffs_wrapup` for `completed` sets `active_since = NULL` and `completed_at` to the commit
+  time: the clock stops, and `ck_sessions_lifecycle` allows `active_since` only while the session is
+  `active`.
+- The commit time comes from the application clock, the same one the lifecycle calls use (approved
+  2026-12-02, REA-23).
 
 ### Soft targets never close anything
 
@@ -453,7 +459,12 @@ turn_started → decision_started? → response_started? → message_delta* → 
   decision failure that is before `response_started` would have come.
 - The decision, the assessment note, the response brief and the prompts are never streamed.
 - New error codes in `error.code`: `decision_invalid` (retryable), `model_capability_missing` (not
-  retryable, D9) and `state_conflict` (retryable, D7).
+  retryable, D9) and `state_conflict` (retryable, D7). `state_conflict` has `user_action = retry`
+  (approved 2026-12-02, REA-23): if the session really was paused or finished meanwhile, the retry
+  answers 409 `session_paused` or `session_completed`.
+- `EventSequencer` enforces the order (REA-23): `phase_changed`, `session_state` and `turn_completed`
+  are refused until the runner marks the commit, `error` is refused after it, and no event follows
+  a terminal event.
 
 ## 11. REST (D12)
 
@@ -510,7 +521,10 @@ answers: `session_not_found` (404), `session_outdated`, `session_completed`, `se
 
 A session with a version 1 snapshot answers `session_outdated` for every row (P3). The M01 turn and
 retry codes (`idempotency_conflict`, `turn_already_completed`, `turn_retry_required`,
-`turn_not_retryable`) still apply after these checks.
+`turn_not_retryable`) still apply after these checks. For a retry the order is (REA-23): the
+session codes, `turn_in_progress` when any turn of the session runs, `turn_already_completed` when
+the turn is completed, and `turn_not_retryable` when it is not the session's latest failed or
+cancelled turn.
 
 Resuming a session that is not paused answers 409 `state_conflict` (Q7/P13, approved 2026-11-30; D12
 has no code for it). The client's view is stale, and the fix is the same: refetch the state.
@@ -526,7 +540,18 @@ D6 and D7 are not repeated here. In short:
 - `state_version` and the one-running-turn partial index already exist from M01 and are reused.
 - Turn start and turn commit each take `SELECT … FOR UPDATE` on the session row, in short
   transactions. Nothing is locked while a model streams. The commit is a compare-and-set on
-  `state_version`; zero rows fails the turn with `state_conflict`.
+  `state_version` against the value Tx1 saw; zero rows fails the turn with `state_conflict`.
+- The commit (`app/interview/turn_commit.py`, REA-23) writes in one transaction: the assistant
+  message, the turn `completed` with `decision` and `decision_schema_version`, the coverage and hint
+  updates in `domain_state`, `phase_turn_count + 1`, and on an approved advance the
+  `phase_transitions` row and the new phase (counters and clock reset). Any failure rolls all of it
+  back.
+- `turns.decision` is `{decision, approved, adjustments}`: the model's parsed proposal (assessment
+  note included), the `ApprovedAction` and the guard adjustments, validated with
+  `TurnDecisionRecord` (approved 2026-12-02, REA-23).
+- Pause, resume and finish refuse a running turn, so through the API the compare-and-set never
+  loses in normal use. It is the last line of defence against a concurrent writer (D7); the
+  integration test simulates one (approved 2026-12-02, REA-23).
 - `turns.workflow_version = decision-first@1`.
 
 ## 13. Proposals and open questions

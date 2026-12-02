@@ -19,6 +19,16 @@ the response call, so the order is::
 
 The decision, its assessment note and its response brief are never sent.
 
+The commit (REA-23, D11) adds two events that come only after the commit
+transaction returned, and gives ``turn_completed`` the new ``state_version``::
+
+    ... -> usage_updated* -> phase_changed? -> session_state -> turn_completed
+
+``EventSequencer`` enforces this order instead of trusting the code layout
+(M01 review, REA-111): ``phase_changed``, ``session_state`` and
+``turn_completed`` are refused until the caller marks the commit, ``error`` is
+refused after it, and nothing follows a terminal event.
+
 ``EventSequencer`` assigns ``seq`` and builds the events, so the workflow cannot
 number them wrongly. ``TurnEvent`` is a Pydantic discriminated union on
 ``type``: a client (or a test) can parse any event back into its exact class.
@@ -32,6 +42,9 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.interview.domain.decision import TurnExitReason
+from app.interview.domain.phases import Phase
+from app.interview.domain.state import SessionStateView
 from app.llm.errors import ERROR_TABLE, ErrorCode, UserAction
 from app.observability.llm_calls import UsageTotals
 
@@ -81,10 +94,37 @@ class UsageUpdatedData(_Model):
 
 class TurnCompletedData(_Model):
     assistant_message_id: uuid.UUID
+    # The session's version after the commit: the next lifecycle call sends it (D11).
+    state_version: int = Field(ge=1)
+
+
+class PhaseChangedData(_Model):
+    """A committed phase exit. ``from`` is a Python keyword, hence the aliases."""
+
+    model_config = ConfigDict(
+        frozen=True, extra="forbid", serialize_by_alias=True, validate_by_name=True
+    )
+
+    from_phase: Phase = Field(alias="from")
+    to_phase: Phase = Field(alias="to")
+    exit_reason: TurnExitReason
+    unmet_count: int = Field(ge=0)
+
+
+# Codes a turn can end with: the gateway's (D10) plus the commit's own
+# ``state_conflict`` (D7), which is not a provider error.
+type TurnErrorCode = ErrorCode | Literal["state_conflict"]
+
+TURN_ERROR_TABLE: dict[TurnErrorCode, tuple[bool, UserAction]] = {
+    code: row for code, row in ERROR_TABLE.items()
+}
+# Retryable (spec §10), user action ``retry`` (approved 2026-12-02). If the
+# session really was paused or finished, the retry answers 409 with that code.
+TURN_ERROR_TABLE["state_conflict"] = (True, "retry")
 
 
 class ErrorData(_Model):
-    code: ErrorCode
+    code: TurnErrorCode
     message: str
     retryable: bool
     user_action: UserAction
@@ -133,12 +173,24 @@ class TurnError(_Envelope):
     data: ErrorData
 
 
+class PhaseChanged(_Envelope):
+    type: Literal["phase_changed"] = "phase_changed"
+    data: PhaseChangedData
+
+
+class SessionState(_Envelope):
+    type: Literal["session_state"] = "session_state"
+    data: SessionStateView
+
+
 type TurnEvent = Annotated[
     TurnStarted
     | DecisionStarted
     | ResponseStarted
     | MessageDelta
     | UsageUpdated
+    | PhaseChanged
+    | SessionState
     | TurnCompleted
     | TurnError,
     Field(discriminator="type"),
@@ -148,7 +200,7 @@ type TurnEvent = Annotated[
 # --- Errors (D10) --------------------------------------------------------------------
 
 # What the user reads. Fixed text: never exception or provider text.
-ERROR_MESSAGES: dict[ErrorCode, str] = {
+ERROR_MESSAGES: dict[TurnErrorCode, str] = {
     "provider_key_missing": "No API key is configured for this provider.",
     "provider_auth_failed": "The provider rejected the API key.",
     "provider_permission_denied": "The API key is not allowed to use this model.",
@@ -165,14 +217,15 @@ ERROR_MESSAGES: dict[ErrorCode, str] = {
     "decision_invalid": "The interviewer's decision could not be read. Retry the turn.",
     "model_capability_missing": "This session's model cannot make structured decisions. "
     "Start a new session with another model.",
+    "state_conflict": "The session changed while this turn ran. Retry the turn.",
 }
-if set(ERROR_MESSAGES) != set(ERROR_TABLE):  # every D10 code has exactly one message
-    raise RuntimeError("ERROR_MESSAGES and the D10 table disagree")
+if set(ERROR_MESSAGES) != set(TURN_ERROR_TABLE):  # every code has exactly one message
+    raise RuntimeError("ERROR_MESSAGES and the turn error table disagree")
 
 
-def error_data(code: ErrorCode) -> ErrorData:
-    """The D10 row for ``code``: whether the user may retry and what to do next."""
-    retryable, user_action = ERROR_TABLE[code]
+def error_data(code: TurnErrorCode) -> ErrorData:
+    """The table row for ``code``: whether the user may retry and what to do next."""
+    retryable, user_action = TURN_ERROR_TABLE[code]
     return ErrorData(
         code=code, message=ERROR_MESSAGES[code], retryable=retryable, user_action=user_action
     )
@@ -182,15 +235,34 @@ def error_data(code: ErrorCode) -> ErrorData:
 
 
 class EventSequencer:
-    """Builds the events of one stream and numbers them 1, 2, 3, ..."""
+    """Builds the events of one stream, numbers them 1, 2, 3, ... and refuses an
+    event out of the D11 order with ``RuntimeError`` (a bug, never bad input).
+
+    A refused event takes no number.
+    """
 
     def __init__(self, turn_id: uuid.UUID) -> None:
         self._turn_id = turn_id
         self._seq = 0
+        self._committed = False
+        self._ended = False
 
-    def _next(self) -> int:
+    def _next(self, *, terminal: bool = False) -> int:
+        if self._ended:
+            raise RuntimeError("no event may come after the terminal event")
         self._seq += 1
+        self._ended = terminal
         return self._seq
+
+    def _require_commit(self) -> None:
+        if not self._committed:
+            raise RuntimeError("a post-commit event was built before the commit returned")
+
+    def mark_committed(self) -> None:
+        """The commit transaction has returned: post-commit events may follow."""
+        if self._committed or self._ended:
+            raise RuntimeError("the commit is marked once, before the terminal event")
+        self._committed = True
 
     def turn_started(self, *, session_id: uuid.UUID, attempt: int) -> TurnStarted:
         return TurnStarted(
@@ -217,12 +289,44 @@ class EventSequencer:
             data=UsageUpdatedData(call=call, session_totals=session_totals),
         )
 
-    def turn_completed(self, *, assistant_message_id: uuid.UUID) -> TurnCompleted:
+    def phase_changed(
+        self,
+        *,
+        from_phase: Phase,
+        to_phase: Phase,
+        exit_reason: TurnExitReason,
+        unmet_count: int,
+    ) -> PhaseChanged:
+        self._require_commit()
+        data = PhaseChangedData.model_validate(
+            {
+                "from": from_phase,
+                "to": to_phase,
+                "exit_reason": exit_reason,
+                "unmet_count": unmet_count,
+            }
+        )
+        return PhaseChanged(seq=self._next(), turn_id=self._turn_id, data=data)
+
+    def session_state(self, view: SessionStateView) -> SessionState:
+        self._require_commit()
+        return SessionState(seq=self._next(), turn_id=self._turn_id, data=view)
+
+    def turn_completed(
+        self, *, assistant_message_id: uuid.UUID, state_version: int
+    ) -> TurnCompleted:
+        self._require_commit()
         return TurnCompleted(
-            seq=self._next(),
+            seq=self._next(terminal=True),
             turn_id=self._turn_id,
-            data=TurnCompletedData(assistant_message_id=assistant_message_id),
+            data=TurnCompletedData(
+                assistant_message_id=assistant_message_id, state_version=state_version
+            ),
         )
 
-    def error(self, code: ErrorCode) -> TurnError:
-        return TurnError(seq=self._next(), turn_id=self._turn_id, data=error_data(code))
+    def error(self, code: TurnErrorCode) -> TurnError:
+        if self._committed:
+            raise RuntimeError("a turn cannot end with an error after the commit")
+        return TurnError(
+            seq=self._next(terminal=True), turn_id=self._turn_id, data=error_data(code)
+        )

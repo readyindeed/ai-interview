@@ -2,19 +2,23 @@
 
 A turn runs in two short transactions with the model call between them:
 
-* **Tx1** ``begin_turn`` (or ``begin_retry``): lock the session row, apply the
-  idempotency rules, store a ``running`` turn and the candidate message, commit.
-  The candidate input is durable before any model call.
-* **Tx2** ``complete_turn``: store the assistant message, mark the turn
-  ``completed`` and bump ``state_version``, all in one commit. Only now is the
-  assistant reply part of the session.
+* **Tx1** ``begin_turn`` (or ``begin_retry``): lock the session row, refuse a
+  paused or completed session (M02 D12), apply the idempotency rules, store a
+  ``running`` turn and the candidate message, commit. The candidate input is
+  durable before any model call. ``BegunTurn`` carries the ``state_version``
+  Tx1 saw: the commit compares against it (M02 D7, REA-23).
+* **Tx2**: the decision-first workflow commits through ``turn_commit.commit_turn``
+  (reply, decision and state effects at once); the M01 baseline, which the eval
+  runner still runs, through ``complete_turn`` here. Both are a compare-and-set
+  on ``state_version``: a session changed since Tx1 fails with ``state_conflict``.
 * Otherwise ``fail_turn`` / ``cancel_turn`` record why the turn ended. No
   assistant message is written; partial text is discarded by the caller.
 
-Locking: ``SELECT ... FOR UPDATE`` on the session row serialises every Tx1 of
-one session, so the checks below see each other's commits. The partial unique
-index on running turns is the database's own guarantee on top of that; its
-violation maps to ``turn_in_progress``, never to a 500.
+Locking: ``SELECT ... FOR UPDATE`` on the session row serialises every Tx1 and
+Tx2 of one session, and every lifecycle change, so the checks below see each
+other's commits. Nothing is locked between Tx1 and Tx2, while the model runs.
+The partial unique index on running turns is the database's own guarantee on
+top of that; its violation maps to ``turn_in_progress``, never to a 500.
 
 Every function opens its own session and transaction (M00 D8); none of them
 takes a caller's transaction.
@@ -117,6 +121,15 @@ class StoredDataError(ValueError):
 class BegunTurn:
     turn: Turn
     candidate: Message
+    # The session's ``state_version`` when Tx1 committed: the commit's expected value.
+    state_version: int
+
+
+@dataclass(frozen=True)
+class CompletedTurn:
+    assistant: Message
+    # The session's version after the commit.
+    state_version: int
 
 
 @dataclass(frozen=True)
@@ -332,7 +345,11 @@ async def begin_turn(
     The turn records the workflow that runs it and the phase it starts in
     (``phase_at_start``, M02 D6), read under the session lock.
 
-    Idempotency (D7), checked under the session lock:
+    Checked under the session lock, in this order (module spec §11):
+
+    * ``session_outdated``, ``session_completed``, ``session_paused`` (M02 D12)
+
+    then idempotency (D7):
 
     * same ``client_turn_id``, different content -> ``idempotency_conflict``
     * same ``client_turn_id`` and running -> ``turn_in_progress``
@@ -345,6 +362,7 @@ async def begin_turn(
         async with sessionmaker() as db, db.begin():
             session = await _get_session(db, session_id, lock=True)
             require_current_snapshot(session)
+            require_open(session)
             existing = (
                 await db.execute(
                     select(Turn, Message.content)
@@ -389,7 +407,16 @@ async def begin_turn(
         if is_running_turn_violation(exc):
             raise InterviewError("turn_in_progress") from None
         raise
-    return BegunTurn(turn=turn, candidate=candidate)
+    return BegunTurn(turn=turn, candidate=candidate, state_version=session.state_version)
+
+
+def require_open(row: InterviewSession) -> None:
+    """A turn needs an active session (M02 D12): a completed one has ended, a
+    paused one must be resumed first."""
+    if row.status == "completed":
+        raise InterviewError("session_completed")
+    if row.status == "paused":
+        raise InterviewError("session_paused")
 
 
 def require_current_snapshot(row: InterviewSession) -> None:
@@ -426,11 +453,19 @@ async def begin_retry(
     The attempt runs ``workflow_version`` and records it: a baseline turn retried
     after M02 runs decision-first and says so (decided on 2026-12-02). Its
     ``phase_at_start`` is the session's current phase.
+
+    Checked under the session lock, in this order (module spec §11, REA-23):
+
+    * ``session_outdated``, ``session_completed``, ``session_paused``
+    * any turn of the session ``running`` -> ``turn_in_progress``
+    * the turn is ``completed`` -> ``turn_already_completed``
+    * not this session's latest turn (or unknown here) -> ``turn_not_retryable``
     """
     try:
         async with sessionmaker() as db, db.begin():
             session = await _get_session(db, session_id, lock=True)
             require_current_snapshot(session)
+            require_open(session)
             latest = (
                 await db.execute(
                     select(Turn)
@@ -440,14 +475,21 @@ async def begin_retry(
                     .with_for_update()
                 )
             ).scalar_one_or_none()
+            # The latest turn is the only one that can be running: Tx1 refuses a
+            # new turn while one runs.
+            if latest is not None and latest.status == "running":
+                raise InterviewError("turn_in_progress")
+            target_status = (
+                await db.execute(
+                    select(Turn.status).where(Turn.id == turn_id, Turn.session_id == session_id)
+                )
+            ).scalar_one_or_none()
+            if target_status == "completed":
+                raise InterviewError("turn_already_completed")
             if (
                 latest is None
                 or latest.id != turn_id
-                or latest.status
-                not in {
-                    "failed",
-                    "cancelled",
-                }
+                or latest.status not in {"failed", "cancelled"}
             ):
                 raise InterviewError("turn_not_retryable")
             retried = (
@@ -476,37 +518,87 @@ async def begin_retry(
         if is_running_turn_violation(exc):
             raise InterviewError("turn_in_progress") from None
         raise
-    return BegunTurn(turn=retried, candidate=candidate)
+    return BegunTurn(turn=retried, candidate=candidate, state_version=session.state_version)
 
 
 # --- Tx2 and terminal states ----------------------------------------------------------
 
 
-async def complete_turn(
-    sessionmaker: Sessionmaker, *, turn_id: uuid.UUID, attempt: int, content: str
-) -> Message:
-    """Stores the assistant reply and completes the turn in one commit (Tx2, D6).
+async def lock_running_turn(
+    db: AsyncSession, *, turn_id: uuid.UUID, attempt: int, expected_state_version: int
+) -> tuple[InterviewSession, Turn]:
+    """The first step of every Tx2, inside the caller's transaction: locks the
+    session row, then the turn, and checks that the commit may proceed.
 
-    ``attempt`` is the ``attempt_count`` the caller began with. Refused with
-    ``turn_not_running`` when the turn already ended (for example the startup
-    sweep marked it failed) or a retry started a newer attempt: a late writer
-    from an earlier attempt never completes the turn.
+    * ``turn_not_running``: the turn already ended (for example the startup
+      sweep marked it failed) or a retry started a newer attempt. A late writer
+      from an earlier attempt never completes the turn.
+    * ``state_conflict``: the session's ``state_version`` is no longer the one
+      Tx1 saw (D7). Under the row lock a change is already visible here;
+      ``compare_and_set_version`` repeats the rule in its ``WHERE``.
 
     Lock order is session, then turn, as in ``begin_retry``, so the two cannot
     deadlock.
     """
+    session_id = (
+        await db.execute(select(Turn.session_id).where(Turn.id == turn_id))
+    ).scalar_one_or_none()
+    if session_id is None:
+        raise InterviewError("turn_not_running")
+    session = await _get_session(db, session_id, lock=True)
+    turn = (await db.execute(select(Turn).where(Turn.id == turn_id).with_for_update())).scalar_one()
+    if turn.status != "running" or turn.attempt_count != attempt:
+        raise InterviewError("turn_not_running")
+    if session.state_version != expected_state_version:
+        raise InterviewError("state_conflict")
+    return session, turn
+
+
+async def compare_and_set_version(
+    db: AsyncSession, session_id: uuid.UUID, expected_state_version: int, **values: Any
+) -> InterviewSession:
+    """D7: writes ``values`` and increments ``state_version`` only where the
+    session is still at ``expected_state_version``. Zero rows is ``state_conflict``;
+    raising rolls the caller's whole transaction back."""
+    updated = (
+        await db.execute(
+            update(InterviewSession)
+            .where(
+                InterviewSession.id == session_id,
+                InterviewSession.state_version == expected_state_version,
+            )
+            .values(
+                **values, state_version=InterviewSession.state_version + 1, updated_at=func.now()
+            )
+            .returning(InterviewSession)
+            .execution_options(populate_existing=True)
+        )
+    ).scalar_one_or_none()
+    if updated is None:
+        raise InterviewError("state_conflict")
+    return updated
+
+
+async def complete_turn(
+    sessionmaker: Sessionmaker,
+    *,
+    turn_id: uuid.UUID,
+    attempt: int,
+    expected_state_version: int,
+    content: str,
+) -> CompletedTurn:
+    """The M01 baseline's Tx2 (D6): stores the assistant reply and completes the
+    turn in one commit. It changes no phase state; the decision-first workflow
+    commits through ``turn_commit.commit_turn``.
+
+    ``attempt`` and ``expected_state_version`` are what the caller's Tx1 returned
+    (``lock_running_turn`` explains the refusals).
+    """
     async with sessionmaker() as db, db.begin():
-        session_id = (
-            await db.execute(select(Turn.session_id).where(Turn.id == turn_id))
-        ).scalar_one_or_none()
-        if session_id is None:
-            raise InterviewError("turn_not_running")
-        await _get_session(db, session_id, lock=True)
-        turn = (
-            await db.execute(select(Turn).where(Turn.id == turn_id).with_for_update())
-        ).scalar_one()
-        if turn.status != "running" or turn.attempt_count != attempt:
-            raise InterviewError("turn_not_running")
+        session, turn = await lock_running_turn(
+            db, turn_id=turn_id, attempt=attempt, expected_state_version=expected_state_version
+        )
+        updated = await compare_and_set_version(db, session.id, expected_state_version)
         assistant = Message(
             session_id=turn.session_id, turn_id=turn.id, role="assistant", content=content
         )
@@ -516,13 +608,8 @@ async def complete_turn(
             .where(Turn.id == turn_id)
             .values(status="completed", finished_at=func.now(), updated_at=func.now())
         )
-        await db.execute(
-            update(InterviewSession)
-            .where(InterviewSession.id == turn.session_id)
-            .values(state_version=InterviewSession.state_version + 1, updated_at=func.now())
-        )
         await db.flush()
-    return assistant
+    return CompletedTurn(assistant=assistant, state_version=updated.state_version)
 
 
 async def _end_turn(

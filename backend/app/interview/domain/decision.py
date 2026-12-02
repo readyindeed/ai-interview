@@ -128,3 +128,22 @@ class ApprovedAction(_Ours):
     hint_text: str | None
     focus_item_id: str | None
     response_brief: str
+
+
+class TurnDecisionRecord(_Ours):
+    """``turns.decision`` JSONB (D6), stored by the turn commit with
+    ``decision_schema_version = DECISION_SCHEMA_VERSION`` (shape approved on
+    2026-12-02, REA-23).
+
+    Three parts kept apart, so an eval or the inspector can compare what the
+    model proposed with what the backend approved, and see why they differ:
+
+    * ``decision``: the model's parsed proposal, the assessment note included
+      (stored, never shown to the candidate);
+    * ``approved``: what the guards let through;
+    * ``adjustments``: every change the guards made, in order.
+    """
+
+    decision: InterviewDecision
+    approved: ApprovedAction
+    adjustments: list[GuardAdjustment]

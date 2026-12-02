@@ -12,9 +12,10 @@
   proposal into an ``ApprovedAction``. The backend **decides**.
 * ``respond``: one streamed call, task ``response`` (profile Balanced), with no
   ``tools`` argument: it can only say what was approved.
-* ``commit``: stores the reply. **T03 stub**: the M01 ``complete_turn``. T04
-  (REA-23) replaces it with the atomic commit of the reply, the decision and the
-  state changes.
+* ``commit``: hands the reply and the decision record (proposal, approved
+  action, guard adjustments) to ``TurnDeps.commit``, which writes them and every
+  state effect in one transaction (``app.interview.turn_commit``, REA-23). A
+  failure here takes the same path as in any other node.
 * ``fail``: where a failed decision or guard leaves the graph, before any
   response call. It re-raises the error; the runner reports it.
 
@@ -25,7 +26,9 @@ domain state; nothing about a run survives it.
 **Events.** Nodes send ``TurnEvent``s through LangGraph's stream writer
 (``get_stream_writer``); the runner streams the graph with
 ``stream_mode="custom"``, which yields exactly what the nodes wrote. Terminal
-events (``turn_completed``, ``error``) belong to the runner.
+events (``turn_completed``, ``error``) and the post-commit events
+(``phase_changed``, ``session_state``) belong to the runner: it sends them only
+after the graph, and so the commit transaction, has returned (D11).
 
 **Dependencies** come in as LangGraph's run context (``TurnDeps``): the gateway,
 the assembler, the event sequencer, the commit function. Nodes have no other way
@@ -33,7 +36,6 @@ to reach the database or a provider, so tests can replace each edge.
 """
 
 import asyncio
-import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
 from dataclasses import dataclass
@@ -46,9 +48,10 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
-from app.interview.domain.decision import InterviewDecision
+from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.domain.guards import GuardResult, guard
 from app.interview.events import EventSequencer, TurnEvent, UsageUpdated
+from app.interview.turn_commit import CommittedTurn
 from app.interview.workflow.context import ContextAssembler, TurnContext
 from app.interview.workflow.prompts import decision_prompt, response_prompt
 from app.llm.contracts import Correlation
@@ -66,7 +69,7 @@ MAX_OUTPUT_TOKENS = 1024
 class TurnOutcome:
     """Filled by ``commit``; the runner announces it after the graph ends."""
 
-    assistant_message_id: uuid.UUID | None = None
+    committed: CommittedTurn | None = None
 
 
 @dataclass(frozen=True)
@@ -76,8 +79,9 @@ class TurnDeps:
     events: EventSequencer
     # The ``usage_updated`` events of the calls recorded so far (and forgets them).
     usage_events: Callable[[], list[UsageUpdated]]
-    # Stores the reply; returns the assistant message id. T03: the M01 Tx2.
-    commit: Callable[[str], Awaitable[uuid.UUID]]
+    # Commits the reply and the decision record with every state effect, in one
+    # transaction (``turn_commit.commit_turn``).
+    commit: Callable[[str, TurnDecisionRecord], Awaitable[CommittedTurn]]
     correlation: Correlation
     now: datetime
     outcome: TurnOutcome
@@ -172,7 +176,13 @@ async def _respond(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
 
 async def _commit(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
     deps = runtime.context
-    deps.outcome.assistant_message_id = await deps.commit(state["reply"])
+    guarded = state["guarded"]
+    record = TurnDecisionRecord(
+        decision=state["decision"],
+        approved=guarded.approved,
+        adjustments=list(guarded.adjustments),
+    )
+    deps.outcome.committed = await deps.commit(state["reply"], record)
     return {}
 
 

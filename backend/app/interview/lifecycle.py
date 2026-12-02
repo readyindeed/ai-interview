@@ -60,7 +60,7 @@ async def get_state(
     """
     async with sessionmaker() as db, db.begin():
         row = await _session(db, session_id, lock="share")
-        return await _view(db, row, now)
+        return await state_view(db, row, now)
 
 
 async def pause(
@@ -85,7 +85,7 @@ async def pause(
             phase_active_ms=active_ms(row.phase_active_ms, row.active_since, now),
             active_since=None,
         )
-        return await _view(db, row, now)
+        return await state_view(db, row, now)
 
 
 async def resume(
@@ -107,7 +107,7 @@ async def resume(
         row = await _compare_and_set(
             db, row, expected_state_version, status="active", active_since=now
         )
-        return await _view(db, row, now)
+        return await state_view(db, row, now)
 
 
 async def finish(
@@ -155,7 +155,7 @@ async def finish(
             )
         )
         await db.flush()
-        return await _view(db, row, now)
+        return await state_view(db, row, now)
 
 
 # --- Helpers ----------------------------------------------------------------------------
@@ -230,7 +230,10 @@ def _domain_state(row: InterviewSession) -> DomainState:
         raise StoredDataError("interview_sessions.domain_state failed validation") from None
 
 
-async def _view(db: AsyncSession, row: InterviewSession, now: datetime) -> SessionStateView:
+async def state_view(db: AsyncSession, row: InterviewSession, now: datetime) -> SessionStateView:
+    """The ``SessionStateView`` of ``row`` at ``now``, read inside the caller's
+    transaction, so it sees that transaction's own transition rows. Also used by
+    the turn commit (``turn_commit``)."""
     rows = await db.execute(
         select(PhaseTransition.from_phase, PhaseTransition.exit_reason).where(
             PhaseTransition.session_id == row.id
