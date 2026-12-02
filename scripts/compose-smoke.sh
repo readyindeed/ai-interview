@@ -23,7 +23,7 @@ psql_smoke() {
   compose exec -T db psql -U smoke -d smoke -v ON_ERROR_STOP=1 -tA -c "$1"
 }
 
-step "1/7 effective config: app on 127.0.0.1 only, no published database port"
+step "1/8 effective config: app on 127.0.0.1 only, no published database port"
 compose config --format json | "$PYTHON" -c '
 import json, sys
 services = json.load(sys.stdin)["services"]
@@ -36,10 +36,10 @@ for name, service in services.items():
         assert not service.get("ports"), name + " publishes ports"
 '
 
-step "2/7 build and start (up --build -d --wait)"
+step "2/8 build and start (up --build -d --wait)"
 compose up --build -d --wait
 
-step "3/7 health, readiness and the frontend"
+step "3/8 health, readiness and the frontend"
 expect_status /api/health 200
 wait_for_ready
 # The scenario content is part of the image (M01 D3): the app loaded it at startup.
@@ -48,16 +48,27 @@ expect_status / 200
 grep -qi '^content-type: text/html' "${workdir}/headers" || fail "/ is not HTML"
 grep -q '<div id="root">' "${workdir}/body" || fail "/ is not the app's index.html"
 
-step "4/7 unknown API path is a JSON 404, not index.html"
+step "4/8 unknown API path is a JSON 404, not index.html"
 expect_status /api/x 404
 grep -qi '^content-type: application/json' "${workdir}/headers" || fail "/api/x is not JSON"
 
-step "5/7 write a probe row into the smoke database"
+step "5/8 the app runs the fake adapter: no provider needs a key (M01 D15)"
+expect_status /api/settings/providers 200
+"$PYTHON" - "${workdir}/body" <<'PY_EOF' || fail "the smoke app is not in fake mode"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as body:
+    providers = json.load(body)
+assert providers, "no providers listed"
+for status in providers:
+    assert status["key_required"] is False, f"{status['provider']} requires a key"
+PY_EOF
+
+step "6/8 write a probe row into the smoke database"
 token="$("$PYTHON" -c 'import secrets; print(secrets.token_hex(8))')"
 psql_smoke "CREATE TABLE smoke_probe (id integer PRIMARY KEY, value text NOT NULL);
             INSERT INTO smoke_probe VALUES (1, '${token}');" >/dev/null
 
-step "6/7 restart the database; the row survives and the app is ready again"
+step "7/8 restart the database; the row survives and the app is ready again"
 compose restart db >/dev/null
 db_container="$(compose ps -q db)"
 for _ in $(seq 1 60); do
@@ -70,4 +81,4 @@ done
   || fail "probe row lost across the database restart"
 wait_for_ready
 
-step "7/7 tear down (down -v for the smoke project only) and check nothing is left"
+step "8/8 tear down (down -v for the smoke project only) and check nothing is left"

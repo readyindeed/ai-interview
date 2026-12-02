@@ -139,9 +139,10 @@ scripts/e2e-smoke.sh                                # Playwright test of the sta
 - the effective config: app on loopback only, no database port
 - health, readiness and the built frontend
 - a JSON 404 for unknown API paths
+- the fake LLM adapter: no provider needs a key
 - a database row that survives a database restart
 
-Both scripts use their own Compose project (`ready-indeed-smoke`), port 18000 and a generated password. They never read your `.env`, and ignore `POSTGRES_*` and `APP_*` variables exported in your shell. They remove their containers and volumes when they finish, also on failure; a teardown that fails or leaves anything behind fails the run. Their images stay, so the next run builds faster.
+Both scripts use their own Compose project (`ready-indeed-smoke`), port 18000, a generated password and the fake LLM adapter (`APP_LLM_ADAPTER=fake`, so no provider is ever called). They never read your `.env`, and ignore `POSTGRES_*` and `APP_*` variables exported in your shell. They remove their containers and volumes when they finish, also on failure; a teardown that fails or leaves anything behind fails the run. Their images stay, so the next run builds faster.
 
 The Playwright test checks that the status page shows API and database OK and requests nothing outside its own origin. Set `E2E_BASE_URL` to run `npx playwright test` against another running instance.
 

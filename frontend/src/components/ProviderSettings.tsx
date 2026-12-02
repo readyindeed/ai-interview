@@ -76,11 +76,18 @@ function ProviderCard({
       {/* Shown in fake mode too: a key can still be stored, it is just not needed. */}
       <form onSubmit={handleSubmit}>
         <label htmlFor={inputId}>{`${name} API key`}</label>
+        {/* Not type="password": browsers ignore autocomplete="off" when they
+            offer to save a password, and Chrome offered to save the key
+            (REA-114), which could sync it off this machine (M01 D14). A text
+            input is masked with CSS (.masked-key) instead. */}
         <input
           id={inputId}
           name="api_key"
-          type="password"
+          type="text"
+          className="masked-key"
           autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
           spellCheck={false}
           disabled={busy}
         />

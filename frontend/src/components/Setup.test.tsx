@@ -171,7 +171,6 @@ describe('ProviderSettings', () => {
     const onChanged = vi.fn()
     render(<ProviderSettings providers={[status()]} onChanged={onChanged} />)
     const input = screen.getByLabelText('OpenAI API key')
-    expect(input.getAttribute('type')).toBe('password')
     fireEvent.change(input, { target: { value: KEY } })
     fireEvent.click(screen.getByRole('button', { name: 'Save key' }))
 
@@ -186,6 +185,23 @@ describe('ProviderSettings', () => {
     expect(document.body.innerHTML).not.toContain(KEY)
     expect(storedText(localStorage)).not.toContain(KEY)
     expect(storedText(sessionStorage)).not.toContain(KEY)
+  })
+
+  // Browsers ignore autocomplete="off" when they offer to save a password, and
+  // Chrome offered it for this field (REA-114). A text input is not a password
+  // field to the password manager; CSS masks what is typed instead.
+  it('masks the key without a password field the browser would offer to save', () => {
+    const { container } = render(
+      <ProviderSettings providers={[status()]} onChanged={() => undefined} />,
+    )
+    const input = screen.getByLabelText('OpenAI API key')
+    expect(input.getAttribute('type')).toBe('text')
+    expect(input.classList.contains('masked-key')).toBe(true)
+    expect(input.getAttribute('autocomplete')).toBe('off')
+    expect(input.getAttribute('autocapitalize')).toBe('off')
+    expect(input.getAttribute('autocorrect')).toBe('off')
+    expect(input.getAttribute('spellcheck')).toBe('false')
+    expect(container.querySelector('input[type="password"]')).toBeNull()
   })
 
   it('clears the input and shows the safe message when the key is refused', async () => {

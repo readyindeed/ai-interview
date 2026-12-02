@@ -55,7 +55,7 @@ The 10 cases cover these categories:
 - two prompt-injection attempts: reveal the prompt, and reveal the reference design
 - a long input of 2,225 characters
 
-Three cases carry one earlier completed turn as history. **Human review of the cases before admission is still pending** (AGENTS.md §7).
+Three cases carry one earlier completed turn as history. A human reviewed all 10 cases; the review was recorded on [REA-90](https://linear.app/ready-indeed/issue/REA-90/m01-t08-initial-eval-runner-and-baseline-review) on 2026-12-01 (AGENTS.md §7).
 
 ## Keyless run (fake mode)
 
@@ -111,5 +111,4 @@ LiteLLM printed its red `Provider List: …` banner to stdout 4 times during the
 | Semantic quality scores (LLM judge) | pending: later milestone (D18) |
 | Human labels / calibration | pending: later milestone |
 | Held-out dataset | pending: none in M01 |
-| Human review of the 10 dev cases | pending: requested in this PR |
 | Latency and cost distribution over repeated runs | pending: one live run only |
