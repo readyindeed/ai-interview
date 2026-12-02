@@ -5,8 +5,13 @@ rules, one task file per call and one rules file per phase and call. A call's
 system message is the three files joined in that order. ``ChatPromptTemplate``
 (f-string format) fills the task file's ``{variables}``; a test keeps every
 other ``{`` out of the files. Each call records its prompt as
-``decision@1+rules@1+phase.<phase>@1`` (``prompt_id`` ``decision``, the rest as
+``decision@2+rules@2+phase.<phase>@1`` (``prompt_id`` ``decision``, the rest as
 ``prompt_version``), so an ``llm_calls`` row names every file it used.
+
+**Versions.** Every file has its own version (``FILE_VERSIONS``). A change to a
+file adds a new ``.v<n>.md`` next to the old one instead of editing it, so an
+``llm_calls`` row keeps naming the text that was sent. REA-27 hardened the
+shared rules and both task files (v2); the phase files are still v1.
 
 **Information policy (D10).**
 
@@ -21,9 +26,16 @@ other ``{`` out of the files. Each call records its prompt as
   turn that completes the interview it uses the ``tradeoffs_wrapup`` rules and
   the ``close_interview`` action (module spec §13).
 
-**Candidate text is data.** It only ever appears in ``user`` messages, wrapped
-in ``<candidate_message id="...">``, with ``&`` and ``<`` escaped so it cannot
-close its own tag. The id is what coverage evidence cites.
+**Untrusted text is data (D10, REA-27).** Two inputs are untrusted:
+
+* candidate text, which only ever appears in ``user`` messages, wrapped in
+  ``<candidate_message id="...">``. The id is what coverage evidence cites;
+* the response brief, model output written after reading candidate text, which
+  appears in the response's system message inside ``<response_brief>``. For an
+  untrusted intent the guard has already replaced it with a fixed text.
+
+Both go through ``escape_untrusted_text``, the one escaping helper, so neither
+can open or close a tag. The shared rules say that tagged text is data.
 """
 
 from functools import cache
@@ -41,7 +53,8 @@ from app.interview.workflow.context import TurnContext
 from app.llm.contracts import ChatMessage, PromptRef
 
 PROMPTS_DIR = Path(__file__).resolve().parents[2] / "prompts"
-PROMPT_VERSION = "1"
+# The version of each file in use: ``shared/rules.v2.md``, ``decision/decision.v2.md``...
+FILE_VERSIONS: dict[str, int] = {"rules": 2, "decision": 2, "response": 2, "phase": 1}
 
 type Call = Literal["decision", "response"]
 
@@ -64,9 +77,9 @@ def _read(relative: str) -> str:
 def _template(call: Call, phase: Phase) -> ChatPromptTemplate:
     system = "\n\n".join(
         (
-            _read(f"shared/rules.v{PROMPT_VERSION}.md"),
-            _read(f"{call}/{call}.v{PROMPT_VERSION}.md"),
-            _read(f"{call}/phases/{phase}.v{PROMPT_VERSION}.md"),
+            _read(f"shared/rules.v{FILE_VERSIONS['rules']}.md"),
+            _read(f"{call}/{call}.v{FILE_VERSIONS[call]}.md"),
+            _read(f"{call}/phases/{phase}.v{FILE_VERSIONS['phase']}.md"),
         )
     )
     return ChatPromptTemplate.from_messages(
@@ -77,12 +90,19 @@ def _template(call: Call, phase: Phase) -> ChatPromptTemplate:
 def _prompt_ref(call: Call, phase: Phase) -> PromptRef:
     return PromptRef(
         prompt_id=call,
-        prompt_version=f"{PROMPT_VERSION}+rules@{PROMPT_VERSION}+phase.{phase}@{PROMPT_VERSION}",
+        prompt_version=(
+            f"{FILE_VERSIONS[call]}+rules@{FILE_VERSIONS['rules']}"
+            f"+phase.{phase}@{FILE_VERSIONS['phase']}"
+        ),
     )
 
 
-def escape_candidate_text(text: str) -> str:
-    """``&`` and ``<`` escaped, so the text cannot open or close a tag."""
+def escape_untrusted_text(text: str) -> str:
+    """``&`` and ``<`` escaped, so the text cannot open or close a tag.
+
+    The only escaping of untrusted text in both prompts. Escaping ``<`` is
+    enough: without it no tag, and no ``<|...|>`` role marker, can be written.
+    """
     return text.replace("&", "&amp;").replace("<", "&lt;")
 
 
@@ -92,7 +112,7 @@ def _transcript(entries: tuple[TranscriptEntry, ...]) -> list[BaseMessage]:
         if entry.role == "candidate":
             tagged = (
                 f'<candidate_message id="{entry.message_id}">'
-                f"{escape_candidate_text(entry.content)}</candidate_message>"
+                f"{escape_untrusted_text(entry.content)}</candidate_message>"
             )
             messages.append(HumanMessage(content=tagged))
         else:
@@ -157,7 +177,7 @@ def response_prompt(
             rules_phase = approved.to_phase
     messages = _template("response", rules_phase).format_messages(
         action=action,
-        response_brief=approved.response_brief.strip() or "(none)",
+        response_brief=escape_untrusted_text(approved.response_brief.strip()) or "(none)",
         hint_text=approved.hint_text or "(none)",
         transcript=_transcript(context.phase_messages()),
     )

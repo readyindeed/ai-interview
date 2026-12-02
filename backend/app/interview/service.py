@@ -708,6 +708,10 @@ async def load_history(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) -> lis
 async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) -> TurnInputs:
     """The session state, transcript and evidence ids for a running turn (REA-19).
 
+    The evidence ids are the transcript's candidate messages of the current
+    phase: completed turns and this turn, the messages the decision sees
+    (REA-27). A message of a failed or cancelled turn is not evidence.
+
     Read in one transaction. Under READ COMMITTED that is not one snapshot, but
     nothing it reads can change meanwhile: the turn is ``running``, so no other
     turn commits and pause, resume and finish are refused (D7).
@@ -735,15 +739,6 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
             )
             for message_id, role, content, message_phase in transcript_rows
         ]
-        evidence = await db.execute(
-            select(Message.id)
-            .join(Turn, Message.turn_id == Turn.id)
-            .where(
-                Message.session_id == current.session_id,
-                Message.role == "candidate",
-                phase == row.current_phase,
-            )
-        )
         candidate_id = (
             await db.execute(
                 select(Message.id).where(Message.turn_id == turn_id, Message.role == "candidate")
@@ -765,5 +760,11 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
         active_since=row.active_since,
         domain_state=domain_state,
         transcript=transcript,
-        evidence_message_ids=frozenset(str(message_id) for (message_id,) in evidence),
+        # Module spec §8 (REA-27): the current phase's candidate messages that
+        # the decision sees, so a failed or cancelled turn's message never counts.
+        evidence_message_ids=frozenset(
+            str(entry.message_id)
+            for entry in transcript
+            if entry.role == "candidate" and entry.phase == row.current_phase
+        ),
     )

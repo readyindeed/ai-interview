@@ -96,6 +96,8 @@ type GuardRule = Literal[
     "finish_request",
     "advance_not_allowed",
     "hint_unavailable",
+    # D. response brief (REA-27)
+    "untrusted_intent_brief",
 ]
 
 
@@ -127,6 +129,7 @@ class ApprovedAction(_Ours):
     hint_id: str | None
     hint_text: str | None
     focus_item_id: str | None
+    # The decision's brief, or ``UNTRUSTED_BRIEF`` for an untrusted intent.
     response_brief: str
 
 

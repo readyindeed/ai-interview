@@ -1035,9 +1035,11 @@ async def test_turn_inputs_carry_the_transcript_state_and_the_evidence_ids(
         ("candidate", "two", "problem_introduction"),
     ]
     assert inputs.transcript[0].message_id == first.candidate.id
-    # Module spec §8: every candidate message of this session in the current phase.
+    # Module spec §8 (REA-27): only the candidate messages of the current phase
+    # that the decision sees, completed turns and this one. A failed turn's
+    # message is never evidence: the model never saw it.
     assert inputs.evidence_message_ids == frozenset(
-        {str(first.candidate.id), str(failed.candidate.id), str(current.candidate.id)}
+        {str(first.candidate.id), str(current.candidate.id)}
     )
 
 

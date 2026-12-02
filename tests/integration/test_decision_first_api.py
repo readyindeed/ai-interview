@@ -137,7 +137,7 @@ async def test_a_normal_turn_is_two_calls_two_rows_and_the_d11_event_order(
     assert (
         stored[0].params["stream"] is False and stored[0].params["response_format"] == "json_schema"
     )
-    assert stored[0].prompt_version == "1+rules@1+phase.problem_introduction@1"
+    assert stored[0].prompt_version == "2+rules@2+phase.problem_introduction@1"
     (turn,) = await turns(sessionmaker, session_id)
     assert (turn.status, turn.workflow_version, turn.phase_at_start) == (
         "completed",
