@@ -28,6 +28,7 @@ from app.llm.fake import (
     FakePause,
     FakeScriptBook,
     FakeStream,
+    FakeStructured,
     load_fixture,
     load_stream_fixture,
     parse_fixture,
@@ -304,3 +305,31 @@ def test_a_decision_needs_exactly_one_kind() -> None:
                 "decisions": [{"json": {"a": 1}, "content": "x"}],
             }
         )
+
+
+async def test_load_fake_script_can_put_decisions_before_the_fixture_s_own() -> None:
+    """REA-45: the eval runner plays each case's decision through the public
+    gateway loader, never through ``app.llm.fake`` (the D1 boundary)."""
+    from app.llm.contracts import StructuredOutput
+    from app.llm.gateway import load_fake_script
+
+    book = load_fake_script(FIXTURES / "e2e_session.yaml", decisions=['{"case": 1}'])
+    adapter = FakeLlmAdapter("openai", book=book)
+    session = uuid.uuid4()
+    output = StructuredOutput(name="Any", json_schema={})
+    first = await adapter.complete_structured(_session_request(session), output)
+    second = await adapter.complete_structured(_session_request(session), output)
+    assert first.content == '{"case": 1}'
+    fixture_first = load_fixture(FIXTURES / "e2e_session.yaml").decisions[0]
+    assert isinstance(fixture_first, FakeStructured)
+    assert second.content == fixture_first.content
+    # The streams and the fake pricing are the fixture's: its first stream breaks.
+    assert await _texts(adapter, session) == "error:provider_unavailable"
+    assert book.pricing is not None and book.pricing.source == FAKE_PRICING_SOURCE
+
+
+def test_load_fake_script_without_decisions_is_the_fixture() -> None:
+    from app.llm.gateway import load_fake_script
+
+    book = load_fake_script(FIXTURES / "baseline_ok.yaml")
+    assert len(book) == len(load_fixture(FIXTURES / "baseline_ok.yaml").script)

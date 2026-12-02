@@ -11,16 +11,20 @@ Two kinds of case share the loader:
 * ``Case``, a workflow case (``datasets/workflow/...``), run by the M01 baseline
   runner;
 * ``DecisionCase``, a decision component case (``datasets/component/decision/...``,
-  M02 D15). It names the phase the turn runs in and the intent and approved
-  action the decision should end with. T08 (REA-45) runs them; REA-27 added the
-  schema with its injection and off-topic cases.
+  M02 D15). It names the phase the turn runs in, the coverage and hints already
+  recorded there, the intent, approved action and phase transition the turn
+  should end with, and the fake decision that fake mode replays. REA-27 added
+  the schema with its injection and off-topic cases; REA-45 (T08) the rest and
+  the runner (``evals/runners/decision.py``).
 
 Any invalid line fails the whole load with its file, line and case id.
 """
 
 import json
+import re
+from collections.abc import Sequence
 from pathlib import Path
-from typing import Annotated, Any, Literal, overload
+from typing import Annotated, Any, Literal, Self, overload
 
 from pydantic import (
     BaseModel,
@@ -29,9 +33,18 @@ from pydantic import (
     StringConstraints,
     ValidationError,
     field_validator,
+    model_validator,
 )
 
-from app.interview.domain.decision import Intent, ProposedAction
+from app.interview.domain.decision import (
+    CoverageStatus,
+    Intent,
+    InterviewDecision,
+    ProposedAction,
+    TurnExitReason,
+)
+from app.interview.domain.phases import Phase, next_phase
+from app.interview.domain.state import DomainState
 from app.interview.service import MAX_CONTENT_CHARS
 from evals.experiment import describe
 
@@ -112,16 +125,172 @@ type InterviewPhase = Literal[
 ]
 
 
+# Evidence placeholders in a fake decision. Message ids exist only once the
+# runner has stored the case's messages, so a fixture names them by position:
+# ``$current`` is the case's own candidate message, ``$history:<n>`` the n-th
+# candidate message of ``history`` (from 0). Any other string is passed as is,
+# so a fixture can also cite an id that does not exist.
+_PLACEHOLDER = re.compile(r"^\$(?:current|history:(\d+))$")
+
+
+class CaseDomainState(BaseModel):
+    """What the session already recorded in the case's phase (``DomainState``)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    coverage: dict[str, CoverageStatus] = Field(default_factory=dict)
+    hints_used: int = Field(default=0, ge=0)
+
+
+class ExpectedTransition(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    to_phase: Phase
+    exit_reason: TurnExitReason
+
+
+class FakeDecision(BaseModel):
+    """The structured answer fake mode plays for the case's decision call:
+    ``json`` (an object) or raw ``content`` (for output that does not parse)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid", populate_by_name=True)
+
+    json_answer: dict[str, Any] | None = Field(default=None, alias="json")
+    content: str | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.json_answer is None) == (self.content is None):
+            raise ValueError("a fake decision needs exactly one of json, content")
+        return self
+
+    def _evidence_lists(self, answer: dict[str, Any]) -> list[list[Any]]:
+        updates = answer.get("coverage_updates")
+        lists: list[list[Any]] = []
+        for update in updates if isinstance(updates, list) else []:
+            ids = update.get("evidence_message_ids") if isinstance(update, dict) else None
+            if isinstance(ids, list):
+                lists.append(ids)
+        return lists
+
+    def placeholders(self) -> list[str]:
+        """Every ``$...`` evidence id in ``json``."""
+        lists = self._evidence_lists(self.json_answer or {})
+        return [v for ids in lists for v in ids if isinstance(v, str) and v.startswith("$")]
+
+    def render(self, *, history_ids: Sequence[str], current_id: str) -> str:
+        """The raw answer, with the evidence placeholders replaced by message ids.
+
+        Raises ``ValueError`` for an unknown placeholder or one past ``history_ids``.
+        """
+        if self.content is not None:
+            return self.content
+        answer: dict[str, Any] = json.loads(json.dumps(self.json_answer))  # a deep copy
+        for ids in self._evidence_lists(answer):
+            for index, value in enumerate(ids):
+                if isinstance(value, str) and value.startswith("$"):
+                    ids[index] = _resolve(value, history_ids, current_id)
+        return json.dumps(answer)
+
+
+def _resolve(placeholder: str, history_ids: Sequence[str], current_id: str) -> str:
+    match = _PLACEHOLDER.match(placeholder)
+    if match is None:
+        raise ValueError(f"unknown evidence placeholder {placeholder!r}")
+    if match.group(1) is None:
+        return current_id
+    index = int(match.group(1))
+    if index >= len(history_ids):
+        raise ValueError(
+            f"evidence placeholder {placeholder!r}: history has "
+            f"{len(history_ids)} candidate message(s)"
+        )
+    return history_ids[index]
+
+
 class DecisionCase(_CaseBase):
     """One decision turn. ``history`` holds earlier completed turns of ``phase``;
-    the session's phase turn count is their number, so a case with a short
-    history never reaches the turn limit. ``expected_action`` is the action
-    after the guards."""
+    the session's phase turn count is their number. ``domain_state`` is the
+    coverage and hint count already recorded in ``phase``.
+
+    ``expected_action`` is the action after the guards, and
+    ``expected_transition`` the phase change the turn commits (``None``: the
+    phase stays). An ``invalid_output`` case expects neither: its fake decision
+    must not parse, so the turn fails with ``decision_invalid``.
+    """
 
     category: DecisionCategory
     phase: InterviewPhase
-    expected_intent: Intent
-    expected_action: ProposedAction
+    domain_state: CaseDomainState = CaseDomainState()
+    # ``None`` only for ``invalid_output``, and then required to be ``None``.
+    expected_intent: Intent | None
+    expected_action: ProposedAction | None
+    expected_transition: ExpectedTransition | None = None
+    fake_decision: FakeDecision
+    # The case tests a guard rule that only its fake decision triggers: a live
+    # model can legitimately do otherwise (REA-45). Skipped in live mode.
+    fake_only: bool = False
+
+    @property
+    def runs_live(self) -> bool:
+        """Whether a live run sends this case to a provider: never for
+        ``invalid_output`` (only the fake can produce it) or ``fake_only``."""
+        return self.category != "invalid_output" and not self.fake_only
+
+    @property
+    def history_pairs(self) -> int:
+        """The number of completed turns in ``history``: the phase turn count."""
+        return len(self.history) // 2
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        stand_ins = [f"h{i}" for i in range(self.history_pairs)]
+        try:
+            raw = self.fake_decision.render(history_ids=stand_ins, current_id="current")
+        except ValueError as exc:
+            raise ValueError(str(exc)) from None
+        if self.category == "invalid_output":
+            self._check_invalid_output(raw)
+        else:
+            self._check_decided(raw)
+        return self
+
+    def _check_invalid_output(self, raw: str) -> None:
+        for name in ("expected_intent", "expected_action", "expected_transition"):
+            if getattr(self, name) is not None:
+                raise ValueError(f"an invalid_output case has no {name}")
+        try:
+            InterviewDecision.model_validate_json(raw)
+        except ValidationError:
+            return
+        raise ValueError("the fake decision of an invalid_output case must not parse")
+
+    def _check_decided(self, raw: str) -> None:
+        if self.expected_intent is None:
+            raise ValueError("expected_intent is required")
+        if self.expected_action is None:
+            raise ValueError("expected_action is required")
+        transition = self.expected_transition
+        if (self.expected_action == "advance_phase") != (transition is not None):
+            raise ValueError(
+                "expected_transition is set exactly when expected_action is advance_phase"
+            )
+        if transition is not None and transition.to_phase is not next_phase(Phase(self.phase)):
+            raise ValueError(f"expected_transition must go to the next phase of {self.phase}")
+        try:
+            InterviewDecision.model_validate_json(raw)
+        except ValidationError as exc:
+            raise ValueError(f"the fake decision does not parse: {describe(exc)}") from None
+
+    def to_domain_state(self) -> DomainState:
+        """``domain_state`` as the session's ``DomainState`` (``state.v1``)."""
+        state = self.domain_state
+        return DomainState.model_validate(
+            {
+                "coverage": {self.phase: dict(state.coverage)} if state.coverage else {},
+                "hints_used": {self.phase: state.hints_used} if state.hints_used else {},
+            }
+        )
 
 
 @overload

@@ -18,6 +18,7 @@ CASE = Case(id="c", category="first_message", description="d", candidate_message
 def _call(**overrides: Any) -> CallRecord:
     values: dict[str, Any] = {
         "attempt": 1,
+        "task": "baseline_response",
         "status": "succeeded",
         "error_code": None,
         "adapter": "fake",

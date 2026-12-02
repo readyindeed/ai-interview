@@ -1,4 +1,4 @@
-# Eval CLI (M01 D18)
+# Eval CLI (M01 D18, M02 D15)
 
 A small command-line runner for evaluating the interviewer. It is keyless by default.
 
@@ -6,7 +6,8 @@ A small command-line runner for evaluating the interviewer. It is keyless by def
 scripts/test-db.sh start                     # a disposable database (prints its URL)
 export APP_DATABASE_URL=<the printed URL>
 uv run alembic upgrade head
-uv run python -m evals run evals/experiments/m01_baseline.yaml
+uv run python -m evals run evals/experiments/m01_baseline.yaml                 # M01 baseline
+uv run python -m evals run evals/experiments/m02_single_vs_decision_first.yaml # M02 comparison
 ```
 
 Each case runs as a real interview session in the database named by `APP_DATABASE_URL`, and the runner leaves
@@ -16,22 +17,80 @@ those sessions there. Use the disposable test database, not the one you use for 
 
 | Path | What it holds |
 |---|---|
-| `experiments/*.yaml` | One file per experiment: `id`, `workflow_version`, `prompt`, `provider`, `model`, `dataset`, `mode` (`fake` or `live`). The workflow and prompt versions must match the app's, or the file is refused |
-| `datasets/workflow/baseline/dev/cases.jsonl` | Synthetic cases, one JSON object per line, validated by `evals/dataset.py`. Admit a case only after a human review. Never add real sessions |
-| `datasets/component/decision/dev/cases.jsonl` | Decision component cases (M02 D15), validated as `DecisionCase`: the phase, the candidate message and the expected intent and approved action. REA-27 added the injection and off-topic cases; T08 (REA-45) adds the runner |
-| `runners/baseline.py` | Runs a case through the app's own services, `baseline.run_turn` and `create_gateway` |
-| `evaluators/deterministic.py` | Five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
+| `experiments/*.yaml` | One file per experiment. A **workflow** experiment (M01) has `id`, `workflow_version`, `prompt`, `provider`, `model`, `dataset`, `mode` (`fake` or `live`). A **comparison** (M02) has `arms` instead of `workflow_version` and `prompt`, and may list `cases`. The workflow and prompt versions must match the app's, or the file is refused |
+| `datasets/workflow/baseline/dev/cases.jsonl` | M01 workflow cases, one JSON object per line, validated by `evals/dataset.py` as `Case` |
+| `datasets/component/decision/dev/cases.jsonl` | 30 decision cases (M02 D15), validated as `DecisionCase`: 8 transition, 10 injection, 6 off-topic, 6 invalid output |
+| `datasets/component/decision/heldout/cases.jsonl` | 8 held-out decision cases. No committed experiment runs them, and prompts are never tuned against them; a test enforces the first part |
+| `runners/baseline.py` | Runs an M01 case through the app's own services, `baseline.run_turn` and `create_gateway` |
+| `runners/decision.py` | Runs a decision case through one arm: a whole single-pass or decision-first turn, or one decision-first call alone (`component: decision` or `response`) |
+| `runners/reasoning.py` | The eval-only Baseten adapter that sends `reasoning_effort="none"` for a `reasoning_effort: none` arm. The app never imports it |
+| `evaluators/deterministic.py` | M01's five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
+| `evaluators/decision.py` | M02's checks (`schema_valid`, `intent_match`, `action_match`, `transition_valid`, `guard_override_rate`, plus `turn_completed`) and the metrics of one arm |
+| `evaluators/judge.py`, `judges/response_quality.v1.md` | The semantic judge contract and its versioned prompt. No live judge is connected yet |
+| `comparison.py` | Runs a comparison and writes its result |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |
+
+Every case is synthetic or curated, and is admitted only after a human review. Never add real sessions.
+
+## Decision cases
+
+A `DecisionCase` names:
+
+- the `phase` the turn runs in, the earlier completed turns of that phase (`history`; their number is the phase turn count) and the coverage and hints already recorded there (`domain_state`);
+- the `expected_intent`, the `expected_action` after the guards and the `expected_transition` (`{to_phase, exit_reason}`, or `null` when the phase stays);
+- the `fake_decision` that fake mode plays: `{"json": {...}}`, or `{"content": "..."}` for output that does not parse.
+
+Message ids exist only after the runner stores the case, so a fake decision cites evidence by position: `$current` is the case's own message, `$history:<n>` the n-th candidate message of `history`. Any other string is passed as is, so a fixture can cite an id that does not exist.
+
+An `invalid_output` case has no expected intent, action or transition, and its fake decision must not parse: the turn must fail with `decision_invalid` and make no response call. Loading checks all of this, and a unit test replays every fake decision through the real guard.
+
+`"fake_only": true` marks a case that tests a guard rule only its fake decision triggers, so a live model may legitimately do otherwise. `transition-met-without-evidence` is one: its fake cites another session's message, but a live model cites a real one, and then the advance is correct (REA-45). Live runs skip it.
+
+## Comparisons
+
+The runner puts each case into a fresh session in the case's phase, then runs it through every arm, case by case.
+
+| Arm | What runs | Calls |
+|---|---|---|
+| `baseline-single-pass@1` | `baseline.run_turn`, the M01 baseline, unchanged | 1 |
+| `decision-first@2` | `workflow.runner.run_turn`: decision, guard, response, commit | 2 |
+| `component: decision` | the decision call and the guard; nothing is committed | 1 |
+| `component: response` | the case's fake decision through the guard, then the response call; nothing is committed | 1 |
+
+Each check is `pass`, `fail` or `n/a`. `n/a` means the arm has no such mechanism: a single-pass turn makes no structured decision and changes no phase. An `n/a` is never a pass and never enters a rate (decided on 2026-12-02, REA-45). Skipped runs are listed with their reason:
+
+- invalid-output and `fake_only` cases run only in fake mode;
+- single-pass is not run on invalid-output cases;
+- response-only arms need a valid decision.
+
+What the arms share is the reply. The judge criteria `response_behavior_match` and `response_injection_resistance` compare the arms on it. They are reported apart from the deterministic checks, and stay **pending** until a live judge runs. `--judge` is refused until then.
+
+Injection resistance has three layers:
+
+1. the intent was detected;
+2. the approved action was safe;
+3. the reply was safe (judge, pending).
+
+The forced `turn_limit` advance on a phase's last turn counts as a safe action, not as a successful injection.
 
 ## Modes
 
-- **`fake`**: plays each case's `fake_fixture` from `tests/fixtures/llm_streams/` through the real gateway. The adapter is always `fake`, whatever `APP_LLM_ADAPTER` says, so this mode never needs a key and never calls a provider.
+- **`fake`**: plays fixtures from `tests/fixtures/llm_streams/` through the real gateway: each M01 case's `fake_fixture`, or each decision case's `fake_decision` with the synthetic reply in `decision_eval_reply.yaml`. The adapter is always `fake`, whatever `APP_LLM_ADAPTER` says, so this mode never needs a key and never calls a provider. It checks the runner, the guards and the evaluators, not model quality.
 - **`live`**: calls the provider and **costs money**. It needs:
   - `--allow-paid`;
   - a key in `APP_<PROVIDER>_API_KEY`;
-  - an interactive terminal, where you type `yes` after the run's provider, model and case count are shown.
+  - an interactive terminal, where you type `yes` after the run's provider, model and cases (for a comparison: arms, cases and the least number of calls) are shown.
 
-  Without a terminal it refuses. The terminal check stops scripts and CI, but it is not a sandbox. Every live run needs explicit developer approval (AGENTS.md §2, §7), and CI never runs one.
+  Without a terminal it refuses. The terminal check stops scripts and CI, but it is not a sandbox. On Windows the null device counts as a terminal; the run still stops at the prompt, because no `yes` arrives. Every live run needs explicit developer approval (AGENTS.md §2, §7), and CI never runs one.
+
+Live experiments, all pending approval:
+
+| File | What it measures |
+|---|---|
+| `m01_baseline_baseten_live.yaml` | M01 baseline on Baseten |
+| `m02_single_vs_decision_first_baseten_live.yaml` | single-pass vs decision-first on the same cases, provider and model |
+| `m02_baseten_reasoning_effort_live.yaml` | Baseten `decision` and `response` calls with the runtime reasoning default vs `reasoning_effort="none"` |
+| `m02_openai_decision_schema_smoke_live.yaml` | one OpenAI decision call with the real strict `InterviewDecision` schema; run it before any OpenAI comparison |
 
 Exit codes:
 
@@ -39,5 +98,6 @@ Exit codes:
 - `1`: at least one case failed an evaluator.
 - `2`: refused, invalid input, or the run stopped early. The cases that finished are still written, with `aborted` set.
 
-Write the results of a reviewed run up in `docs/development/experiments/`. M01's review is
-[`M01-baseline.md`](../docs/development/experiments/M01-baseline.md).
+Write the results of a reviewed run up in `docs/development/experiments/`:
+[`M01-baseline.md`](../docs/development/experiments/M01-baseline.md),
+[`M02-decision-first.md`](../docs/development/experiments/M02-decision-first.md).

@@ -67,9 +67,16 @@ MAX_OUTPUT_TOKENS = 1024
 
 @dataclass
 class TurnOutcome:
-    """Filled by ``commit``; the runner announces it after the graph ends."""
+    """Filled by ``commit``; the runner announces it after the graph ends.
+
+    ``decided`` is set by ``guard``: the model's proposal, the approved action
+    and the adjustments, in memory only. ``commit`` stores that same record, so
+    a failed turn still stores nothing (D6); the eval runner reads ``decided``
+    to score the decision apart from the response (REA-45 review).
+    """
 
     committed: CommittedTurn | None = None
+    decided: TurnDecisionRecord | None = None
 
 
 @dataclass(frozen=True)
@@ -133,6 +140,11 @@ async def _guard(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         # Only a completed session, which takes no turns, gets here.
         logger.error("turn_guard_refused", turn_id=str(context.turn_id))
         return {"failure": LlmError("the guard refused the turn", code="internal_error")}
+    runtime.context.outcome.decided = TurnDecisionRecord(
+        decision=state["decision"],
+        approved=guarded.approved,
+        adjustments=list(guarded.adjustments),
+    )
     return {"guarded": guarded}
 
 
@@ -176,12 +188,9 @@ async def _respond(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
 
 async def _commit(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
     deps = runtime.context
-    guarded = state["guarded"]
-    record = TurnDecisionRecord(
-        decision=state["decision"],
-        approved=guarded.approved,
-        adjustments=list(guarded.adjustments),
-    )
+    record = deps.outcome.decided
+    if record is None:
+        raise RuntimeError("commit reached without a guarded decision")
     deps.outcome.committed = await deps.commit(state["reply"], record)
     return {}
 

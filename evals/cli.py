@@ -18,6 +18,16 @@ It is not a sandbox: anything that can drive a terminal can answer it, which
 is why every live run also needs the developer's explicit approval
 (AGENTS.md §2, §7).
 
+A **comparison** experiment (one with ``arms``, M02 D15) takes the same steps
+with decision cases: it checks the cases against the scenario before anything
+runs, shows the arms and the least number of paid calls before the ``yes``, and
+then ``execute_comparison`` runs every case through every arm
+(``evals.comparison``).
+
+``--judge`` is refused: the judge interface exists (``evals.evaluators.judge``),
+but no live judge is connected yet (approved on 2026-12-02, REA-45), and the
+CLI never falls back to a fake one. Judge metrics stay pending.
+
 Exit codes: 0 every case passed, 1 a case failed an evaluator, 2 refused,
 invalid input, or the run stopped early.
 """
@@ -36,12 +46,14 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.content.loader import ScenarioCatalog, load_catalog
+from app.interview.service import DECISION_FIRST_WORKFLOW_VERSION
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
-from evals.dataset import Case, DatasetError, load_cases
+from evals import comparison
+from evals.dataset import Case, DatasetError, DecisionCase, load_cases
 from evals.evaluators.deterministic import evaluate
-from evals.experiment import Experiment, ExperimentError, load_experiment
+from evals.experiment import ComparisonExperiment, Experiment, ExperimentError, load_experiment
 from evals.results import RESULTS_DIR, build_result, write_result
 from evals.runners import baseline as runner
 from evals.runners.baseline import CaseRun
@@ -73,10 +85,18 @@ def _parser() -> argparse.ArgumentParser:
         default=RESULTS_DIR,
         help="where the result file is written (default: evals/results)",
     )
+    run.add_argument(
+        "--judge",
+        metavar="NAME",
+        help="run a semantic judge (refused: no live judge is connected yet)",
+    )
     return parser
 
 
-def check_paid_allowed(experiment: Experiment, *, allow_paid: bool, stdin: TextIO) -> None:
+type AnyExperiment = Experiment | ComparisonExperiment
+
+
+def check_paid_allowed(experiment: AnyExperiment, *, allow_paid: bool, stdin: TextIO) -> None:
     """Raises ``RunRefused`` for a live run without ``--allow-paid`` or a terminal."""
     if not allow_paid:
         raise RunRefused(
@@ -88,22 +108,87 @@ def check_paid_allowed(experiment: Experiment, *, allow_paid: bool, stdin: TextI
 
 
 def confirm_paid_run(
-    experiment: Experiment, case_count: int, *, stdin: TextIO, stdout: TextIO
+    experiment: AnyExperiment,
+    case_count: int,
+    *,
+    stdin: TextIO,
+    stdout: TextIO,
+    details: Sequence[str] | None = None,
 ) -> None:
-    """Shows what will be paid for; raises ``RunRefused`` unless the answer is ``yes``."""
+    """Shows what will be paid for; raises ``RunRefused`` unless the answer is ``yes``.
+
+    ``details`` replaces the M01 case line (a comparison names arms and calls)."""
+    lines = details or [
+        f"cases: {case_count} (at least one call each; transient retries may add calls)"
+    ]
     stdout.write(
         "This run makes PAID provider calls.\n"
         f"  provider: {experiment.provider}\n"
         f"  model:    {experiment.model}\n"
-        f"  cases: {case_count} (at least one call each; transient retries may add calls)\n"
-        "Type 'yes' to start: "
+        + "".join(f"  {line}\n" for line in lines)
+        + "Type 'yes' to start: "
     )
     stdout.flush()
     if stdin.readline().strip() != "yes":
         raise RunRefused("live run not confirmed")
 
 
-def settings_for(experiment: Experiment) -> Settings:
+# The provider calls one run of an arm makes when nothing fails or is retried.
+def _calls_per_run(experiment: ComparisonExperiment) -> int:
+    return sum(
+        2
+        if arm.workflow_version == DECISION_FIRST_WORKFLOW_VERSION and arm.component is None
+        else 1
+        for arm in experiment.arms
+    )
+
+
+def comparison_details(
+    experiment: ComparisonExperiment, cases: Sequence[DecisionCase]
+) -> list[str]:
+    """What a live comparison will run: arms, cases and the least number of calls."""
+    invalid = sum(1 for case in cases if case.category == "invalid_output")
+    fake_only = sum(1 for case in cases if case.fake_only and case.category != "invalid_output")
+    running = sum(1 for case in cases if case.runs_live)
+    parts = [f"{invalid} invalid_output"] if invalid else []
+    parts += [f"{fake_only} fake-only"] if fake_only else []
+    skipped = f" (skipped live: {', '.join(parts)})" if parts else ""
+    return [
+        f"arms: {', '.join(arm.id for arm in experiment.arms)}",
+        f"cases: {running}{skipped}",
+        f"calls: at least {running * _calls_per_run(experiment)} (transient retries may add calls)",
+    ]
+
+
+def select_cases(
+    experiment: ComparisonExperiment, cases: Sequence[DecisionCase]
+) -> list[DecisionCase]:
+    """The experiment's ``cases``, in their order; every case when it names none."""
+    if experiment.cases is None:
+        return list(cases)
+    by_id = {case.id: case for case in cases}
+    unknown = [case_id for case_id in experiment.cases if case_id not in by_id]
+    if unknown:
+        raise RunRefused(f"unknown case id(s) in the experiment: {', '.join(unknown)}")
+    return [by_id[case_id] for case_id in experiment.cases]
+
+
+def check_against_catalog(cases: Sequence[DecisionCase], catalog: ScenarioCatalog) -> None:
+    """Every case's scenario exists and its recorded coverage names checklist items
+    of its phase (a typo would otherwise only show as a wrong guard result)."""
+    for case in cases:
+        scenario = catalog.get(case.scenario_id)
+        if scenario is None:
+            raise RunRefused(f"unknown scenario in the dataset: {case.scenario_id}")
+        items = {item.id for item in scenario.meta.phases.for_phase(case.phase).checklist}
+        unknown = sorted(set(case.domain_state.coverage) - items)
+        if unknown:
+            raise RunRefused(
+                f"case {case.id!r}: no checklist item {', '.join(unknown)} in {case.phase}"
+            )
+
+
+def settings_for(experiment: AnyExperiment) -> Settings:
     """Settings from the environment, with the adapter and model the experiment names.
 
     The adapter follows the experiment's mode, never ``APP_LLM_ADAPTER``: a fake
@@ -198,6 +283,54 @@ def execute(
     return EXIT_PASSED if result["summary"]["failed"] == 0 else EXIT_FAILED
 
 
+def execute_comparison(
+    experiment: ComparisonExperiment,
+    cases: Sequence[DecisionCase],
+    catalog: ScenarioCatalog,
+    settings: Settings,
+    *,
+    results_dir: Path,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    """``execute`` for a comparison: every case through every arm, then one result file."""
+    configure_logging(settings, stream=stderr)
+    register_settings_secrets(settings)
+    progress = comparison.Progress()
+    aborted: dict[str, str | None] | None = None
+    started_at = datetime.now(UTC)
+    try:
+        asyncio.run(
+            comparison.run_all(
+                settings, credentials_for(settings), catalog, experiment, cases, progress
+            )
+        )
+    except Exception as exc:
+        # The type only: exception text can quote the database URL or request content.
+        logger.error("eval_run_failed", error_type=type(exc).__name__, case=progress.current)
+        aborted = {"error_type": type(exc).__name__, "at_case": progress.current}
+    result = comparison.build_comparison_result(
+        experiment=experiment,
+        adapter=settings.llm_adapter,
+        catalog=catalog,
+        cases=cases,
+        runs=progress.runs,
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
+        aborted=aborted,
+    )
+    path = write_result(results_dir, result)
+    comparison.print_summary(result, stdout)
+    stdout.write(f"result: {path}\n")
+    if aborted is not None:
+        stderr.write(
+            f"error: the run stopped at {aborted['at_case']!r} ({aborted['error_type']}); "
+            f"the {len(progress.runs)} finished run(s) are in {path}\n"
+        )
+        return EXIT_REFUSED
+    return EXIT_PASSED if comparison.failed_runs(result) == 0 else EXIT_FAILED
+
+
 def _known(value: float | None, *, money: bool = False) -> str:
     if value is None:
         return "unknown"
@@ -232,13 +365,27 @@ def main(
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
     args = _parser().parse_args(argv)
+    cases: Sequence[Case]
+    decision_cases: list[DecisionCase] = []
     try:
+        if args.judge is not None:
+            raise RunRefused(
+                f"the {args.judge!r} judge is not connected: only the judge interface "
+                "exists (evals/evaluators/judge.py); judge metrics stay pending"
+            )
         experiment = load_experiment(args.experiment)
-        cases = load_cases(experiment.dataset_path)
         catalog = load_catalog()
-        unknown = sorted({c.scenario_id for c in cases if catalog.get(c.scenario_id) is None})
-        if unknown:
-            raise RunRefused(f"unknown scenario(s) in the dataset: {', '.join(unknown)}")
+        if isinstance(experiment, ComparisonExperiment):
+            cases = []
+            decision_cases = select_cases(
+                experiment, load_cases(experiment.dataset_path, DecisionCase)
+            )
+            check_against_catalog(decision_cases, catalog)
+        else:
+            cases = load_cases(experiment.dataset_path)
+            unknown = sorted({c.scenario_id for c in cases if catalog.get(c.scenario_id) is None})
+            if unknown:
+                raise RunRefused(f"unknown scenario(s) in the dataset: {', '.join(unknown)}")
         live = experiment.mode == "live"
         if live:
             check_paid_allowed(experiment, allow_paid=args.allow_paid, stdin=stdin)
@@ -252,10 +399,25 @@ def main(
             if credentials_for(settings).key(experiment.provider) is None:
                 variable = f"APP_{experiment.provider.upper()}_API_KEY"
                 raise RunRefused(f"no key for {experiment.provider}: set {variable}")
-            confirm_paid_run(experiment, len(cases), stdin=stdin, stdout=stdout)
+            details = (
+                comparison_details(experiment, decision_cases)
+                if isinstance(experiment, ComparisonExperiment)
+                else None
+            )
+            confirm_paid_run(experiment, len(cases), stdin=stdin, stdout=stdout, details=details)
     except (ExperimentError, DatasetError, RunRefused) as exc:
         stderr.write(f"error: {exc}\n")
         return EXIT_REFUSED
+    if isinstance(experiment, ComparisonExperiment):
+        return execute_comparison(
+            experiment,
+            decision_cases,
+            catalog,
+            settings,
+            results_dir=args.results_dir,
+            stdout=stdout,
+            stderr=stderr,
+        )
     return execute(
         experiment,
         cases,

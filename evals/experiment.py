@@ -3,22 +3,60 @@
 An experiment names the workflow and prompt versions it expects. They must match
 the versions the app runs, so a result can never be labelled with a version the
 code did not use. Provider and model are the session's, frozen for the whole run.
+
+Two shapes share the loader:
+
+* ``Experiment`` (M01 D18): one workflow, ``workflow_version`` and ``prompt`` at
+  the top, over workflow cases (``datasets/workflow/...``).
+* ``ComparisonExperiment`` (M02 D15, REA-45): a list of ``arms`` over the same
+  decision cases (``datasets/component/decision/...``), with one provider and
+  model for every arm, so the arms differ only in what the arm names. A file
+  with ``arms`` is a comparison.
+
+An arm runs a whole turn of its workflow, or, with ``component``, one call of
+the decision-first turn on its own: ``decision`` (the structured call, then the
+guard, no response) or ``response`` (the case's fake decision through the
+guard, then the real response call). ``reasoning_effort: none`` sends Baseten
+``reasoning_effort="none"`` for that arm's calls through an eval-only adapter
+(``evals/runners/reasoning.py``); ``runtime`` keeps the app's D11 table.
 """
 
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal, Self
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
 
 from app.interview import baseline
+from app.interview.service import DECISION_FIRST_WORKFLOW_VERSION
+from app.interview.workflow.prompts import FILE_VERSIONS
 from app.llm.gateway import SUPPORTED_PROVIDERS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPERIMENTS_DIR = REPO_ROOT / "evals" / "experiments"
 BASELINE_PROMPT = f"{baseline.PROMPT_REF.prompt_id}@{baseline.PROMPT_REF.prompt_version}"
+# Every prompt file version a decision-first turn uses (``workflow/prompts.py``).
+# The calls record the phase file they used as well (``phase.<phase>@1``).
+DECISION_FIRST_PROMPT = (
+    f"decision@{FILE_VERSIONS['decision']}+response@{FILE_VERSIONS['response']}"
+    f"+rules@{FILE_VERSIONS['rules']}+phase@{FILE_VERSIONS['phase']}"
+)
+# The prompt each workflow runs today.
+WORKFLOW_PROMPTS: dict[str, str] = {
+    baseline.WORKFLOW_VERSION: BASELINE_PROMPT,
+    DECISION_FIRST_WORKFLOW_VERSION: DECISION_FIRST_PROMPT,
+}
 
 type Mode = Literal["fake", "live"]
+type Component = Literal["decision", "response"]
+type ReasoningEffort = Literal["runtime", "none"]
 
 
 class ExperimentError(ValueError):
@@ -65,11 +103,75 @@ class Experiment(BaseModel):
         return path if path.is_absolute() else REPO_ROOT / path
 
 
-def load_experiment(path: Path) -> Experiment:
+class Arm(BaseModel):
+    """One configuration of a comparison."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
+    workflow_version: str
+    prompt: str
+    component: Component | None = None
+    reasoning_effort: ReasoningEffort = "runtime"
+
+    @model_validator(mode="after")
+    def _current_versions(self) -> Self:
+        expected = WORKFLOW_PROMPTS.get(self.workflow_version)
+        if expected is None:
+            known = ", ".join(sorted(WORKFLOW_PROMPTS))
+            raise ValueError(f"the app runs {known}, not {self.workflow_version!r}")
+        if self.prompt != expected:
+            raise ValueError(
+                f"{self.workflow_version} runs prompt {expected!r}, not {self.prompt!r}"
+            )
+        if self.component is not None and self.workflow_version != DECISION_FIRST_WORKFLOW_VERSION:
+            raise ValueError(f"a component arm runs one call of {DECISION_FIRST_WORKFLOW_VERSION}")
+        return self
+
+
+class ComparisonExperiment(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
+    description: str = ""
+    provider: str
+    model: str = Field(min_length=1)
+    dataset: str = Field(min_length=1)
+    mode: Mode
+    arms: tuple[Arm, ...] = Field(min_length=1)
+    # Only these case ids, in this order (``None``: every case of the dataset).
+    cases: tuple[str, ...] | None = Field(default=None, min_length=1)
+
+    @field_validator("provider")
+    @classmethod
+    def _supported_provider(cls, value: str) -> str:
+        if value not in SUPPORTED_PROVIDERS:
+            raise ValueError(f"must be one of {', '.join(SUPPORTED_PROVIDERS)}")
+        return value
+
+    @model_validator(mode="after")
+    def _arms(self) -> Self:
+        ids = [arm.id for arm in self.arms]
+        if len(set(ids)) != len(ids):
+            raise ValueError("arm ids must be unique")
+        if self.provider != "baseten" and any(a.reasoning_effort != "runtime" for a in self.arms):
+            # The D11 table sends reasoning_effort to Baseten only.
+            raise ValueError("reasoning_effort other than runtime is for baseten only")
+        return self
+
+    @property
+    def dataset_path(self) -> Path:
+        path = Path(self.dataset)
+        return path if path.is_absolute() else REPO_ROOT / path
+
+
+def load_experiment(path: Path) -> Experiment | ComparisonExperiment:
     if not path.is_file():
         raise ExperimentError(f"{path}: experiment file not found")
     try:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+        data: Any = yaml.safe_load(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "arms" in data:
+            return ComparisonExperiment.model_validate(data)
         return Experiment.model_validate(data)
     except yaml.YAMLError as exc:
         raise ExperimentError(f"{path}: invalid YAML: {exc}") from None

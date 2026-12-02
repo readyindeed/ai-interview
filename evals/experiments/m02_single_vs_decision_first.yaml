@@ -1,0 +1,17 @@
+# M02 comparison, keyless (D15, REA-45). The M01 single-pass baseline and the
+# decision-first turn over the same decision dev cases, provider and model.
+# Fake replay: each case's fake decision and one fixed synthetic reply. It checks
+# the runner, the guards and the evaluators, not model quality: no key, no cost.
+id: m02-single-vs-decision-first-fake
+description: Keyless replay of single-pass vs decision-first over the decision dev cases.
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/component/decision/dev/cases.jsonl
+mode: fake
+arms:
+  - id: single-pass
+    workflow_version: baseline-single-pass@1
+    prompt: baseline/interviewer@1
+  - id: decision-first
+    workflow_version: decision-first@2
+    prompt: decision@2+response@2+rules@2+phase@1

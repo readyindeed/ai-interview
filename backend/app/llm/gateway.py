@@ -92,7 +92,9 @@ from app.llm.errors import LlmError, ProviderMismatchError
 from app.llm.fake import (
     FakeLlmAdapter,
     FakeScriptBook,
+    FakeStructured,
     ScriptEntry,
+    StructuredEntry,
     demo_script,
     load_fixture,
 )
@@ -548,9 +550,16 @@ def prepare_offline_environment() -> None:
 ScriptBook = FakeScriptBook
 
 
-def load_fake_script(path: Path) -> ScriptBook:
-    """The ``APP_FAKE_SCRIPT`` fixture as a book; raises if it is invalid."""
-    return FakeScriptBook.from_fixture(load_fixture(path))
+def load_fake_script(path: Path, *, decisions: Iterable[str] = ()) -> ScriptBook:
+    """The ``APP_FAKE_SCRIPT`` fixture as a book; raises if it is invalid.
+
+    ``decisions`` are raw structured answers played before the fixture's own
+    (REA-45): the eval runner gives each decision case its own answer this way,
+    without importing ``app.llm.fake``. The app passes none.
+    """
+    fixture = load_fixture(path)
+    scripted: list[StructuredEntry] = [FakeStructured(content) for content in decisions]
+    return FakeScriptBook(fixture.script, fixture.pricing, [*scripted, *fixture.decisions])
 
 
 def create_gateway(
