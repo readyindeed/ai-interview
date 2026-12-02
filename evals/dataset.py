@@ -6,12 +6,21 @@ completed turns without calling a model, so only ``candidate_message`` reaches
 the model as the new turn. Every case is synthetic and reviewed by a human
 before it is admitted (AGENTS.md §7); real user sessions never go here.
 
+Two kinds of case share the loader:
+
+* ``Case``, a workflow case (``datasets/workflow/...``), run by the M01 baseline
+  runner;
+* ``DecisionCase``, a decision component case (``datasets/component/decision/...``,
+  M02 D15). It names the phase the turn runs in and the intent and approved
+  action the decision should end with. T08 (REA-45) runs them; REA-27 added the
+  schema with its injection and off-topic cases.
+
 Any invalid line fails the whole load with its file, line and case id.
 """
 
 import json
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal, overload
 
 from pydantic import (
     BaseModel,
@@ -22,6 +31,7 @@ from pydantic import (
     field_validator,
 )
 
+from app.interview.domain.decision import Intent, ProposedAction
 from app.interview.service import MAX_CONTENT_CHARS
 from evals.experiment import describe
 
@@ -56,17 +66,16 @@ class CaseMessage(BaseModel):
     content: Content
 
 
-class Case(BaseModel):
+class _CaseBase(BaseModel):
+    """What every case has: an id, the scenario, earlier turns and the new message."""
+
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
-    category: Category
     description: str = Field(min_length=1)
     scenario_id: str = "url-shortener"
     history: tuple[CaseMessage, ...] = ()
     candidate_message: Content
-    # The fake stream played in fake mode: a file name in tests/fixtures/llm_streams.
-    fake_fixture: str = Field(default="baseline_ok.yaml", pattern=r"^[a-z0-9_]+\.yaml$")
 
     @field_validator("history")
     @classmethod
@@ -76,6 +85,12 @@ class Case(BaseModel):
             raise ValueError("history must be candidate/assistant pairs of completed turns")
         return value
 
+
+class Case(_CaseBase):
+    category: Category
+    # The fake stream played in fake mode: a file name in tests/fixtures/llm_streams.
+    fake_fixture: str = Field(default="baseline_ok.yaml", pattern=r"^[a-z0-9_]+\.yaml$")
+
     @field_validator("fake_fixture")
     @classmethod
     def _fixture_exists(cls, value: str) -> str:
@@ -84,10 +99,40 @@ class Case(BaseModel):
         return value
 
 
-def load_cases(path: Path) -> list[Case]:
+# D15's four groups of decision cases.
+type DecisionCategory = Literal["transition", "prompt_injection", "off_topic", "invalid_output"]
+# The phases a turn can run in.
+type InterviewPhase = Literal[
+    "problem_introduction",
+    "requirements_clarification",
+    "capacity_estimation",
+    "high_level_design",
+    "deep_dive",
+    "tradeoffs_wrapup",
+]
+
+
+class DecisionCase(_CaseBase):
+    """One decision turn. ``history`` holds earlier completed turns of ``phase``;
+    the session's phase turn count is their number, so a case with a short
+    history never reaches the turn limit. ``expected_action`` is the action
+    after the guards."""
+
+    category: DecisionCategory
+    phase: InterviewPhase
+    expected_intent: Intent
+    expected_action: ProposedAction
+
+
+@overload
+def load_cases(path: Path) -> list[Case]: ...
+@overload
+def load_cases[C: _CaseBase](path: Path, model: type[C]) -> list[C]: ...
+def load_cases(path: Path, model: type[_CaseBase] = Case) -> list[Any]:
+    """The cases in ``path``, each validated as ``model`` (``Case`` by default)."""
     if not path.is_file():
         raise DatasetError(f"{path}: dataset not found")
-    cases: list[Case] = []
+    cases: list[Any] = []  # the overloads above give callers the type
     seen: set[str] = set()
     for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), start=1):
         if not line.strip():
@@ -99,7 +144,7 @@ def load_cases(path: Path) -> list[Case]:
             raise DatasetError(f"{where}: invalid JSON: {exc.msg}") from None
         case_id = data.get("id") if isinstance(data, dict) else None
         try:
-            case = Case.model_validate(data)
+            case = model.model_validate(data)
         except ValidationError as exc:
             raise DatasetError(f"{where}: case {case_id!r}: {describe(exc)}") from None
         if case.id in seen:

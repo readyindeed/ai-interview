@@ -18,6 +18,7 @@ those sessions there. Use the disposable test database, not the one you use for 
 |---|---|
 | `experiments/*.yaml` | One file per experiment: `id`, `workflow_version`, `prompt`, `provider`, `model`, `dataset`, `mode` (`fake` or `live`). The workflow and prompt versions must match the app's, or the file is refused |
 | `datasets/workflow/baseline/dev/cases.jsonl` | Synthetic cases, one JSON object per line, validated by `evals/dataset.py`. Admit a case only after a human review. Never add real sessions |
+| `datasets/component/decision/dev/cases.jsonl` | Decision component cases (M02 D15), validated as `DecisionCase`: the phase, the candidate message and the expected intent and approved action. REA-27 added the injection and off-topic cases; T08 (REA-45) adds the runner |
 | `runners/baseline.py` | Runs a case through the app's own services, `baseline.run_turn` and `create_gateway` |
 | `evaluators/deterministic.py` | Five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |

@@ -380,7 +380,7 @@ async def test_a_row_carries_versions_identity_and_correlation(
     # M02 D10: each call names every prompt file it used.
     assert (row.prompt_id, row.prompt_version) == (
         "response",
-        "1+rules@1+phase.problem_introduction@1",
+        "2+rules@2+phase.problem_introduction@1",
     )
     assert (row.task, row.profile) == ("response", "balanced")
     assert row.model_reported == "fake-model-2026-01-01"
@@ -397,7 +397,7 @@ async def test_a_row_carries_versions_identity_and_correlation(
 
     assert (decision.prompt_id, decision.prompt_version) == (
         "decision",
-        "1+rules@1+phase.problem_introduction@1",
+        "2+rules@2+phase.problem_introduction@1",
     )
     assert (decision.task, decision.profile) == ("decision", "fast")
     assert decision.model_reported == "fake-model"

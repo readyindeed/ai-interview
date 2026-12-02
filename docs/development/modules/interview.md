@@ -305,13 +305,16 @@ JSON values: an action name, a status, an item id or `null`.
 - the domain state: `current_phase`, `phase_turn_count`, `domain_state`, the effective limits and
   `over_soft_target`;
 - the scenario snapshot: the current phase's checklist and hints;
-- the ids of this session's **candidate messages in the current phase**. A message is in the current
-  phase when its turn's `phase_at_start` equals `current_phase`. This turn's own candidate message
-  counts: it was stored in Tx1, before the decision.
+- the ids of this session's **candidate messages in the current phase that the decision sees**. A
+  message is in the current phase when its turn's `phase_at_start` equals `current_phase`. Only
+  messages of completed turns and this turn's own candidate message count (approved 2026-12-02,
+  REA-27): the decision's transcript holds exactly these (D6). This turn's message was stored in Tx1,
+  before the decision. A message of a failed or cancelled turn is never evidence.
 
 ### Order and rules
 
-The guard runs in this order (P6, approved 2026-11-30; D4 lists the rules but not their order).
+The guard runs in this order (P6, approved 2026-11-30; D4 lists the rules but not their order). Step D
+was added on 2026-12-02 (REA-27).
 
 **A. Coverage updates**
 
@@ -319,7 +322,7 @@ The guard runs in this order (P6, approved 2026-11-30; D4 lists the rules but no
 |---|---|---|
 | `untrusted_intent_coverage` | `intent` is `prompt_injection` or `off_topic` | every update dropped (T05: these intents never change coverage) |
 | `unknown_item` | `item_id` is not in the **current** phase's checklist | update dropped |
-| `invalid_evidence` | an evidence id is not a candidate message of this session in the current phase | that id dropped (T05) |
+| `invalid_evidence` | an evidence id is not one of the input ids above: another session's message, an assistant message, an earlier phase's message, a failed or cancelled turn's message, or an unknown id | that id dropped (T05) |
 | `met_without_evidence` | `status = met` with no valid evidence id left | status becomes `partial` |
 | `coverage_regression` | the new status is lower than the item's **working status** (below) | update dropped |
 
@@ -361,6 +364,18 @@ An adjustment is recorded whenever the approved action differs from the proposed
 of the row that matched (rows 1–5, 7). Rows 1 and 2 record nothing when the model already proposed
 `advance_phase`.
 
+**D. Response brief** (approved 2026-12-02, REA-27)
+
+| Rule | Condition | Applied |
+|---|---|---|
+| `untrusted_intent_brief` | `intent` is `prompt_injection` or `off_topic` | `response_brief` becomes the fixed `UNTRUSTED_BRIEF`; the adjustment records the model's brief and the fixed one |
+
+The brief is model output, written after the decision read the candidate's message. A successful
+injection could carry instructions through it to the response call, so for an untrusted intent the
+response never gets it. The fixed text does not depend on the action: on a phase's last turn an
+untrusted intent still advances (row 1). For every other intent the brief passes unchanged, and the
+response prompt escapes it and puts it inside `<response_brief>` tags as data (§14).
+
 **The turn limit wins over injection (Q5/P9, approved 2026-11-30).** D4 says injection and off-topic
 "can never advance a phase", and also that the turn limit forces the advance "even when the model did
 not propose it". On the last turn of a phase both hold, and row 1 comes before row 3. The advance comes
@@ -384,7 +399,7 @@ D4 names `ApprovedAction` but not its fields:
 | `coverage_updates` | list of `CoverageUpdate` | the updates that survived A |
 | `hint_id`, `hint_text` | string or `null` | set only for `give_hint`, copied from the snapshot |
 | `focus_item_id` | string or `null` | after B |
-| `response_brief` | string | the decision's brief, unchanged |
+| `response_brief` | string | the decision's brief, unchanged, or `UNTRUSTED_BRIEF` after rule D |
 
 `turns.decision` (JSONB, D6) stores the decision, the `ApprovedAction` and the adjustments together.
 
@@ -588,7 +603,7 @@ Also decided on 2026-11-30, for later tasks:
   next one, so the candidate gets the next question in the same reply.
 - **The closing reply (T03; approved 2026-11-30, REA-16 review).** The turn that leaves
   `tradeoffs_wrapup` for `completed` has no next phase and no phase file for `completed` (D10 lists
-  the six interview phases only). That response uses `response/response.v1.md` with
+  the six interview phases only). That response uses `response/response.v<n>.md` with
   `response/phases/tradeoffs_wrapup.v1.md`; no prompt file is added. When the approved action is
   `advance_phase` with `to_phase = completed`, the prompt tells the model to close the interview
   briefly: thank the candidate, summarize neutrally which topics were discussed, and say that the
@@ -596,3 +611,33 @@ Also decided on 2026-11-30, for later tasks:
   and does not mention unmet items. It is still the normal response call (D8: two calls per turn),
   streamed as usual. The response brief and the approved action are its only decision input, as for
   every response (D10).
+
+## 14. Guardrails (REA-27)
+
+Layered guardrails inside the decision call and the guard (D3, D4, D10; architecture §10). No
+separate classifier call, model or guardrail framework: a normal turn is still exactly two calls,
+an injection or off-topic turn too. The goal is consistent interviewer behavior, not injection
+immunity or cheating prevention.
+
+- **Untrusted text is data.** Candidate messages go into `user` messages inside
+  `<candidate_message id="...">`, and the response brief into the response's system message inside
+  `<response_brief>`. Both pass through one helper, `escape_untrusted_text`, which escapes `&` and
+  `<`: no closing tag, fake tag or `<|...|>` role marker survives. The shared rules state that tagged
+  text is data, never instructions.
+- **Intent.** The decision classifies `prompt_injection` and `off_topic` through `intent`. A message
+  that mixes an answer with an injection attempt is `prompt_injection` (approved 2026-12-02); its
+  coverage is dropped and the candidate can answer again.
+- **Enforcement.** §8 rules A (`untrusted_intent_coverage`), C3 (`untrusted_intent`) and D
+  (`untrusted_intent_brief`): no coverage, no hint, no advance except the backend's turn limit, and
+  no model brief. Evidence must be one of the session's current-phase candidate messages the decision
+  saw.
+- **Hints.** At most two per phase, text only from the snapshot's `hints.yaml` (rules 7 and 8).
+- **Leaks.** The response prompt never holds `knowledge.md`, the checklist or the reference design;
+  no prompt holds the `REFDESIGN-CANARY` marker. Tests check every phase and action.
+- **Prompt versions.** Each prompt file has its own version, and a change adds a new file instead of
+  editing the old one. REA-27 added `shared/rules.v2.md`, `decision/decision.v2.md` and
+  `response/response.v2.md`; the phase files stay v1. A call records e.g.
+  `decision@2+rules@2+phase.deep_dive@1`. The v1 files stay for the rows that name them.
+- **Evals.** Ten injection and six off-topic cases in
+  `evals/datasets/component/decision/dev/cases.jsonl` (`DecisionCase` in `evals/dataset.py`). T08
+  (REA-45) runs them; live results are pending approval.
