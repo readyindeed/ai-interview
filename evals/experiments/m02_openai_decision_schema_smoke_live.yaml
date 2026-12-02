@@ -1,0 +1,21 @@
+# OpenAI strict-schema smoke (REA-45, proposed on REA-19). PAID: one structured
+# decision call with the app's real InterviewDecision schema, maxLength and
+# maxItems included, on the app's default OpenAI model. Run it before any OpenAI
+# comparison, with --allow-paid, an interactive confirmation and explicit
+# approval. The result records whether the provider accepted the schema, whether
+# the answer passed local validation, and the error code and usage.
+# One accepted call shows the schema was accepted for that call; it does not
+# prove the provider enforces the limits.
+id: m02-openai-decision-schema-smoke-live
+description: One live OpenAI decision call with the strict InterviewDecision schema.
+provider: openai
+model: gpt-5.4-mini
+dataset: evals/datasets/component/decision/dev/cases.jsonl
+mode: live
+cases:
+  - transition-coverage-met-intro
+arms:
+  - id: decision-schema
+    workflow_version: decision-first@2
+    prompt: decision@2+response@2+rules@2+phase@1
+    component: decision

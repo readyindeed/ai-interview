@@ -172,6 +172,30 @@ def test_app_code_respects_the_llm_boundary() -> None:
     assert violations == {}
 
 
+# The one approved exception (REA-45, 2026-12-02): the eval-only adapter that sends
+# ``reasoning_effort="none"`` subclasses the Baseten adapter, so it may import that
+# module and nothing else from inside app.llm. The app never imports it.
+EVAL_EXCEPTIONS = {"evals.runners.reasoning": "app.llm.adapters.baseten"}
+
+
+def eval_violations(source: str, module_name: str, is_package: bool = False) -> list[str]:
+    allowed = EVAL_EXCEPTIONS.get(module_name)
+    return [
+        name
+        for name in boundary_violations(source, module_name, is_package)
+        if allowed is None or not _is_within(name, allowed)
+    ]
+
+
+def test_the_eval_exception_covers_one_module_and_one_adapter() -> None:
+    baseten = "from app.llm.adapters.baseten import BasetenAdapter"
+    assert eval_violations(baseten, "evals.runners.reasoning") == []
+    assert eval_violations(baseten, "evals.runners.decision") != []
+    assert eval_violations("from app.llm.fake import X", "evals.runners.reasoning") != []
+    assert eval_violations("from app.llm.adapters.openai import X", "evals.runners.reasoning") != []
+    assert eval_violations("import litellm", "evals.runners.reasoning") == ["litellm"]
+
+
 def test_the_eval_harness_respects_the_llm_boundary() -> None:
     """``evals/`` runs the app's turn path, so the D1 rule applies there too (REA-111)."""
     evals_root = APP_ROOT.parent.parent / "evals"
@@ -181,7 +205,7 @@ def test_the_eval_harness_respects_the_llm_boundary() -> None:
         str(path.relative_to(evals_root.parent)): found
         for path in files
         if (
-            found := boundary_violations(
+            found := eval_violations(
                 path.read_text(encoding="utf-8"),
                 _module_name(path, root=evals_root.parent),
                 is_package=path.name == "__init__.py",

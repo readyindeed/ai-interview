@@ -1,0 +1,18 @@
+# M02 comparison, LIVE on Baseten (D15, REA-45). PAID: every case calls the
+# provider, once for single-pass and twice for decision-first. Runs only with
+# --allow-paid and an interactive confirmation, and each run needs explicit
+# developer approval. Invalid-output cases are skipped live: only the fake
+# provider can produce them. Same arms, dataset and model as the keyless file.
+id: m02-single-vs-decision-first-baseten-live
+description: Live single-pass vs decision-first on the approved Baseten default model.
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/component/decision/dev/cases.jsonl
+mode: live
+arms:
+  - id: single-pass
+    workflow_version: baseline-single-pass@1
+    prompt: baseline/interviewer@1
+  - id: decision-first
+    workflow_version: decision-first@2
+    prompt: decision@2+response@2+rules@2+phase@1

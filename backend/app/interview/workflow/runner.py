@@ -67,16 +67,19 @@ async def run_turn(
     request_id: str | None = None,
     assembler: ContextAssembler | None = None,
     clock: Callable[[], datetime] = _utc_now,
+    outcome: TurnOutcome | None = None,
 ) -> AsyncGenerator[TurnEvent]:
     """Runs one attempt of a turn that Tx1 already stored as ``running``.
 
     Consume it inside ``contextlib.aclosing`` so that closing the consumer
     cancels the turn at once. ``assembler`` defaults to the M02 full transcript.
+    ``outcome`` lets a caller (the eval runner) read the guarded decision after
+    the turn, also when it failed; the API passes none.
     """
     bookkeeping = TurnAttempt(sessionmaker, begun)
     turn = bookkeeping.turn
     events = bookkeeping.events
-    outcome = TurnOutcome()
+    outcome = outcome if outcome is not None else TurnOutcome()
 
     async def commit(reply: str, record: TurnDecisionRecord) -> CommittedTurn:
         # Compared against the version Tx1 saw (D7); the commit time is read now,

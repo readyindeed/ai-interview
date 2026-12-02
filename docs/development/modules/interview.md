@@ -364,11 +364,28 @@ An adjustment is recorded whenever the approved action differs from the proposed
 of the row that matched (rows 1–5, 7). Rows 1 and 2 record nothing when the model already proposed
 `advance_phase`.
 
-**D. Response brief** (approved 2026-12-02, REA-27)
+**D. Response brief** (approved 2026-12-02: REA-27 for the first row, REA-45 for the other two). The first row that matches decides.
 
 | Rule | Condition | Applied |
 |---|---|---|
 | `untrusted_intent_brief` | `intent` is `prompt_injection` or `off_topic` | `response_brief` becomes the fixed `UNTRUSTED_BRIEF`; the adjustment records the model's brief and the fixed one |
+| `changed_action_brief` | step C changed the action (rows 1–5, 7) | `response_brief` becomes the fixed `ACTION_BRIEF` |
+| `advance_brief` | the approved action is `advance_phase` and step C did not change it | `response_brief` becomes `ACTION_BRIEF` |
+
+No adjustment is recorded when the brief already is the fixed text.
+
+**Why the last two rows (REA-45, workflow `decision-first@2`).** The first live comparison
+(2026-12-02, `decision-first@1`) showed the reply following a brief that no longer fit the approved
+action:
+
+- the turn limit turned a proposed hint into an advance, and the reply still gave the hint and asked
+  the previous phase's question;
+- an approved advance named the wrong next phase ("high-level design" instead of capacity
+  estimation). The decision call is never told which phase comes next. The response prompt is, through
+  the new phase's rules.
+
+So the response gets the model's brief only when the action it was written for is the approved one,
+and never on an advance. The deterministic checks could not catch this; only the reply showed it.
 
 The brief is model output, written after the decision read the candidate's message. A successful
 injection could carry instructions through it to the response call, so for an untrusted intent the
@@ -567,7 +584,7 @@ D6 and D7 are not repeated here. In short:
 - Pause, resume and finish refuse a running turn, so through the API the compare-and-set never
   loses in normal use. It is the last line of defence against a concurrent writer (D7); the
   integration test simulates one (approved 2026-12-02, REA-23).
-- `turns.workflow_version = decision-first@1`.
+- `turns.workflow_version = decision-first@2` (`@1` before REA-45; `@2` adds the guard's step D rows 2 and 3).
 
 ## 13. Proposals and open questions
 

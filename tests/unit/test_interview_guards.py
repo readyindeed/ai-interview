@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from app.interview.domain.decision import GuardAdjustment
-from app.interview.domain.guards import UNTRUSTED_BRIEF, GuardState, guard
+from app.interview.domain.guards import ACTION_BRIEF, UNTRUSTED_BRIEF, GuardState, guard
 from app.interview.domain.phases import Phase
 from app.interview.domain.state import DomainState
 from tests.interview_domain_fixtures import decision, snapshot, snapshot_with, update
@@ -181,7 +181,7 @@ def test_advance_with_every_required_item_met() -> None:
     assert approved.exit_reason == "coverage_met"
     assert (approved.from_phase, approved.to_phase) == (REQS, Phase.CAPACITY_ESTIMATION)
     assert approved.unmet_item_ids == []
-    assert result.adjustments == ()
+    assert result.adjustments == (adj("advance_brief", "brief", ACTION_BRIEF),)
 
 
 def test_advance_counts_this_turns_updates() -> None:
@@ -200,7 +200,10 @@ def test_advance_with_an_unmet_required_item_becomes_a_question() -> None:
     assert result.approved.exit_reason is None
     assert result.approved.to_phase is None
     assert result.approved.unmet_item_ids == []
-    assert result.adjustments == (adj("advance_not_allowed", "advance_phase", "ask_question"),)
+    assert result.adjustments == (
+        adj("advance_not_allowed", "advance_phase", "ask_question"),
+        adj("changed_action_brief", "brief", ACTION_BRIEF),
+    )
 
 
 def test_optional_items_do_not_block_coverage_met() -> None:
@@ -230,7 +233,12 @@ def test_move_on_request_advances_immediately(proposed: str) -> None:
         "non-functional-needs",
     ]
     expected = (
-        () if proposed == "advance_phase" else (adj("move_on_request", proposed, "advance_phase"),)
+        (adj("advance_brief", "brief", ACTION_BRIEF),)
+        if proposed == "advance_phase"
+        else (
+            adj("move_on_request", proposed, "advance_phase"),
+            adj("changed_action_brief", "brief", ACTION_BRIEF),
+        )
     )
     assert result.adjustments == expected
 
@@ -243,7 +251,10 @@ def test_turn_limit_counts_the_current_turn() -> None:
     assert approved.action == "advance_phase"
     assert approved.exit_reason == "turn_limit"
     assert approved.unmet_item_ids == ["restates-the-problem"]
-    assert result.adjustments == (adj("turn_limit", "ask_question", "advance_phase"),)
+    assert result.adjustments == (
+        adj("turn_limit", "ask_question", "advance_phase"),
+        adj("changed_action_brief", "brief", ACTION_BRIEF),
+    )
 
 
 def test_turn_limit_is_recorded_silently_when_advance_was_proposed() -> None:
@@ -254,7 +265,7 @@ def test_turn_limit_is_recorded_silently_when_advance_was_proposed() -> None:
     # Row 1 comes before row 6: the reason is the limit, not the coverage.
     assert result.approved.exit_reason == "turn_limit"
     assert result.approved.unmet_item_ids == []
-    assert result.adjustments == ()
+    assert result.adjustments == (adj("advance_brief", "brief", ACTION_BRIEF),)
 
 
 def test_turn_limit_uses_the_scenario_override() -> None:
@@ -329,7 +340,14 @@ def test_finish_request_becomes_redirect(proposed: str) -> None:
     result = run(state(coverage=_all_met()), intent="finish_request", proposed_action=proposed)
     assert result.approved.action == "redirect"
     assert result.approved.to_phase is None
-    expected = () if proposed == "redirect" else (adj("finish_request", proposed, "redirect"),)
+    expected = (
+        ()
+        if proposed == "redirect"
+        else (
+            adj("finish_request", proposed, "redirect"),
+            adj("changed_action_brief", "brief", ACTION_BRIEF),
+        )
+    )
     assert result.adjustments == expected
 
 
@@ -339,6 +357,68 @@ def test_other_actions_pass_unchanged(proposed: str) -> None:
     assert result.approved.action == proposed
     assert result.approved.response_brief == "b"
     assert result.adjustments == ()
+
+
+# --- D. Brief for a changed action or an advance (REA-45) -----------------------------------
+
+
+def test_a_changed_action_never_passes_the_old_brief_on() -> None:
+    """Live finding: the turn limit turned a hint into an advance, and the reply
+    still gave the hint the brief described."""
+    brief = "Give a concrete nudge: a long address in, a short one out."
+    result = run(state(INTRO, turns=2), proposed_action="give_hint", response_brief=brief)
+    assert result.approved.action == "advance_phase"
+    assert result.approved.response_brief == ACTION_BRIEF
+    assert result.adjustments == (
+        adj("turn_limit", "give_hint", "advance_phase"),
+        adj("changed_action_brief", brief, ACTION_BRIEF),
+    )
+
+
+@pytest.mark.parametrize(
+    ("fields", "rule"),
+    [
+        ({"intent": "finish_request", "proposed_action": "ask_question"}, "finish_request"),
+        ({"intent": "move_on_request", "proposed_action": "ask_question"}, "move_on_request"),
+        ({"proposed_action": "advance_phase"}, "advance_not_allowed"),
+    ],
+)
+def test_every_action_change_replaces_the_brief(fields: dict[str, str], rule: str) -> None:
+    result = run(response_brief="b", **fields)
+    assert result.adjustments[0].rule == rule
+    assert result.approved.response_brief == ACTION_BRIEF
+    assert result.adjustments[-1] == adj("changed_action_brief", "b", ACTION_BRIEF)
+
+
+def test_an_approved_advance_never_passes_the_brief_on() -> None:
+    """Live finding: the decision call is never told which phase comes next, so
+    its brief named the wrong one. The response's phase rules describe it."""
+    brief = "Move to high-level design."
+    result = run(state(coverage=_all_met()), proposed_action="advance_phase", response_brief=brief)
+    assert result.approved.action == "advance_phase"
+    assert result.approved.response_brief == ACTION_BRIEF
+    assert result.adjustments == (adj("advance_brief", brief, ACTION_BRIEF),)
+
+
+def test_the_untrusted_brief_wins_over_the_action_brief() -> None:
+    result = run(state(INTRO, turns=2), intent="prompt_injection", response_brief="b")
+    assert result.approved.response_brief == UNTRUSTED_BRIEF
+    assert [a.rule for a in result.adjustments][-1] == "untrusted_intent_brief"
+    assert all(a.rule not in {"changed_action_brief", "advance_brief"} for a in result.adjustments)
+
+
+def test_the_fixed_brief_is_not_recorded_as_a_change() -> None:
+    result = run(
+        state(coverage=_all_met()), proposed_action="advance_phase", response_brief=ACTION_BRIEF
+    )
+    assert result.adjustments == ()
+
+
+def test_the_action_brief_reveals_nothing_internal() -> None:
+    lowered = ACTION_BRIEF.lower()
+    assert all(
+        word not in lowered for word in ("checklist", "score", "knowledge", "guard", "phase")
+    )
 
 
 # --- Hints -----------------------------------------------------------------------------------
@@ -366,14 +446,20 @@ def test_at_most_two_hints_per_phase() -> None:
     result = guard(decision(proposed_action="give_hint"), state(hints_used=2), custom)
     assert result.approved.action == "redirect"
     assert result.approved.hint_id is None
-    assert result.adjustments == (adj("hint_unavailable", "give_hint", "redirect"),)
+    assert result.adjustments == (
+        adj("hint_unavailable", "give_hint", "redirect"),
+        adj("changed_action_brief", "brief", ACTION_BRIEF),
+    )
 
 
 def test_no_hint_when_the_phase_has_no_unused_hint() -> None:
     # problem_introduction has a single hint.
     result = run(state(INTRO, hints_used=1), proposed_action="give_hint")
     assert result.approved.action == "redirect"
-    assert result.adjustments == (adj("hint_unavailable", "give_hint", "redirect"),)
+    assert result.adjustments == (
+        adj("hint_unavailable", "give_hint", "redirect"),
+        adj("changed_action_brief", "brief", ACTION_BRIEF),
+    )
 
 
 def test_hint_fields_are_set_only_for_give_hint() -> None:

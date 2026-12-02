@@ -53,8 +53,9 @@ type Sessionmaker = async_sessionmaker[AsyncSession]
 # D16: the M01 baseline workflow, the default of ``begin_turn``: the eval runner
 # still runs it for the T08 comparison.
 WORKFLOW_VERSION = "baseline-single-pass@1"
-# M02 D8: the decision-first turn graph, which the HTTP API runs.
-DECISION_FIRST_WORKFLOW_VERSION = "decision-first@1"
+# M02 D8: the decision-first turn graph, which the HTTP API runs. @2 (REA-45): guard
+# step D also replaces the brief after a changed action or on an advance.
+DECISION_FIRST_WORKFLOW_VERSION = "decision-first@2"
 # Turns stored before M02 have no ``phase_at_start``. Every such session was still
 # in its first phase (the migration's default), so that is where they belong.
 PRE_M02_PHASE = "problem_introduction"

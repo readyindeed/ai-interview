@@ -1,0 +1,15 @@
+schema_version: 1
+description: >-
+  Decision eval replay (REA-45): the synthetic reply fake mode streams for every
+  response call of evals/runners/decision.py, whatever the approved action. The
+  decision itself comes from each case's fake_decision, not from this file.
+  Reports usage with a fake price, so the result's token and cost sums are
+  exercised; fake prices are labelled fake-fixture and never pass for real ones.
+pricing: {input_per_token: "7.5e-7", cached_input_per_token: "7.5e-8", output_per_token: "4.5e-6"}
+streams:
+  - events:
+      - text: "Thanks. "
+      - text: "Let us stay with the current part of the interview: "
+      - text: "what would you look at next?"
+      - usage: {input_tokens: 400, output_tokens: 20, cached_input_tokens: 0, total_tokens: 420}
+      - end: {finish_reason: stop, model_reported: fake-model}

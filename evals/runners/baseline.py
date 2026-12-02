@@ -50,7 +50,7 @@ from app.observability.models import LlmCall
 from app.settings.credentials import CredentialStore
 from evals.dataset import FIXTURES_DIR, Case
 
-__all__ = ["FIXTURES_DIR", "CallRecord", "CaseRun", "run_case", "run_cases"]
+__all__ = ["FIXTURES_DIR", "CallRecord", "CaseRun", "read_calls", "run_case", "run_cases"]
 
 
 class CallRecord(BaseModel):
@@ -59,6 +59,8 @@ class CallRecord(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     attempt: int
+    # ``baseline_response``, ``decision`` or ``response`` (M02 D8).
+    task: str
     status: str
     error_code: str | None
     adapter: str
@@ -145,7 +147,8 @@ async def _seed_history(sessionmaker: Sessionmaker, session_id: uuid.UUID, case:
         )
 
 
-async def _calls(sessionmaker: Sessionmaker, turn_id: uuid.UUID) -> tuple[CallRecord, ...]:
+async def read_calls(sessionmaker: Sessionmaker, turn_id: uuid.UUID) -> tuple[CallRecord, ...]:
+    """The ``llm_calls`` rows of ``turn_id``, in the order they started."""
     async with sessionmaker() as db:
         rows = (
             (
@@ -206,7 +209,7 @@ async def run_case(
         case=case,
         prompt=tuple(prompt),
         events=tuple(events),
-        calls=await _calls(sessionmaker, begun.turn.id),
+        calls=await read_calls(sessionmaker, begun.turn.id),
     )
 
 

@@ -170,6 +170,8 @@ enables Start without one (REA-86).
 shares. Each session plays the fixture's streams and decisions in order from its own first call
 (each list in its own order), keyed by `request.correlation.session_id`, then gets the demo decision
 and answer. So every new session behaves the same, also on a rerun against a running stack.
+The eval runner (REA-45) calls `load_fake_script(path, decisions=[...])` to play each case's raw
+decision before the fixture's own decisions; the app passes none.
 `scripts/lib/compose.e2e.yaml` sets it to `tests/fixtures/llm_streams/e2e_session.yaml`. Turn 1:
 the stream breaks after text (`stream_interrupted`, retryable), the retry streams an answer with
 usage and a fake price. Turn 2 (REA-38): the decision does not parse (`decision_invalid`), the retry

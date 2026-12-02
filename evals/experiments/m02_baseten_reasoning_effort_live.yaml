@@ -1,0 +1,40 @@
+# Baseten reasoning_effort: the runtime default vs "none", per task (REA-45,
+# proposed on REA-19). PAID, live only; needs --allow-paid, an interactive
+# confirmation and explicit approval for the run. Kept apart from the
+# single-pass vs decision-first comparison.
+#
+# Each pair keeps prompt, model, inputs and the 1024-token budget fixed and
+# changes only reasoning_effort:
+# - decision arms make the structured decision call alone, then run the guard;
+# - response arms make the response call alone, from the case's fake decision
+#   through the guard, so both variants answer the same approved action and brief.
+# "runtime" is the app's D11 table (no reasoning_effort for decision and
+# response); "none" goes through the eval-only adapter in evals/runners/reasoning.py.
+# The result never changes D11 by itself: a change needs human review and approval.
+id: m02-baseten-reasoning-effort-live
+description: Baseten decision and response calls with the default reasoning vs reasoning_effort none.
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/component/decision/dev/cases.jsonl
+mode: live
+arms:
+  - id: decision-runtime
+    workflow_version: decision-first@2
+    prompt: decision@2+response@2+rules@2+phase@1
+    component: decision
+    reasoning_effort: runtime
+  - id: decision-none
+    workflow_version: decision-first@2
+    prompt: decision@2+response@2+rules@2+phase@1
+    component: decision
+    reasoning_effort: none
+  - id: response-runtime
+    workflow_version: decision-first@2
+    prompt: decision@2+response@2+rules@2+phase@1
+    component: response
+    reasoning_effort: runtime
+  - id: response-none
+    workflow_version: decision-first@2
+    prompt: decision@2+response@2+rules@2+phase@1
+    component: response
+    reasoning_effort: none

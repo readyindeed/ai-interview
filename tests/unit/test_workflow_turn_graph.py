@@ -16,6 +16,7 @@ import pytest
 
 from app.content.loader import CANARY_PATTERN
 from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
+from app.interview.domain.guards import ACTION_BRIEF
 from app.interview.events import EventSequencer, TurnEvent
 from app.interview.turn_commit import CommittedTurn
 from app.interview.workflow.context import TurnContext
@@ -150,8 +151,10 @@ async def test_the_commit_gets_the_proposal_the_approved_action_and_the_adjustme
     assert record.decision == proposed
     assert record.approved.action == "ask_question"
     assert [(a.rule, a.original, a.applied) for a in record.adjustments] == [
-        ("advance_not_allowed", "advance_phase", "ask_question")
+        ("advance_not_allowed", "advance_phase", "ask_question"),
+        ("changed_action_brief", proposed.response_brief, ACTION_BRIEF),
     ]
+    assert record.approved.response_brief == ACTION_BRIEF
 
 
 async def test_each_call_sees_only_what_d10_allows() -> None:
@@ -177,6 +180,9 @@ async def test_the_guard_decides_what_the_response_is_told() -> None:
     system = response_request.messages[0].content
     assert "## Approved action\n\n`ask_question`" in system
     assert "# Phase rules: Requirements clarification" in system
+    # REA-45: the brief was written for the refused advance, so it never arrives.
+    assert ACTION_BRIEF in system
+    assert "Ask about the read/write ratio." not in system
 
 
 async def test_an_invalid_decision_fails_the_turn_before_any_response_call() -> None:
@@ -209,6 +215,36 @@ async def test_a_response_failure_commits_nothing() -> None:
         await harness.run()
     assert raised.value.code == "stream_interrupted"
     assert harness.committed == []
+
+
+async def test_a_failed_response_still_reports_the_guarded_decision_in_memory() -> None:
+    """REA-45 review: the eval runner reads what the decision and the guard
+    produced even when the response fails. Nothing of it is committed."""
+    proposed = decision(proposed_action="advance_phase")
+    broken = FakeStream((AdapterError("x", code="provider_unavailable"),))
+    harness = Harness(fake(FakeStructured.of(proposed), streams=[broken]))
+    with pytest.raises(LlmError):
+        await harness.run()
+    assert harness.committed == []
+    assert harness.outcome.committed is None
+    decided = harness.outcome.decided
+    assert decided is not None
+    assert decided.decision == proposed
+    assert decided.approved.action == "ask_question"
+    assert [a.rule for a in decided.adjustments] == ["advance_not_allowed", "changed_action_brief"]
+
+
+async def test_the_committed_record_is_the_guarded_one() -> None:
+    harness = Harness(fake(FakeStructured.of(decision())))
+    await harness.run()
+    assert harness.records_committed == [harness.outcome.decided]
+
+
+async def test_an_invalid_decision_leaves_nothing_decided() -> None:
+    harness = Harness(fake(FakeStructured("not json")))
+    with pytest.raises(LlmError):
+        await harness.run()
+    assert harness.outcome.decided is None
 
 
 async def test_an_empty_reply_commits_nothing() -> None:
