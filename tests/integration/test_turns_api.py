@@ -962,12 +962,23 @@ async def test_the_default_factory_plays_the_fake_script_per_session(
     sessionmaker: Maker, test_settings: Settings
 ) -> None:
     """The browser E2E's stack: no gateway factory is passed, so the app's own
-    factory serves ``e2e_session.yaml``. Every session fails its first call and
-    answers the retry; the error and the retry go through the real API."""
+    factory serves ``e2e_session.yaml`` (REA-86, extended for REA-38). Every
+    session plays the whole script from its start, through the real API:
+
+    1. a stream that breaks, then a retry with usage;
+    2. a decision that does not parse, then a retry that moves to
+       ``requirements_clarification``;
+    3. a long answer the client leaves (Stop), then a retry that moves to
+       ``capacity_estimation``;
+    4. the demo decision and answer once the script has run out.
+    """
     settings = fake_mode(test_settings, fake_script=FIXTURES / "e2e_session.yaml")
-    async with serve(create_app(settings)) as client:
+    app = create_app(settings)
+    async with serve(app) as client:
         for _ in range(2):  # a second session starts from the beginning again
             session_id = await new_session(client)
+
+            # 1. The stream breaks after its first text; the retry answers.
             failed = parse_sse((await post_turn(client, session_id, "hello")).text)
             assert failed[-1].event == "error"
             assert failed[-1].payload["data"]["code"] == "stream_interrupted"
@@ -985,9 +996,53 @@ async def test_the_default_factory_plays_the_fake_script_per_session(
             assert usage["call"]["estimated_cost_usd"] is not None
             # The failed attempt had no usage, so the totals are partial.
             assert usage["session_totals"]["incomplete"] is True
+            assert "phase_changed" not in [e.event for e in retried]
 
+            # 2. decision_invalid, then a retry that moves on.
+            invalid = parse_sse((await post_turn(client, session_id, "let us move on")).text)
+            assert [e.event for e in invalid][-1] == "error"
+            assert "response_started" not in [e.event for e in invalid]
+            assert invalid[-1].payload["data"]["code"] == "decision_invalid"
+            assert invalid[-1].payload["data"]["retryable"] is True
+            moved = parse_sse(
+                (await post_retry(client, session_id, invalid[0].payload["turn_id"])).text
+            )
+            assert_well_ordered(moved)
+            changed = next(e for e in moved if e.event == "phase_changed").payload["data"]
+            assert (changed["from"], changed["to"], changed["exit_reason"]) == (
+                "problem_introduction",
+                "requirements_clarification",
+                "candidate_request",
+            )
+            state = next(e for e in moved if e.event == "session_state").payload["data"]
+            assert state["current_phase"] == "requirements_clarification"
+
+            # 3. The client leaves a long answer (Stop), then retries it.
+            received = await _stream_then_disconnect(
+                app,
+                f"/api/sessions/{session_id}/turns",
+                {"client_turn_id": str(uuid.uuid4()), "content": "features first"},
+            )
+            stopped_id = parse_sse(received.decode())[0].payload["turn_id"]
+            stopped = await _wait_until_not_running(sessionmaker, stopped_id)
+            assert stopped.status == "cancelled"
+            moved_again = parse_sse((await post_retry(client, session_id, stopped_id)).text)
+            assert_well_ordered(moved_again)
+            state = next(e for e in moved_again if e.event == "session_state").payload["data"]
+            assert state["current_phase"] == "capacity_estimation"
+            # The retry reused the stored candidate message: it is there once.
+            assert await messages_of(sessionmaker, stopped_id) == [
+                (
+                    "assistant",
+                    "Now let us estimate the scale. How many new links are created per second?",
+                ),
+                ("candidate", "features first"),
+            ]
+
+            # 4. The script has run out: the demo decision and answer.
             after = parse_sse((await post_turn(client, session_id, "next")).text)
-            assert after[-1].event == "turn_completed"  # the book ran out: demo answer
+            assert after[-1].event == "turn_completed"
+            assert "phase_changed" not in [e.event for e in after]
 
 
 async def test_an_invalid_fake_script_stops_startup(

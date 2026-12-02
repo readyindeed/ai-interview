@@ -40,6 +40,31 @@ const SESSION_DETAIL = {
   },
 }
 
+// GET /api/sessions/{id}/state (M02 D12): a fresh session in its first phase.
+const SESSION_STATE = {
+  status: 'active',
+  completion_kind: null,
+  current_phase: 'problem_introduction',
+  phases: [
+    'problem_introduction',
+    'requirements_clarification',
+    'capacity_estimation',
+    'high_level_design',
+    'deep_dive',
+    'tradeoffs_wrapup',
+  ].map((id, i) => ({
+    id,
+    state: i === 0 ? 'current' : 'pending',
+    exit_reason: null,
+  })),
+  phase_turn_count: 0,
+  phase_turn_limit: 3,
+  soft_target_s: 180,
+  active_elapsed_s: 0,
+  over_soft_target: false,
+  state_version: 1,
+}
+
 const PROVIDERS = [
   {
     provider: 'openai',
@@ -88,6 +113,8 @@ describe('App', () => {
       }
       if (url === `/api/sessions/${SESSION}`)
         return Promise.resolve(jsonResponse(SESSION_DETAIL))
+      if (url === `/api/sessions/${SESSION}/state`)
+        return Promise.resolve(jsonResponse(SESSION_STATE))
       return Promise.reject(new Error(`unexpected request: ${url}`))
     })
   })

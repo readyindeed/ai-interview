@@ -1,5 +1,6 @@
 import {
   act,
+  cleanup,
   fireEvent,
   render,
   screen,
@@ -7,7 +8,12 @@ import {
   within,
 } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionDetail, TurnInfo } from '../api/interview'
+import type {
+  InterviewPhase,
+  SessionDetail,
+  SessionStateView,
+  TurnInfo,
+} from '../api/interview'
 import ChatView from './ChatView'
 
 const SESSION = '11111111-1111-4111-8111-111111111111'
@@ -40,6 +46,40 @@ function detail(over: Partial<SessionDetail> = {}): SessionDetail {
       estimated_cost_usd: 0,
       incomplete: false,
     },
+    ...over,
+  }
+}
+
+const PHASE_IDS: InterviewPhase[] = [
+  'problem_introduction',
+  'requirements_clarification',
+  'capacity_estimation',
+  'high_level_design',
+  'deep_dive',
+  'tradeoffs_wrapup',
+]
+
+/** The committed state with `current` as the current phase (earlier ones done). */
+function stateView(
+  over: Partial<SessionStateView> = {},
+  current: InterviewPhase = 'problem_introduction',
+): SessionStateView {
+  const index = PHASE_IDS.indexOf(current)
+  return {
+    status: 'active',
+    completion_kind: null,
+    current_phase: current,
+    phases: PHASE_IDS.map((id, i) => ({
+      id,
+      state: i < index ? 'done' : i === index ? 'current' : 'pending',
+      exit_reason: i < index ? 'candidate_request' : null,
+    })),
+    phase_turn_count: 0,
+    phase_turn_limit: 3,
+    soft_target_s: 180,
+    active_elapsed_s: 0,
+    over_soft_target: false,
+    state_version: 1,
     ...over,
   }
 }
@@ -81,8 +121,12 @@ describe('ChatView', () => {
   let streams: Stream[]
   let session: SessionDetail
   let posts: { url: string; init: RequestInit | undefined }[]
-  // Answers for the next GETs, in order; then `session`. An Error rejects.
+  // Answers for the next session GETs, in order; then `session`. An Error rejects.
   let gets: (SessionDetail | Error)[]
+  // The same for `GET .../state`; then `sessionState`.
+  let sessionState: SessionStateView
+  let stateGets: (SessionStateView | Error)[]
+  let getUrls: string[]
   // The next POST fails before any response (the connection dropped).
   let dropNextPost: boolean
   // Answers for the next POSTs, in order, before any stream is opened.
@@ -92,6 +136,9 @@ describe('ChatView', () => {
     streams = []
     posts = []
     gets = []
+    sessionState = stateView()
+    stateGets = []
+    getUrls = []
     dropNextPost = false
     postAnswers = []
     session = detail()
@@ -109,6 +156,12 @@ describe('ChatView', () => {
         const stream = controlledStream(init.signal)
         streams.push(stream)
         return Promise.resolve(stream.response)
+      }
+      getUrls.push(url)
+      if (url.endsWith('/state')) {
+        const nextState = stateGets.shift()
+        if (nextState instanceof Error) return Promise.reject(nextState)
+        return Promise.resolve(jsonResponse(nextState ?? sessionState))
       }
       const next = gets.shift()
       if (next instanceof Error) return Promise.reject(next)
@@ -277,7 +330,10 @@ describe('ChatView', () => {
 
   it('links a configure_key error to the provider settings', async () => {
     const onConfigureKey = vi.fn()
-    fetchMock.mockImplementation((_input, init) => {
+    fetchMock.mockImplementation((input, init) => {
+      if ((input as string).endsWith('/state')) {
+        return Promise.resolve(jsonResponse(sessionState))
+      }
       if (init?.method === 'POST') {
         return Promise.resolve(
           jsonResponse(
@@ -671,5 +727,623 @@ describe('ChatView', () => {
     const answer = await screen.findByText('reads')
     expect(answer.tagName).toBe('STRONG')
     expect(document.querySelector('img')).toBeNull()
+  })
+
+  // --- M02: committed phase, processing status, lifecycle (REA-38) ----------
+
+  function currentStep(): string | null {
+    const nav = screen.getByRole('navigation', { name: 'Interview phases' })
+    const current = within(nav)
+      .getAllByRole('listitem')
+      .find((item) => item.getAttribute('aria-current') === 'step')
+    return current?.textContent ?? null
+  }
+
+  function postBody(index: number): unknown {
+    return JSON.parse(posts[index].init?.body as string)
+  }
+
+  function conflict(code: string, message = 'The session changed.') {
+    return jsonResponse({ error: { code, message } }, 409)
+  }
+
+  function stateReads(): number {
+    return getUrls.filter((url) => url.endsWith('/state')).length
+  }
+
+  async function enabledButton(name: string) {
+    const button = await screen.findByRole<HTMLButtonElement>('button', {
+      name,
+    })
+    await waitFor(() => {
+      expect(button.disabled).toBe(false)
+    })
+    return button
+  }
+
+  it('shows the committed phase from GET /state', async () => {
+    sessionState = stateView({}, 'capacity_estimation')
+    renderChat()
+    await waitFor(() => {
+      expect(currentStep()).toContain('Capacity estimation')
+    })
+    expect(getUrls).toContain(`/api/sessions/${SESSION}/state`)
+  })
+
+  it('shows Thinking… on decision_started, then the streamed text', async () => {
+    const stream = await send('Hello')
+    act(() => {
+      stream.send(block('turn_started', 1, { session_id: SESSION, attempt: 1 }))
+    })
+    expect(screen.queryByText('Thinking…')).toBeNull()
+    act(() => {
+      stream.send(block('decision_started', 2, {}))
+    })
+    expect(await screen.findByText('Thinking…')).toBeDefined()
+    act(() => {
+      stream.send(block('response_started', 3, {}))
+    })
+    await waitFor(() => {
+      expect(screen.queryByText('Thinking…')).toBeNull()
+    })
+    act(() => {
+      stream.send(block('message_delta', 4, { text: 'Who are the users?' }))
+    })
+    expect(await screen.findByText('Who are the users?')).toBeDefined()
+  })
+
+  it('moves the stepper only when session_state arrives', async () => {
+    const stream = await send('Let us move on')
+    await waitFor(() => {
+      expect(currentStep()).toContain('Problem introduction')
+    })
+    act(() => {
+      stream.send(block('turn_started', 1, { session_id: SESSION, attempt: 1 }))
+      stream.send(block('decision_started', 2, {}))
+      stream.send(block('response_started', 3, {}))
+      stream.send(block('message_delta', 4, { text: 'Now the requirements.' }))
+      stream.send(
+        block('phase_changed', 5, {
+          from: 'problem_introduction',
+          to: 'requirements_clarification',
+          exit_reason: 'candidate_request',
+          unmet_count: 1,
+        }),
+      )
+    })
+    // phase_changed shows a short notice, but the stepper waits for the state.
+    expect(
+      await screen.findByText('Moved on to Requirements clarification.'),
+    ).toBeDefined()
+    expect(currentStep()).toContain('Problem introduction')
+
+    const next = stateView({ state_version: 2 }, 'requirements_clarification')
+    sessionState = next
+    act(() => {
+      stream.send(block('session_state', 6, next))
+    })
+    await waitFor(() => {
+      expect(currentStep()).toContain('Requirements clarification')
+    })
+    act(() => {
+      stream.send(
+        block('turn_completed', 7, {
+          assistant_message_id: 'm2',
+          state_version: 2,
+        }),
+      )
+    })
+    await screen.findByRole('button', { name: 'Send' })
+    expect(currentStep()).toContain('Requirements clarification')
+  })
+
+  it('disables Pause and Finish while a turn runs', async () => {
+    const stream = await send('Hello')
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Pause' }).disabled,
+    ).toBe(true)
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Finish interview',
+      }).disabled,
+    ).toBe(true)
+    act(() => {
+      stream.send(block('turn_started', 1, { session_id: SESSION, attempt: 1 }))
+      stream.send(block('session_state', 2, stateView({ state_version: 2 })))
+      stream.send(
+        block('turn_completed', 3, {
+          assistant_message_id: 'm2',
+          state_version: 2,
+        }),
+      )
+    })
+    await enabledButton('Pause')
+    await enabledButton('Finish interview')
+  })
+
+  it('disables the controls while the stored latest turn is still running', async () => {
+    session = detail({ turns: [turn('running')] })
+    renderChat()
+    await screen.findByRole('textbox', { name: 'Your message' })
+    await waitFor(() => {
+      expect(currentStep()).toContain('Problem introduction')
+    })
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', { name: 'Pause' }).disabled,
+    ).toBe(true)
+    expect(
+      screen.getByRole<HTMLButtonElement>('button', {
+        name: 'Finish interview',
+      }).disabled,
+    ).toBe(true)
+  })
+
+  it('pauses with the expected state_version, then resumes', async () => {
+    sessionState = stateView({ state_version: 3 })
+    renderChat()
+    const pause = await enabledButton('Pause')
+    postAnswers = [
+      jsonResponse(stateView({ status: 'paused', state_version: 4 })),
+    ]
+    fireEvent.click(pause)
+    const resume = await enabledButton('Resume')
+    expect(posts[0].url).toBe(`/api/sessions/${SESSION}/pause`)
+    expect(postBody(0)).toEqual({ expected_state_version: 3 })
+    expect(posts[0].init?.headers).toMatchObject({ 'X-App-Request': '1' })
+    // A paused session takes no turns: the composer is off.
+    expect(
+      screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Your message' })
+        .disabled,
+    ).toBe(true)
+    expect(screen.getByText(/The interview is paused/)).toBeDefined()
+
+    postAnswers = [jsonResponse(stateView({ state_version: 5 }))]
+    fireEvent.click(resume)
+    await enabledButton('Pause')
+    expect(posts[1].url).toBe(`/api/sessions/${SESSION}/resume`)
+    expect(postBody(1)).toEqual({ expected_state_version: 4 })
+    expect(
+      screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Your message' })
+        .disabled,
+    ).toBe(false)
+  })
+
+  it('on 409 state_conflict reloads the state and asks to try again', async () => {
+    renderChat()
+    const pause = await enabledButton('Pause')
+    const readsBefore = stateReads()
+    postAnswers = [conflict('state_conflict')]
+    sessionState = stateView({ state_version: 7 })
+    fireEvent.click(pause)
+    expect(
+      await screen.findByText(/The session changed in the meantime/),
+    ).toBeDefined()
+    expect(stateReads()).toBe(readsBefore + 1)
+    // Nothing moved optimistically: still active, Pause offered again.
+    await enabledButton('Pause')
+    postAnswers = [
+      jsonResponse(stateView({ status: 'paused', state_version: 8 })),
+    ]
+    fireEvent.click(screen.getByRole('button', { name: 'Pause' }))
+    await screen.findByRole('button', { name: 'Resume' })
+    expect(postBody(1)).toEqual({ expected_state_version: 7 })
+    expect(screen.queryByText(/The session changed in the meantime/)).toBeNull()
+  })
+
+  it('on another 409 shows its message and reloads the state', async () => {
+    renderChat()
+    const pause = await enabledButton('Pause')
+    const readsBefore = stateReads()
+    postAnswers = [
+      conflict('turn_in_progress', 'A turn of this session is still running.'),
+    ]
+    fireEvent.click(pause)
+    expect(
+      await screen.findByText('A turn of this session is still running.'),
+    ).toBeDefined()
+    expect(stateReads()).toBe(readsBefore + 1)
+  })
+
+  it('finishes only after confirmation, with confirm: true', async () => {
+    renderChat()
+    const finish = await enabledButton('Finish interview')
+    fireEvent.click(finish)
+    const dialog = screen.getByRole('dialog', {
+      name: 'Finish the interview?',
+    })
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Keep going' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(posts).toHaveLength(0)
+
+    fireEvent.click(finish)
+    postAnswers = [
+      jsonResponse({
+        ...stateView({ status: 'completed', state_version: 2 }),
+        completion_kind: 'early_finish',
+        current_phase: 'completed',
+        phases: stateView().phases.map((p, i) =>
+          i === 0 ? { ...p, state: 'done', exit_reason: 'early_finish' } : p,
+        ),
+        phase_turn_limit: null,
+        soft_target_s: null,
+      }),
+    ]
+    fireEvent.click(
+      within(
+        screen.getByRole('dialog', { name: 'Finish the interview?' }),
+      ).getByRole('button', { name: 'Finish now' }),
+    )
+    expect(
+      await screen.findByRole('heading', { name: 'Interview completed' }),
+    ).toBeDefined()
+    expect(posts[0].url).toBe(`/api/sessions/${SESSION}/finish`)
+    expect(postBody(0)).toEqual({ expected_state_version: 1, confirm: true })
+    expect(screen.queryByRole('textbox', { name: 'Your message' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
+  })
+
+  it('shows how a completed interview ended, never as a score', async () => {
+    sessionState = {
+      ...stateView({ status: 'completed', state_version: 9 }),
+      completion_kind: 'early_finish',
+      current_phase: 'completed',
+      phases: stateView({}, 'capacity_estimation').phases.map((p) =>
+        p.state === 'current'
+          ? { ...p, state: 'done', exit_reason: 'early_finish' }
+          : p.id === 'requirements_clarification'
+            ? { ...p, exit_reason: 'turn_limit' }
+            : p,
+      ),
+    }
+    renderChat()
+    const summary = await screen.findByRole('region', {
+      name: 'Interview completed',
+    })
+    expect(summary.textContent).toContain('You finished the interview early.')
+    expect(summary.textContent).toContain('is not a score')
+    const rows = within(summary)
+      .getAllByRole('listitem')
+      .map((row) => row.textContent)
+    expect(rows).toEqual([
+      'Problem introduction: moved on at your request',
+      'Requirements clarification: the phase turn limit was reached',
+      'Capacity estimation: ended by Finish',
+      'High-level design: not reached',
+      'Deep dive: not reached',
+      'Trade-offs and wrap-up: not reached',
+    ])
+  })
+
+  it('says a full completion reached the end', async () => {
+    sessionState = {
+      ...stateView({ status: 'completed' }),
+      completion_kind: 'full',
+      current_phase: 'completed',
+      phases: stateView().phases.map((p) => ({
+        ...p,
+        state: 'done',
+        exit_reason: 'coverage_met',
+      })),
+    }
+    renderChat()
+    const summary = await screen.findByRole('region', {
+      name: 'Interview completed',
+    })
+    expect(summary.textContent).toContain('You reached the end')
+    expect(summary.textContent).toContain(
+      'Problem introduction: its checklist was covered',
+    )
+  })
+
+  it('has a disabled report button that sends no request', async () => {
+    sessionState = {
+      ...stateView({ status: 'completed' }),
+      completion_kind: 'early_finish',
+      current_phase: 'completed',
+    }
+    renderChat()
+    const report = await screen.findByRole<HTMLButtonElement>('button', {
+      name: /report/i,
+    })
+    expect(report.disabled).toBe(true)
+    expect(report.textContent).toMatch(/available later/i)
+    const calls = fetchMock.mock.calls.length
+    fireEvent.click(report)
+    expect(fetchMock.mock.calls.length).toBe(calls)
+  })
+
+  it('shows a gentle notice past the soft target and keeps input open', async () => {
+    sessionState = stateView({ over_soft_target: true, active_elapsed_s: 400 })
+    renderChat()
+    expect(await screen.findByText(/past its suggested time/)).toBeDefined()
+    expect(
+      screen.getByRole<HTMLTextAreaElement>('textbox', { name: 'Your message' })
+        .disabled,
+    ).toBe(false)
+  })
+
+  it('reloads the state when a turn is refused because the session was paused', async () => {
+    renderChat()
+    const box = await screen.findByRole('textbox', { name: 'Your message' })
+    postAnswers = [conflict('session_paused', 'This session is paused.')]
+    sessionState = stateView({ status: 'paused', state_version: 2 })
+    fireEvent.change(box, { target: { value: 'Hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect(await screen.findByText('This session is paused.')).toBeDefined()
+    expect(await screen.findByRole('button', { name: 'Resume' })).toBeDefined()
+  })
+
+  it('offers Retry after decision_invalid', async () => {
+    const stream = await send('Hello')
+    session = detail({
+      turns: [{ ...turn('failed'), error_code: 'decision_invalid' }],
+    })
+    act(() => {
+      stream.send(block('turn_started', 1, { session_id: SESSION, attempt: 1 }))
+      stream.send(block('decision_started', 2, {}))
+      stream.send(
+        block('error', 3, {
+          code: 'decision_invalid',
+          message:
+            "The interviewer's decision could not be read. Retry the turn.",
+          retryable: true,
+          user_action: 'retry',
+        }),
+      )
+    })
+    expect(await screen.findByText(/decision could not be read/)).toBeDefined()
+    expect(screen.queryByText('Thinking…')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await waitFor(() => {
+      expect(posts[1].url).toBe(`/api/sessions/${SESSION}/turns/${TURN}/retry`)
+    })
+  })
+
+  it('hides Retry while the session is paused', async () => {
+    const stream = await send('Hello')
+    act(() => {
+      stream.send(block('message_delta', 2, { text: 'Partial' }))
+    })
+    await screen.findByText('Partial')
+    session = detail({ turns: [turn('cancelled')] })
+    fireEvent.click(screen.getByRole('button', { name: 'Stop' }))
+    expect(await screen.findByRole('button', { name: 'Retry' })).toBeDefined()
+    postAnswers = [
+      jsonResponse(stateView({ status: 'paused', state_version: 2 })),
+    ]
+    fireEvent.click(await enabledButton('Pause'))
+    await screen.findByRole('button', { name: 'Resume' })
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
+  it('keeps an outdated session readable without the interview controls', async () => {
+    // A session stored before M02 (snapshot version 1): its state answers 409
+    // session_outdated, but its transcript stays readable (D12 amendment).
+    fetchMock.mockImplementation((input) => {
+      if ((input as string).endsWith('/state')) {
+        return Promise.resolve(
+          conflict(
+            'session_outdated',
+            'This session was created by an older version.',
+          ),
+        )
+      }
+      return Promise.resolve(
+        jsonResponse(
+          detail({
+            messages: [
+              {
+                id: 'm1',
+                turn_id: TURN,
+                role: 'candidate',
+                content: 'An old message',
+                created_at: '2026-11-30T10:00:01Z',
+              },
+            ],
+          }),
+        ),
+      )
+    })
+    renderChat()
+    expect(await screen.findByText('An old message')).toBeDefined()
+    expect(
+      screen.getByText('This session was created by an older version.'),
+    ).toBeDefined()
+    expect(
+      screen.queryByRole('navigation', { name: 'Interview phases' }),
+    ).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
+    expect(screen.queryByRole('textbox', { name: 'Your message' })).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Reload session' })).toBeNull()
+  })
+
+  // --- Polling the state while idle (REA-38 review) --------------------------
+
+  function renderPolling() {
+    render(
+      <ChatView
+        sessionId={SESSION}
+        onConfigureKey={() => undefined}
+        pollDelayMs={5}
+        statePollMs={20}
+      />,
+    )
+  }
+
+  function wait(ms: number): Promise<void> {
+    return act(() => new Promise<void>((resolve) => setTimeout(resolve, ms)))
+  }
+
+  it('polls the state while active and idle, so a passed soft target shows', async () => {
+    renderPolling()
+    await screen.findByRole('textbox', { name: 'Your message' })
+    expect(screen.queryByText(/past its suggested time/)).toBeNull()
+    sessionState = stateView({ over_soft_target: true, active_elapsed_s: 200 })
+    expect(await screen.findByText(/past its suggested time/)).toBeDefined()
+    expect(stateReads()).toBeGreaterThan(1)
+  })
+
+  it('does not poll a paused or completed session', async () => {
+    for (const status of ['paused', 'completed'] as const) {
+      sessionState = stateView({ status })
+      getUrls = []
+      renderPolling()
+      await screen.findByRole('navigation', { name: 'Interview phases' })
+      await wait(120)
+      expect(stateReads()).toBe(1)
+      cleanup()
+    }
+  })
+
+  it('does not poll while a turn runs, and polls again after it', async () => {
+    renderPolling()
+    const box = await screen.findByRole('textbox', { name: 'Your message' })
+    fireEvent.change(box, { target: { value: 'Hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(streams).toHaveLength(1)
+    })
+    const during = stateReads()
+    await wait(120)
+    expect(stateReads()).toBe(during)
+    act(() => {
+      streams[0].send(
+        block('turn_started', 1, { session_id: SESSION, attempt: 1 }),
+      )
+      streams[0].send(
+        block('session_state', 2, stateView({ state_version: 2 })),
+      )
+      streams[0].send(
+        block('turn_completed', 3, {
+          assistant_message_id: 'm2',
+          state_version: 2,
+        }),
+      )
+    })
+    await screen.findByRole('button', { name: 'Send' })
+    await waitFor(() => {
+      expect(stateReads()).toBeGreaterThan(during)
+    })
+  })
+
+  it('drops a poll answer that is older than a newer state', async () => {
+    // The first state read answers at once; every later one (a poll) waits
+    // until the test releases it. Like a real server, a poll answers with the
+    // state at the time it was asked: active before the pause, paused after.
+    const paused = stateView({ status: 'paused', state_version: 2 })
+    let serverState = stateView()
+    let reads = 0
+    const held: { resolve: (r: Response) => void; answer: SessionStateView }[] =
+      []
+    fetchMock.mockImplementation((input, init) => {
+      const url = input as string
+      if (init?.method === 'POST') {
+        posts.push({ url, init })
+        serverState = paused
+        return Promise.resolve(jsonResponse(paused))
+      }
+      if (url.endsWith('/state')) {
+        reads += 1
+        if (reads === 1) return Promise.resolve(jsonResponse(serverState))
+        const answer = serverState
+        return new Promise<Response>((resolve) => {
+          held.push({ resolve, answer })
+        })
+      }
+      return Promise.resolve(jsonResponse(session))
+    })
+    renderPolling()
+    const pause = await enabledButton('Pause')
+    await waitFor(() => {
+      expect(held.length).toBeGreaterThan(0)
+    })
+    fireEvent.click(pause)
+    await screen.findByRole('button', { name: 'Resume' })
+    // At least one poll was asked before the pause; its (active) answer
+    // must not win.
+    expect(held.some((poll) => poll.answer.status === 'active')).toBe(true)
+    await act(async () => {
+      // Newest first: answers can arrive out of order, so the oldest (stale)
+      // one comes last and would win without the guard.
+      for (const poll of held.toReversed()) {
+        poll.resolve(jsonResponse(poll.answer))
+      }
+      await Promise.resolve()
+    })
+    await wait(50)
+    expect(screen.getByRole('button', { name: 'Resume' })).toBeDefined()
+  })
+
+  it('keeps quiet when a poll fails, and the next poll still works', async () => {
+    renderPolling()
+    await screen.findByRole('textbox', { name: 'Your message' })
+    stateGets = [new TypeError('Failed to fetch')]
+    sessionState = stateView({ over_soft_target: true })
+    expect(await screen.findByText(/past its suggested time/)).toBeDefined()
+    expect(screen.queryByRole('alert')).toBeNull()
+  })
+
+  // --- Check again also reloads the state (REA-38 review) --------------------
+
+  async function lostWhileRunning() {
+    const stream = await send('Let us move on')
+    session = detail({ turns: [turn('running')] })
+    act(() => {
+      stream.close() // the stream ends without a terminal event
+    })
+    return screen.findByRole('button', { name: 'Check again' })
+  }
+
+  const lateAnswer = [
+    {
+      id: 'm1',
+      turn_id: TURN,
+      role: 'candidate' as const,
+      content: 'Let us move on',
+      created_at: '2026-11-30T10:00:01Z',
+    },
+    {
+      id: 'm2',
+      turn_id: TURN,
+      role: 'assistant' as const,
+      content: 'Now the requirements.',
+      created_at: '2026-11-30T10:00:02Z',
+    },
+  ]
+
+  it('Check again shows the phase of a turn that completed late', async () => {
+    const check = await lostWhileRunning()
+    expect(currentStep()).toContain('Problem introduction')
+    // Meanwhile the turn committed and moved the session on.
+    session = detail({ turns: [turn('completed')], messages: lateAnswer })
+    sessionState = stateView({ state_version: 2 }, 'requirements_clarification')
+    const readsBefore = stateReads()
+    fireEvent.click(check)
+    expect(await screen.findByText('Now the requirements.')).toBeDefined()
+    await waitFor(() => {
+      expect(currentStep()).toContain('Requirements clarification')
+    })
+    expect(stateReads()).toBe(readsBefore + 1)
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull()
+  })
+
+  it('Check again shows the completed view when the late turn ended the interview', async () => {
+    const check = await lostWhileRunning()
+    session = detail({ turns: [turn('completed')], messages: lateAnswer })
+    sessionState = {
+      ...stateView({ status: 'completed', state_version: 2 }),
+      completion_kind: 'full',
+      current_phase: 'completed',
+      phases: stateView().phases.map((p) => ({
+        ...p,
+        state: 'done',
+        exit_reason: 'turn_limit',
+      })),
+    }
+    fireEvent.click(check)
+    expect(
+      await screen.findByRole('region', { name: 'Interview completed' }),
+    ).toBeDefined()
+    expect(screen.queryByRole('textbox', { name: 'Your message' })).toBeNull()
   })
 })

@@ -12,7 +12,13 @@
 // even a line, anywhere, so the parser buffers until it sees a line ending.
 
 import { ApiError, MUTATION_HEADERS, errorFromResponse, isObject } from './http'
-import type { CallUsage, UsageTotals } from './interview'
+import type {
+  CallUsage,
+  ExitReason,
+  Phase,
+  SessionStateView,
+  UsageTotals,
+} from './interview'
 
 /** One raw SSE message. `event` is "message" when the server named none. */
 export interface SseMessage {
@@ -100,17 +106,40 @@ interface Envelope<T extends string, D> {
   data: D
 }
 
+/** A committed phase exit (M02 D11). Sent only after the commit. */
+export interface PhaseChangedData {
+  from: Phase
+  to: Phase
+  exit_reason: Exclude<ExitReason, 'early_finish'>
+  unmet_count: number
+}
+
+// The M02 order (D11):
+//   turn_started → decision_started → response_started → message_delta*
+//   → usage_updated* → phase_changed? → session_state → turn_completed
+// or `error` instead of everything after the failure point.
 export type TurnEvent =
   | Envelope<'turn_started', { session_id: string; attempt: number }>
+  | Envelope<'decision_started', Record<string, never>>
+  | Envelope<'response_started', Record<string, never>>
   | Envelope<'message_delta', { text: string }>
   | Envelope<'usage_updated', { call: CallUsage; session_totals: UsageTotals }>
-  | Envelope<'turn_completed', { assistant_message_id: string }>
+  | Envelope<'phase_changed', PhaseChangedData>
+  | Envelope<'session_state', SessionStateView>
+  | Envelope<
+      'turn_completed',
+      { assistant_message_id: string; state_version?: number }
+    >
   | Envelope<'error', TurnErrorData>
 
 const KNOWN_TYPES = new Set<string>([
   'turn_started',
+  'decision_started',
+  'response_started',
   'message_delta',
   'usage_updated',
+  'phase_changed',
+  'session_state',
   'turn_completed',
   'error',
 ])

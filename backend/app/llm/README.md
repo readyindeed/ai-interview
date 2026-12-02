@@ -167,11 +167,14 @@ enables Start without one (REA-86).
 **`APP_FAKE_SCRIPT` (REA-86, browser E2E only).** A fixture path, allowed only with
 `APP_LLM_ADAPTER=fake` (otherwise the settings fail at startup). The lifespan loads it with
 `load_fake_script` (an invalid file stops startup) into a `FakeScriptBook`, which every gateway
-shares. Each session plays the fixture's streams in order from its own first call, keyed by
-`request.correlation.session_id`, then gets the demo answer. So every new session behaves the same,
-also on a rerun against a running stack. `scripts/lib/compose.e2e.yaml` sets it to
-`tests/fixtures/llm_streams/e2e_session.yaml`: the first call breaks after text
-(`stream_interrupted`, retryable), the retry streams an answer with usage and a fake price.
+shares. Each session plays the fixture's streams and decisions in order from its own first call
+(each list in its own order), keyed by `request.correlation.session_id`, then gets the demo decision
+and answer. So every new session behaves the same, also on a rerun against a running stack.
+`scripts/lib/compose.e2e.yaml` sets it to `tests/fixtures/llm_streams/e2e_session.yaml`. Turn 1:
+the stream breaks after text (`stream_interrupted`, retryable), the retry streams an answer with
+usage and a fake price. Turn 2 (REA-38): the decision does not parse (`decision_invalid`), the retry
+moves on to `requirements_clarification` with a slow answer. Turn 3: a long answer for Stop, whose
+retry moves on to `capacity_estimation`.
 
 ## Where later milestones plug in
 

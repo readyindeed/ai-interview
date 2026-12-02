@@ -88,6 +88,47 @@ export interface SessionDetail {
   usage_totals: UsageTotals
 }
 
+// --- Interview phases and lifecycle (M02 D1, D2, D12) ---------------------------
+
+/** The six interview phases, in their fixed order, then `completed` (D1). */
+export type InterviewPhase =
+  | 'problem_introduction'
+  | 'requirements_clarification'
+  | 'capacity_estimation'
+  | 'high_level_design'
+  | 'deep_dive'
+  | 'tradeoffs_wrapup'
+
+export type Phase = InterviewPhase | 'completed'
+
+export type ExitReason =
+  'coverage_met' | 'candidate_request' | 'turn_limit' | 'early_finish'
+
+export interface PhaseView {
+  id: InterviewPhase
+  state: 'pending' | 'current' | 'done'
+  /** Why the phase ended; `null` while it has not ended. */
+  exit_reason: ExitReason | null
+}
+
+/**
+ * The committed state of a session (D12). The page shows only this: it never
+ * moves the stepper itself, so what it shows is always what the server stored.
+ */
+export interface SessionStateView {
+  status: 'active' | 'paused' | 'completed'
+  completion_kind: 'full' | 'early_finish' | null
+  current_phase: Phase
+  phases: PhaseView[]
+  phase_turn_count: number
+  phase_turn_limit: number | null
+  soft_target_s: number | null
+  active_elapsed_s: number
+  over_soft_target: boolean
+  /** Sent back with the next pause, resume or finish (D7). */
+  state_version: number
+}
+
 // The first status call imports LiteLLM on the backend to check model
 // capabilities, which can take a few seconds on a cold start.
 const PROVIDERS_TIMEOUT_MS = 20_000
@@ -154,6 +195,55 @@ export async function createSession(
 export async function getSession(id: string): Promise<SessionDetail> {
   const path = `/api/sessions/${encodeURIComponent(id)}`
   return object(path, await fetchJson(path)) as unknown as SessionDetail
+}
+
+export async function getSessionState(id: string): Promise<SessionStateView> {
+  const path = `/api/sessions/${encodeURIComponent(id)}/state`
+  return object(path, await fetchJson(path)) as unknown as SessionStateView
+}
+
+async function lifecycle(
+  id: string,
+  action: 'pause' | 'resume' | 'finish',
+  body: Record<string, unknown>,
+): Promise<SessionStateView> {
+  const path = `/api/sessions/${encodeURIComponent(id)}/${action}`
+  const answer = await sendJson('POST', path, body)
+  return object(path, answer) as unknown as SessionStateView
+}
+
+/**
+ * Pause, resume and finish send the `state_version` the page last saw. If the
+ * session changed in the meantime the backend answers 409 `state_conflict`
+ * (D7), and the page reloads the state instead of guessing.
+ */
+export function pauseSession(
+  id: string,
+  expectedStateVersion: number,
+): Promise<SessionStateView> {
+  return lifecycle(id, 'pause', {
+    expected_state_version: expectedStateVersion,
+  })
+}
+
+export function resumeSession(
+  id: string,
+  expectedStateVersion: number,
+): Promise<SessionStateView> {
+  return lifecycle(id, 'resume', {
+    expected_state_version: expectedStateVersion,
+  })
+}
+
+/** Early finish. `confirm: true` is required: the user confirmed it (D12). */
+export function finishSession(
+  id: string,
+  expectedStateVersion: number,
+): Promise<SessionStateView> {
+  return lifecycle(id, 'finish', {
+    expected_state_version: expectedStateVersion,
+    confirm: true,
+  })
 }
 
 export function turnPath(sessionId: string): string {
