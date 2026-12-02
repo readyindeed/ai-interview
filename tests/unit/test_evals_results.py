@@ -3,11 +3,13 @@
 import uuid
 from datetime import UTC, datetime
 from decimal import Decimal
+from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from app.interview.events import EventSequencer
 from evals.dataset import Case
-from evals.results import WITHHELD, _case, _summary
+from evals.experiment import REPO_ROOT
+from evals.results import WITHHELD, _case, _display_path, _posix_relative, _summary
 from evals.runners.baseline import CallRecord, CaseRun
 
 CASE = Case(id="c", category="first_message", description="d", candidate_message="Hi")
@@ -89,3 +91,33 @@ def test_a_leaked_canary_is_withheld_from_the_case_output() -> None:
         calls=(),
     )
     assert _case(run, [])["output"] == WITHHELD
+
+
+def test_a_dataset_path_is_stored_repo_relative_with_forward_slashes() -> None:
+    # Built from segments, so on Windows the native path uses backslashes (REA-115).
+    dataset = REPO_ROOT / "evals" / "datasets" / "workflow" / "baseline" / "dev" / "cases.jsonl"
+    assert _display_path(dataset) == "evals/datasets/workflow/baseline/dev/cases.jsonl"
+
+
+def test_a_path_outside_the_repository_also_uses_forward_slashes(tmp_path: Path) -> None:
+    dataset = tmp_path / "elsewhere" / "cases.jsonl"
+    stored = _display_path(dataset)
+    assert "\\" not in stored
+    assert stored.endswith("/elsewhere/cases.jsonl")
+
+
+def test_a_windows_path_is_stored_with_forward_slashes_on_any_os() -> None:
+    # PureWindowsPath uses backslashes on every OS, so this fails with str() on Linux CI too.
+    root = PureWindowsPath(r"C:\repo")
+    dataset = root / "evals" / "datasets" / "workflow" / "baseline" / "dev" / "cases.jsonl"
+    assert _posix_relative(dataset, root) == "evals/datasets/workflow/baseline/dev/cases.jsonl"
+
+
+def test_a_windows_path_outside_the_root_is_stored_with_forward_slashes() -> None:
+    dataset = PureWindowsPath(r"D:\elsewhere\cases.jsonl")
+    assert _posix_relative(dataset, PureWindowsPath(r"C:\repo")) == "D:/elsewhere/cases.jsonl"
+
+
+def test_a_posix_path_is_stored_unchanged() -> None:
+    root = PurePosixPath("/repo")
+    assert _posix_relative(root / "evals" / "cases.jsonl", root) == "evals/cases.jsonl"
