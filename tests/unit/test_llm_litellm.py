@@ -227,15 +227,17 @@ async def test_a_missing_or_blank_key_fails_before_any_call(
     with pytest.raises(LlmError) as raised:
         await _collect(provider.adapter(key).stream(provider.request()))
     assert raised.value.code == "provider_key_missing"
+    assert raised.value.before_call is True  # REA-113: the gateway records no attempt
     assert fake.calls == []
 
 
 async def test_the_common_loop_refuses_a_blank_key_too(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _install(monkeypatch, FakeLiteLLMStream([]))
-    with pytest.raises(LlmError, match="no API key"):
+    with pytest.raises(LlmError, match="no API key") as raised:
         await _collect(
             stream_completion(model="openai/x", request=_request(), api_key=" ", api_base="x")
         )
+    assert raised.value.before_call is True
     assert fake.calls == []
 
 
@@ -244,8 +246,9 @@ async def test_the_adapter_refuses_another_provider(
 ) -> None:
     other = BASETEN if provider is OPENAI else OPENAI
     fake = _install(monkeypatch, FakeLiteLLMStream([]))
-    with pytest.raises(ProviderMismatchError):
+    with pytest.raises(ProviderMismatchError) as raised:
         await _collect(provider.adapter().stream(other.request()))
+    assert raised.value.before_call is True
     assert fake.calls == []
 
 

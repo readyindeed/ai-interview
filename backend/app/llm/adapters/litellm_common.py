@@ -259,7 +259,9 @@ async def stream_completion(
 ) -> AsyncGenerator[AdapterStreamEvent]:
     """One streamed call. ``options`` are adapter-specific LiteLLM arguments."""
     if not api_key.strip():
-        raise _error("provider_key_missing")
+        raise AdapterError(
+            _MESSAGES["provider_key_missing"], code="provider_key_missing", before_call=True
+        )
     stream: Any = None
     try:
         stream = await litellm.acompletion(

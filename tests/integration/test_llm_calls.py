@@ -329,6 +329,72 @@ async def test_a_failed_turn_keeps_its_rows(sessionmaker: Maker, test_settings: 
     assert view["usage_totals"]["incomplete"] is True
 
 
+@dataclass
+class KeyDeletedGateways:
+    """REA-113: the first turn plays a fully measured fixture; later turns use the real
+    OpenAI adapter, which reads the app's credential store on every call. No network:
+    with the key deleted, the adapter refuses before LiteLLM is called."""
+
+    app: FastAPI | None = None
+    built: int = 0
+
+    def __call__(self, provider: str, model_config: ModelConfig, recorder: Any) -> LlmGateway:
+        from app.llm.adapters.openai import OpenAIAdapter
+
+        self.built += 1
+        adapter: Any
+        if self.built == 1:
+            measured = fixture("full_usage")
+            adapter = FakeLlmAdapter(provider, script=measured.script, pricing=measured.pricing)
+        else:
+            assert self.app is not None
+            adapter = OpenAIAdapter(key_provider=self.app.state.credentials.key_provider(provider))
+        return LlmGateway(
+            provider, adapter, model_config=model_config, recorder=recorder, sleep=_no_sleep
+        )
+
+
+async def test_a_deleted_key_writes_no_row_and_keeps_the_totals_complete(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """REA-113, decision 1a: a refusal before any call is not a provider attempt (D5)."""
+    settings = Settings(
+        database_url=test_settings.database_url, llm_adapter="litellm", openai_api_key=None
+    )
+    gateways = KeyDeletedGateways()
+    app, logs = app_with(settings, gateways)
+    gateways.app = app
+    key_url = "/api/settings/providers/openai/key"
+    async with serve(app) as client:
+        assert (
+            await client.put(key_url, json={"api_key": KEY_SENTINEL}, headers=MUTATION)
+        ).status_code == 204
+        session_id = await new_session(client)
+        first = parse_sse((await post_turn(client, session_id)).text)
+        assert (await client.delete(key_url, headers=MUTATION)).status_code == 204
+        second = parse_sse((await post_turn(client, session_id)).text)
+        view = (await client.get(f"/api/sessions/{session_id}")).json()
+
+    assert first[-1].event == "turn_completed"
+    assert second[-1].event == "error"
+    assert second[-1].payload["data"]["code"] == "provider_key_missing"
+    assert second[-1].payload["data"]["user_action"] == "configure_key"
+    assert [e.event for e in second if e.event == "usage_updated"] == []
+    assert [t["status"] for t in view["turns"]] == ["completed", "failed"]
+    assert view["turns"][1]["error_code"] == "provider_key_missing"
+
+    rows = await rows_of(sessionmaker, session_id)
+    assert [(r.status, r.adapter) for r in rows] == [("succeeded", "fake")]
+    assert view["usage_totals"]["incomplete"] is False
+    assert view["usage_totals"]["input_tokens"] == 1000
+
+    (refused,) = log_events(logs, "llm_call_refused")
+    assert refused["error_code"] == "provider_key_missing"
+    assert refused["session_id"] == str(session_id)
+    assert refused["turn_id"] == view["turns"][1]["id"]
+    assert KEY_SENTINEL not in logs.getvalue()
+
+
 async def test_a_cancelled_turn_keeps_its_row_with_the_usage_that_arrived(
     sessionmaker: Maker, test_settings: Settings
 ) -> None:

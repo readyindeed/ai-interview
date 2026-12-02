@@ -59,7 +59,9 @@ class OpenAIAdapter:
         key = self._key_provider()
         if key is None or not key.strip():
             raise AdapterError(
-                "no API key is configured for this provider", code="provider_key_missing"
+                "no API key is configured for this provider",
+                code="provider_key_missing",
+                before_call=True,
             )
         async with aclosing(
             stream_completion(
