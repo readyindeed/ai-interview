@@ -46,7 +46,7 @@ Each check returns `pass`, `fail` or `n/a`. An `n/a` is never a pass, and it nev
 | `schema_valid` | The decision parsed. For an invalid-output case: `decision_invalid` and no response call | n/a: no structured decision |
 | `intent_match` | Parsed intent = expected | n/a |
 | `action_match` | Action after the guards = expected | n/a |
-| `transition_valid` | Committed `phase_changed` = expected (or none), and only to the next phase | n/a: no phase mechanism |
+| `transition_valid` | Committed `phase_changed` = expected (or none), and only to the next phase. A turn that failed after the guard is checked on the guard's approved advance (`source = approved`), and only `turn_completed` reports the failure (REA-45 review) | n/a: no phase mechanism |
 | `guard_override_rate` | A metric: action changed, brief replaced, other changes. Always passes when it applies | n/a: no guard |
 | `turn_completed` | The turn committed a reply | The turn committed a reply |
 
@@ -127,7 +127,7 @@ The 16 REA-27 cases gained a fake decision and `expected_transition: null`.
 | Item | Value |
 |---|---|
 | Workflows | `baseline-single-pass@1` (prompt `baseline/interviewer@1`), `decision-first@2` (prompts `decision@2+response@2+rules@2+phase@1`; the first live run used `decision-first@1`) |
-| Provider / model | `baseten` / `deepseek-ai/DeepSeek-V4.1-Flash-1017` for both arms; `max_output_tokens` 1024; Baseten's default reasoning for `decision` and `response` (D11) |
+| Provider / model | `baseten` / `deepseek-ai/DeepSeek-V4.1-Flash-1017` for both arms; `max_output_tokens` 1024. Reasoning is **not** the same in both arms (D11 runtime table): single-pass runs task `baseline_response`, which sends `reasoning_effort="none"`; decision-first runs `decision` and `response` with Baseten's default reasoning. The result files record both arms as `"runtime"`. Part of the latency and token gap below may come from this setting, not from the workflow (REA-121) |
 | Scenario | `url-shortener` v2, content hash `88818e2d…c905e6fb` |
 | Dev dataset | 30 cases. sha256 `f92aeb03…eaaef5c197` for the first live run; `da2ff7a0…94c4107e` after `fake_only` was added (no other change) |
 | App / LiteLLM / Python | 0.1.0 / 1.111.0 / CPython 3.14.10, Windows 11 (one machine) |

@@ -295,16 +295,33 @@ changes.
 
 ## 8. Guards (D4)
 
-`guard(decision, state, snapshot, now) -> (ApprovedAction, guard_adjustments)`: a pure function.
+`guard(decision, state, snapshot) -> GuardResult(approved, adjustments)`
+(`backend/app/interview/domain/guards.py`): a pure function. It takes no clock (confirmed
+2026-12-02, REA-19): the guard never looks at time, and soft targets never close anything (§4).
 Every change the guard makes is recorded as `{rule, original, applied}`. `original` and `applied` are
-JSON values: an action name, a status, an item id or `null`.
+strings or `null`:
+
+| Rule | `original` | `applied` |
+|---|---|---|
+| `untrusted_intent_coverage`, `unknown_item`, `coverage_regression` | the update's item id | `null` |
+| `invalid_evidence` | the dropped message id | `null` |
+| `met_without_evidence` | `met` | `partial` |
+| `unknown_focus_item` | the unknown item id | `null` |
+| step C rules (`turn_limit`, `move_on_request`, …) | the proposed action | the approved action |
+| step D rules (`…_brief`) | the model's brief | the fixed brief |
+
+These are the conventions that the REA-19 amendment in M02 Technical Decisions calls "the REA-17
+comment table"; they were first written as open item 3 in the PR #28 description, not on the issue. `met_without_evidence` and
+`invalid_evidence` do not record which item they belong to; with several
+updates in one decision the item is not recoverable from the adjustment alone.
 
 ### Inputs
 
 - the parsed `InterviewDecision`;
-- the domain state: `current_phase`, `phase_turn_count`, `domain_state`, the effective limits and
-  `over_soft_target`;
-- the scenario snapshot: the current phase's checklist and hints;
+- the domain state (`GuardState`): `current_phase`, `phase_turn_count` and `domain_state`. The guard
+  reads the effective turn limit from the snapshot's phase configuration itself (§4). It does not use
+  `over_soft_target` or any elapsed time;
+- the scenario snapshot: the current phase's checklist, limits and hints;
 - the ids of this session's **candidate messages in the current phase that the decision sees**. A
   message is in the current phase when its turn's `phase_at_start` equals `current_phase`. Only
   messages of completed turns and this turn's own candidate message count (approved 2026-12-02,
@@ -416,7 +433,7 @@ D4 names `ApprovedAction` but not its fields:
 | `coverage_updates` | list of `CoverageUpdate` | the updates that survived A |
 | `hint_id`, `hint_text` | string or `null` | set only for `give_hint`, copied from the snapshot |
 | `focus_item_id` | string or `null` | after B |
-| `response_brief` | string | the decision's brief, unchanged, or `UNTRUSTED_BRIEF` after rule D |
+| `response_brief` | string | the decision's brief, unchanged, or after step D the fixed `UNTRUSTED_BRIEF` or `ACTION_BRIEF` |
 
 `turns.decision` (JSONB, D6) stores the decision, the `ApprovedAction` and the adjustments together.
 
@@ -497,6 +514,11 @@ turn_started → decision_started? → response_started? → message_delta* → 
 - `EventSequencer` enforces the order (REA-23): `phase_changed`, `session_state` and `turn_completed`
   are refused until the runner marks the commit, `error` is refused after it, and no event follows
   a terminal event.
+- The order above is the order on the stream, not the order of database writes (REA-23 code review,
+  2026-12-02). The graph runs in its own task and queues its events, so the commit can already be
+  visible in the database while earlier events (`usage_updated`, a late `message_delta`) are still on
+  their way to the client. D11 allows this: only the post-commit events promise anything about the
+  commit.
 
 ## 11. REST (D12)
 
@@ -585,6 +607,11 @@ D6 and D7 are not repeated here. In short:
   loses in normal use. It is the last line of defence against a concurrent writer (D7); the
   integration test simulates one (approved 2026-12-02, REA-23).
 - `turns.workflow_version = decision-first@2` (`@1` before REA-45; `@2` adds the guard's step D rows 2 and 3).
+- The guarded record lives in memory until the commit (REA-45 review, 2026-12-02). The graph's
+  `guard` node puts it in `TurnOutcome.decided` (`workflow/turn_graph.py`), and `commit` stores that
+  same object. `run_turn(..., outcome=...)` lets the eval runner read the decision and the guard
+  result of a turn that failed later; the API passes no `outcome`, so a failed turn still stores
+  nothing (D6).
 
 ## 13. Proposals and open questions
 
@@ -655,6 +682,33 @@ immunity or cheating prevention.
   editing the old one. REA-27 added `shared/rules.v2.md`, `decision/decision.v2.md` and
   `response/response.v2.md`; the phase files stay v1. A call records e.g.
   `decision@2+rules@2+phase.deep_dive@1`. The v1 files stay for the rows that name them.
+  In code the phase files share one version number (`FILE_VERSIONS["phase"]` in
+  `workflow/prompts.py`): all twelve files under `decision/phases/` and `response/phases/` use the
+  same `v<n>`. A new version of one phase file therefore means a new version of all twelve, or the
+  recorded version stops naming the exact text sent (noted in the M02 review, REA-120).
 - **Evals.** Ten injection and six off-topic cases in
   `evals/datasets/component/decision/dev/cases.jsonl` (`DecisionCase` in `evals/dataset.py`). T08
   (REA-45) runs them; live results are pending approval.
+
+## 15. Client behaviour (REA-38)
+
+Decisions taken in REA-38 (T07) and recorded on that issue on 2026-12-02. The backend contract above
+is unchanged by them.
+
+- **The stepper moves only on `session_state`.** `phase_changed` only shows a notice; the stepper and
+  the controls follow the `SessionStateView` that comes after the commit (§10).
+- **Soft-target notice by polling** (decided by the user in review). While the session is `active`
+  and no turn runs, the client calls `GET /state` every 30 s (`STATE_POLL_MS` in
+  `frontend/src/components/ChatView.tsx`). A generation counter drops an answer that arrives after a
+  newer state. 30 s is not measured; adjust it if the notice feels late.
+- **Outdated sessions** (snapshot version 1, §5). `GET /state` answers 409 `session_outdated`; the UI
+  shows the transcript read-only with the backend's message and hides the stepper and the controls.
+- **Finish confirmation** is an inline `role="dialog"` panel, not a modal. It has no focus trap yet
+  (no UI kit, and jsdom has no `showModal`); revisit in UX polish.
+- **Completed view.** It shows `completion_kind` and each phase's `exit_reason`, states that
+  completion is not a score, and keeps the report button disabled (no report route in M02). Labels
+  of unmet items are not shown: that needs a `SessionStateView` change (candidate follow-up REA-88).
+- **The E2E fixture is shared and ordered.** `tests/fixtures/llm_streams/e2e_session.yaml` is played
+  from its start for every session. Every E2E spec that sends turns walks the same sequence, so a new
+  keyless flow (M04, M07, M08) appends turns and never reorders them. The invalid-output eval cases
+  keep their own fake data and do not reuse this fixture.
