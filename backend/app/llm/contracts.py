@@ -154,11 +154,21 @@ class StructuredResult(_Contract):
     """What an adapter returns for a structured call: the answer's raw text, not parsed.
 
     ``usage`` is as the provider reported it, ``None`` when it reported none (D13).
+
+    Why the answer ended (REA-122), so the gateway can tell a cut-off or
+    refused answer from one that does not match the schema:
+
+    * ``finish_reason``: the provider's, mapped as for a stream; ``None`` when
+      the provider sent none.
+    * ``refused``: the model refused (OpenAI strict mode sets ``message.refusal``
+      instead of ``content``). Only the fact is kept, never the refusal text.
     """
 
     content: str
     usage: Usage | None = None
     model_reported: str | None = None
+    finish_reason: FinishReason | None = None
+    refused: bool = False
 
 
 # --- Attempt metadata (persisted by M01-T06) -----------------------------------

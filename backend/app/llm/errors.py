@@ -41,6 +41,10 @@ type ErrorCode = Literal[
     # M02 D9: the structured call.
     "decision_invalid",
     "model_capability_missing",
+    # REA-122: why a structured decision or a streamed reply ended early.
+    "decision_truncated",
+    "decision_refused",
+    "response_truncated",
 ]
 type UserAction = Literal[
     "configure_key", "check_provider_account", "edit_input", "retry", "wait_and_retry", "none"
@@ -67,6 +71,16 @@ ERROR_TABLE: dict[ErrorCode, tuple[bool, UserAction]] = {
     # frozen (D11), so only a new session with another model helps: "none" here,
     # the message says so (D9's "choose another model").
     "model_capability_missing": (False, "none"),
+    # REA-122 (approved 2026-12-03). A provider filter on either call is the
+    # existing ``content_policy``. None of these is retried automatically.
+    # The answer hit the output limit (``finish_reason = length``) before it was
+    # complete JSON. A retry may come out shorter.
+    "decision_truncated": (True, "retry"),
+    # The model refused to answer (``message.refusal``). The same input would
+    # most likely be refused again.
+    "decision_refused": (False, "edit_input"),
+    # The streamed reply hit the output limit. Never committed; the user may retry.
+    "response_truncated": (True, "retry"),
 }
 if set(ERROR_TABLE) != set(get_args(ErrorCode.__value__)):  # every code has exactly one row
     raise RuntimeError("ERROR_TABLE and ErrorCode disagree")

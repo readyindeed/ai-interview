@@ -204,6 +204,82 @@ async def test_an_error_after_the_first_delta_is_stream_interrupted_and_not_retr
     assert len(adapter.requests) == 1
 
 
+# --- A stream that ends cut off or filtered (REA-122) --------------------------------
+
+
+def _ending(reason: str, *texts: str, usage: Usage | None = None) -> FakeStream:
+    steps: list[TextDelta | UsageReport | StreamEnd] = [TextDelta(text=t) for t in texts]
+    if usage is not None:
+        steps.append(UsageReport(usage=usage))
+    steps.append(StreamEnd(finish_reason=reason, model_reported="fake-model"))  # type: ignore[arg-type]
+    return FakeStream(tuple(steps))
+
+
+@pytest.mark.parametrize(
+    ("reason", "code", "retryable", "user_action"),
+    [
+        ("length", "response_truncated", True, "retry"),
+        ("content_filter", "content_policy", False, "edit_input"),
+    ],
+    ids=["length", "content_filter"],
+)
+async def test_a_stream_that_ends_cut_off_or_filtered_fails_with_its_own_code(
+    reason: str, code: str, retryable: bool, user_action: str
+) -> None:
+    usage = Usage(input_tokens=5, output_tokens=1024, total_tokens=1029)
+    adapter = FakeLlmAdapter(
+        "openai", script=[_ending(reason, "Half an ans", usage=usage), FakeStream.ok("never")]
+    )
+    records: list[AttemptRecord] = []
+    clock = Clock()
+    gateway = make_gateway(adapter, records=records, clock=clock)
+    seen: list[LlmStreamEvent] = []
+    with pytest.raises(LlmError) as raised:
+        async for event in gateway.stream(request_for(gateway)):
+            seen.append(event)
+    error = raised.value
+    # Its own code, not ``stream_interrupted``: the provider ended the stream on purpose.
+    assert (error.code, error.retryable, error.user_action) == (code, retryable, user_action)
+    assert not error.transient
+    assert "Half an ans" not in str(error)
+    # The text and the usage passed through; no ``StreamEnd``: the call did not succeed.
+    assert seen == [TextDelta(text="Half an ans"), UsageReport(usage=usage)]
+    assert len(adapter.requests) == 1, "no automatic retry"
+    assert clock.sleeps == []
+    (record,) = records
+    assert (record.status, record.error_code, record.usage) == ("failed", code, usage)
+    assert record.model_reported == "fake-model"
+
+
+async def test_a_stream_cut_off_before_any_text_is_response_truncated() -> None:
+    """Reasoning used up the whole budget: no text at all, still not retried."""
+    adapter = FakeLlmAdapter("openai", script=[_ending("length"), FakeStream.ok("never")])
+    records: list[AttemptRecord] = []
+    gateway = make_gateway(adapter, records=records)
+    with pytest.raises(LlmError) as raised:
+        await collect(gateway)
+    assert raised.value.code == "response_truncated"
+    assert len(adapter.requests) == 1
+    assert [(r.status, r.error_code) for r in records] == [("failed", "response_truncated")]
+
+
+@pytest.mark.parametrize("reason", ["stop", "other"])
+async def test_a_stream_that_ends_normally_or_for_an_unknown_reason_succeeds(reason: str) -> None:
+    adapter = FakeLlmAdapter("openai", script=[_ending(reason, "Done.")])
+    events = await collect(make_gateway(adapter))
+    assert events[-1] == StreamEnd(finish_reason=reason, model_reported="fake-model")  # type: ignore[arg-type]
+
+
+async def test_a_content_policy_error_raised_mid_stream_keeps_its_code() -> None:
+    """A provider that refuses mid-stream (an error, not a finish reason) also
+    keeps ``content_policy``: retrying the same content would not help."""
+    refused = AdapterError("refused", code="content_policy")
+    adapter = FakeLlmAdapter("openai", script=[FakeStream((TextDelta(text="Hm"), refused))])
+    with pytest.raises(LlmError) as raised:
+        await collect(make_gateway(adapter))
+    assert raised.value.code == "content_policy"
+
+
 async def test_an_unexpected_adapter_exception_becomes_a_safe_internal_error() -> None:
     class Broken(FakeLlmAdapter):
         async def stream(self, request: LlmRequest) -> AsyncIterator[LlmStreamEvent]:

@@ -26,7 +26,7 @@ from app.interview.workflow.turn_graph import (
     TurnOutcome,
     run_graph,
 )
-from app.llm.contracts import AttemptRecord, Correlation, ModelConfig, TextDelta
+from app.llm.contracts import AttemptRecord, Correlation, ModelConfig, StreamEnd, TextDelta
 from app.llm.errors import AdapterError, LlmError
 from app.llm.fake import FakeLlmAdapter, FakePause, FakeStream, FakeStructured
 from app.llm.gateway import LlmGateway
@@ -214,6 +214,49 @@ async def test_a_response_failure_commits_nothing() -> None:
     with pytest.raises(LlmError) as raised:
         await harness.run()
     assert raised.value.code == "stream_interrupted"
+    assert harness.committed == []
+
+
+@pytest.mark.parametrize(
+    ("reason", "code"),
+    [("length", "response_truncated"), ("content_filter", "content_policy")],
+    ids=["length", "content_filter"],
+)
+async def test_a_reply_cut_off_or_filtered_commits_nothing(reason: str, code: str) -> None:
+    """REA-122: a reply the provider ended early is not a completed turn. The
+    user saw part of it, and Retry (by hand) is the way on; no call is added."""
+    cut = FakeStream(
+        (TextDelta(text="Half a "), StreamEnd(finish_reason=reason, model_reported="m"))  # type: ignore[arg-type]
+    )
+    harness = Harness(fake(FakeStructured.of(decision()), streams=[cut, FakeStream.ok("never")]))
+    with pytest.raises(LlmError) as raised:
+        await harness.run()
+    assert raised.value.code == code
+    assert harness.committed == []
+    assert len(harness.adapter.requests) == 1
+    assert [(r.task, r.status, r.error_code) for r in harness.records] == [
+        ("decision", "succeeded", None),
+        ("response", "failed", code),
+    ]
+
+
+@pytest.mark.parametrize(
+    ("answer", "code"),
+    [
+        (FakeStructured('{"intent": "ans', finish_reason="length"), "decision_truncated"),
+        (FakeStructured("", refused=True), "decision_refused"),
+        (FakeStructured('{"intent": "ans', finish_reason="content_filter"), "content_policy"),
+    ],
+    ids=["length", "refused", "content_filter"],
+)
+async def test_a_decision_that_failed_for_a_known_cause_makes_no_response_call(
+    answer: FakeStructured, code: str
+) -> None:
+    harness = Harness(fake(answer))
+    with pytest.raises(LlmError) as raised:
+        await harness.run()
+    assert raised.value.code == code
+    assert harness.adapter.requests == ()
     assert harness.committed == []
 
 

@@ -60,7 +60,15 @@ loopback test counts the HTTP requests to prove one call is one request.
 - **When:** only for transient errors (`provider_rate_limited`, `provider_unavailable`, and
   `provider_timeout` when the provider SDK raised it, for example a connect timeout) and only **before
   the first `TextDelta`**. After text has reached the caller, any error becomes `stream_interrupted`
-  and is not retried: a retry would repeat text the user already saw.
+  and is not retried: a retry would repeat text the user already saw. Three codes keep their own
+  name after text: `provider_timeout` (REA-113), and `response_truncated` and `content_policy` for a
+  stream the provider ended on purpose (REA-122, below).
+- **A stream that ends early (REA-122, approved 2026-12-03).** `StreamEnd.finish_reason = length`
+  fails the attempt with `response_truncated` (retryable by the user); `content_filter` with
+  `content_policy` (not retryable, `edit_input`). No `StreamEnd` is passed on, so the caller treats
+  the call as failed and commits nothing. Neither is retried automatically. This applies to every
+  stream: the M02 response, the M01 baseline and the eval response arms. `other` (for example
+  `tool_calls`, which no call asks for) still ends normally.
 - **How long:** at most 2 retries. Full jitter: retry *n* waits a random time in
   `[0, min(8 s, 1 s · 2^(n-1))]`. A provider `Retry-After` replaces it, capped at 20 s. No retry
   starts if it would end more than 30 s after the first attempt.
@@ -99,9 +107,21 @@ these APIs (architecture: no resumable token stream).
    pre-call refusals without a record. One limit covers the whole call, `Timeouts.structured_seconds`
    = 45 s (decided on 2026-12-02): a non-streamed answer has no first chunk to wait for separately. A
    timeout is not retried automatically (REA-113).
-4. **Parsing** happens in the gateway, never in the adapter: text that does not parse into `schema`
-   fails the attempt with `decision_invalid` (retryable by the user). There is no repair call. The
-   attempt keeps its usage: the provider answered and was paid.
+4. **Parsing** happens in the gateway, never in the adapter. The adapter returns the raw text, the
+   provider's `finish_reason` and whether the model refused (`message.refusal`; the refusal text is
+   not kept). The gateway checks, in this order (REA-122, approved 2026-12-03):
+
+   | Answer | Code | Retryable | User action |
+   |---|---|---|---|
+   | refused | `decision_refused` | no | `edit_input` |
+   | `finish_reason = content_filter`, even if it parses | `content_policy` | no | `edit_input` |
+   | does not parse, `finish_reason = length` | `decision_truncated` | yes | `retry` |
+   | does not parse, any other or no finish reason | `decision_invalid` | yes | `retry` |
+
+   An answer that parses at `length` is used: its last token closed the JSON. There is no repair
+   call and no automatic retry. The attempt keeps its usage (the provider answered and was paid),
+   and the code is its `llm_calls.error_code` and the `error_code` of its `llm_call_finished` log
+   line. None of them quotes the model's output.
 
 **Usage of a non-streamed response (D13).** litellm 1.111.0 puts `0/0/0` usage in place of usage the
 provider did not send. A request always has input, so an all-zero count is reported as unknown; a

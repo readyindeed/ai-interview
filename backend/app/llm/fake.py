@@ -31,7 +31,8 @@ every turn. It reports no usage: unknown, never invented.
 script, separate from the stream script: a decision-first turn makes one
 structured call and one stream, and each list is read in its own order. An
 entry is a ``FakeStructured`` (the answer's raw text, so a test can script
-output that does not parse) or an ``LlmError``. ``structured_support`` is what
+output that does not parse, plus how it ended: ``finish_reason`` and ``refused``,
+REA-122) or an ``LlmError``. ``structured_support`` is what
 ``structured_output_support`` answers, ``supported`` by default. The demo
 decision (``DEMO_DECISION_JSON``, synthetic) answers once a book's ``decisions``
 run out, so fake mode can run a decision-first turn without a fixture.
@@ -132,6 +133,10 @@ class FakeStructured:
     usage: Usage | None = None
     model_reported: str | None = "fake-model"
     pause: float = 0.0
+    # REA-122: how the answer ended. ``length`` or ``content_filter`` script a
+    # cut-off or filtered answer; ``refused`` an OpenAI strict-mode refusal.
+    finish_reason: FinishReason | None = "stop"
+    refused: bool = False
 
     @classmethod
     def of(cls, answer: BaseModel, *, usage: Usage | None = None) -> FakeStructured:
@@ -273,7 +278,11 @@ class FakeLlmAdapter:
         if entry.pause:
             await asyncio.sleep(entry.pause)
         return StructuredResult(
-            content=entry.content, usage=entry.usage, model_reported=entry.model_reported
+            content=entry.content,
+            usage=entry.usage,
+            model_reported=entry.model_reported,
+            finish_reason=entry.finish_reason,
+            refused=entry.refused,
         )
 
     def fits_context(self, request: LlmRequest) -> bool | None:
@@ -390,6 +399,9 @@ class _DecisionSpec(_Fixture):
     error: _ErrorSpec | None = None
     usage: Usage | None = None
     pause: Annotated[float, Field(ge=0)] = 0.0
+    # REA-122: a cut-off, filtered or refused answer.
+    finish_reason: FinishReason = "stop"
+    refused: bool = False
 
     def build(self) -> StructuredEntry:
         given = [v for v in (self.json_answer, self.content, self.error) if v is not None]
@@ -398,7 +410,13 @@ class _DecisionSpec(_Fixture):
         if self.error is not None:
             return self.error.build()
         content = self.content if self.content is not None else json.dumps(self.json_answer)
-        return FakeStructured(content, usage=self.usage, pause=self.pause)
+        return FakeStructured(
+            content,
+            usage=self.usage,
+            pause=self.pause,
+            finish_reason=self.finish_reason,
+            refused=self.refused,
+        )
 
 
 class _PricingSpec(_Fixture):

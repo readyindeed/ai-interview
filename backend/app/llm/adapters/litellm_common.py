@@ -321,7 +321,8 @@ async def complete_structured(
     api_base: str,
     options: Mapping[str, Any] | None = None,
 ) -> StructuredResult:
-    """One non-streamed call with a strict JSON schema (M02 D9). Returns the raw text.
+    """One non-streamed call with a strict JSON schema (M02 D9). Returns the raw
+    text, plus the finish reason and whether the model refused (REA-122).
 
     The same rules as ``stream_completion``: retries off, an explicit key and
     base, a blank key refused before the call, mapped errors with fixed messages.
@@ -360,11 +361,20 @@ async def complete_structured(
     except Exception as exc:
         raise map_exception(exc) from None
     choices = _get(response, "choices") or []
-    content = _get(_get(choices[0], "message"), "content") if choices else None
+    choice = choices[0] if choices else None
+    message = _get(choice, "message")
+    content = _get(message, "content")
+    # REA-122: why the answer ended. LiteLLM 1.111.0 keeps OpenAI's
+    # ``message.refusal`` and the provider's ``finish_reason`` on a non-streamed
+    # response (a loopback test pins both). The refusal text is never kept.
+    refusal = _get(message, "refusal")
+    finish = _get(choice, "finish_reason")
     return StructuredResult(
         content=content if isinstance(content, str) else "",
         usage=_reported_usage(_get(response, "usage")),
         model_reported=_hidden_model(response),
+        finish_reason=_FINISH_REASONS.get(finish, "other") if isinstance(finish, str) else None,
+        refused=isinstance(refusal, str) and bool(refusal.strip()),
     )
 
 
