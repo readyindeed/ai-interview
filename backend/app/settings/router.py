@@ -11,7 +11,6 @@ CSRF checks before they get here. The request body is never logged.
 """
 
 import asyncio
-import re
 
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import JSONResponse
@@ -22,12 +21,9 @@ from app.config import Settings
 from app.llm.contracts import CapabilityStatus, ModelConfig
 from app.llm.gateway import model_capability
 from app.settings.credentials import PROVIDERS, CredentialStore, KeySource
+from app.settings.key_format import API_KEY_FORMAT_RULE, is_valid_api_key
 
 router = APIRouter(tags=["settings"])
-
-# Printable ASCII without the space (0x21-0x7E), 20 to 512 characters. A format
-# check only: whether the provider accepts the key is not known until a call.
-_KEY_FORMAT = re.compile(r"[\x21-\x7e]{20,512}")
 
 
 class ProviderModels(BaseModel):
@@ -95,11 +91,9 @@ async def list_providers(request: Request) -> list[ProviderStatus]:
 async def put_provider_key(provider: str, body: KeyBody, request: Request) -> Response:
     if provider not in PROVIDERS:
         return _unknown_provider()
-    if not _KEY_FORMAT.fullmatch(body.api_key):
+    if not is_valid_api_key(body.api_key):
         return error_response(
-            422,
-            "invalid_api_key_format",
-            "The API key must be 20 to 512 printable ASCII characters without spaces.",
+            422, "invalid_api_key_format", f"The API key must be {API_KEY_FORMAT_RULE}."
         )
     _credentials(request).set_memory_key(provider, body.api_key)
     return Response(status_code=204)
