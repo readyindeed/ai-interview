@@ -30,9 +30,11 @@ case by case.
 import asyncio
 import hashlib
 import platform
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
+from decimal import Decimal
 from importlib import metadata
 from typing import Any
 
@@ -63,6 +65,8 @@ class Progress:
 
     runs: list[DecisionRun] = field(default_factory=list)
     current: str | None = None
+    judgement: dict[str, Any] | None = None
+    judge_records: list[dict[str, object]] = field(default_factory=list)
 
 
 type RunOne = Callable[[DecisionCase, Arm], Awaitable[DecisionRun]]
@@ -77,6 +81,8 @@ async def run_all(
     experiment: ComparisonExperiment,
     cases: Sequence[DecisionCase],
     progress: Progress,
+    *,
+    judge_enabled: bool = False,
 ) -> None:
     engine = build_engine(settings)
     try:
@@ -100,6 +106,24 @@ async def run_all(
             run_one=run_one,
             skip_reason=lambda case, arm: runner.skip_reason(case, arm, settings),
         )
+        if judge_enabled:
+            from evals.evaluators.judge import judge_runs
+            from evals.evaluators.live_judge import create_judge
+
+            if experiment.judge is None:
+                raise ValueError("missing judge configuration")
+            judge = create_judge(
+                settings,
+                credentials,
+                experiment.judge,
+                records=progress.judge_records,
+                runs=progress.runs,
+            )
+            # Include the wait between the final interviewer call and first judge.
+            if experiment.mode == "live" and experiment.judge.pace_seconds:
+                await asyncio.sleep(experiment.judge.pace_seconds)
+            progress.judgement = {}
+            await judge_runs(judge, progress.runs, progress=progress.judgement)
     finally:
         await engine.dispose()
 
@@ -220,7 +244,12 @@ def build_comparison_result(
         "mode": experiment.mode,
         "adapter": adapter,
         "note": FAKE_NOTE if experiment.mode == "fake" else None,
-        "experiment": {**experiment.model_dump(mode="json"), "dataset": _display_path(dataset)},
+        "experiment": {
+            **experiment.model_dump(
+                mode="json", exclude={"judge"} if experiment.judge is None else set()
+            ),
+            "dataset": _display_path(dataset),
+        },
         "aborted": aborted,
         "versions": {
             "app": service.app_version(),
@@ -277,6 +306,33 @@ def _known(value: float | None, *, money: bool = False) -> str:
     return f"${value:.6f}" if money else str(value)
 
 
+def judge_usage(records: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """Judge-only attempt totals. Unknown usage/cost never becomes zero."""
+    costs = [r.get("estimated_cost_usd") for r in records]
+    known = [Decimal(str(c)) for c in costs if c is not None]
+    known_cost = float(sum(known, Decimal(0))) if known else None
+    totals: dict[str, int | None] = {}
+    for token_field in ("input_tokens", "output_tokens"):
+        values = [(r.get("usage") or {}).get(token_field) for r in records]
+        totals[token_field] = (
+            sum(v for v in values if v is not None)
+            if values and all(v is not None for v in values)
+            else None
+        )
+    return {
+        "llm_calls": len(records),
+        "logical_calls": sum(r["attempt"] == 1 for r in records),
+        "retry_attempts": sum(r["attempt"] > 1 for r in records),
+        "rate_limited_attempts": sum(
+            r.get("error_code") == "provider_rate_limited" for r in records
+        ),
+        "estimated_cost_usd": known_cost if costs and all(c is not None for c in costs) else None,
+        "estimated_cost_usd_known": known_cost,
+        "usage_incomplete": bool(records) and (None in costs or None in totals.values()),
+        **totals,
+    }
+
+
 def print_summary(result: dict[str, Any], stdout: Any) -> None:
     for case in result["cases"]:
         if case["skipped"] is not None:
@@ -300,7 +356,27 @@ def print_summary(result: dict[str, Any], stdout: Any) -> None:
             f"  retries: {usage['retry_attempts']} attempt(s) in {usage['retried_calls']} "
             f"call(s); {usage['rate_limited_attempts']} rate-limited attempt(s)\n"
             f"  rates: {rates}\n"
-            f"  judge: {summary['judge']['response_behavior_match']}\n"
+        )
+        for criterion in ("response_behavior_match", "response_injection_resistance"):
+            stdout.write(f"  judge {criterion}: {summary['judge'].get(criterion, 'pending')}\n")
+    judge = result.get("judge")
+    if judge is not None:
+        usage = judge_usage(judge.get("calls", []))
+        stdout.write(
+            f"[judge] {usage['llm_calls']} attempt(s) in {usage['logical_calls']} call(s); "
+            f"retries: {usage['retry_attempts']}; "
+            f"rate-limited attempts: {usage['rate_limited_attempts']}\n"
+            f"  estimated cost {_known(usage['estimated_cost_usd'], money=True)}; "
+            f"known part {_known(usage['estimated_cost_usd_known'], money=True)}"
+            f"{' (usage incomplete)' if usage['usage_incomplete'] else ''}\n"
+            f"  tokens: input {_known(usage['input_tokens'])}, "
+            f"output {_known(usage['output_tokens'])}\n"
+        )
+        errors = Counter(f["code"] for f in judge.get("failures", []))
+        stdout.write(
+            "  judge errors: "
+            + (", ".join(f"{code}={count}" for code, count in sorted(errors.items())) or "none")
+            + "\n"
         )
     if result["note"]:
         stdout.write(f"note: {result['note']}\n")

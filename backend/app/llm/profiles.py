@@ -13,6 +13,7 @@ TASK_PROFILES: dict[Task, Profile] = {
     # M02 D8: the structured decision is a small, fast call; the reply is Balanced.
     "decision": "fast",
     "response": "balanced",
+    "judge": "quality",
 }
 
 

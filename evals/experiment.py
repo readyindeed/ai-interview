@@ -134,6 +134,17 @@ class Arm(BaseModel):
         return self
 
 
+class JudgeConfig(BaseModel):
+    """Explicit eval-only selection; never inherited from the interview provider."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+    provider: Literal["baseten"]
+    model: Literal["zai-org/GLM-5.3-Flash"]
+    max_calls: int = Field(ge=1)
+    max_output_tokens: int = Field(default=1024, ge=1)
+    pace_seconds: float = Field(default=4, ge=0, le=60)
+
+
 class ComparisonExperiment(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -144,6 +155,7 @@ class ComparisonExperiment(BaseModel):
     dataset: str = Field(min_length=1)
     mode: Mode
     arms: tuple[Arm, ...] = Field(min_length=1)
+    judge: JudgeConfig | None = None
     # Only these case ids, in this order (``None``: every case of the dataset).
     cases: tuple[str, ...] | None = Field(default=None, min_length=1)
     # Seconds to wait between two runs that call the provider (REA-119); 0: none.
@@ -160,6 +172,10 @@ class ComparisonExperiment(BaseModel):
     def _arms(self) -> Self:
         if self.pace_seconds and self.mode != "live":
             raise ValueError("pace_seconds is for live runs: a fake run calls no provider")
+        if self.judge is not None:
+            approved = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
+            if self.dataset_path.resolve() != approved.resolve():
+                raise ValueError("judge is restricted to the curated decision dev dataset")
         ids = [arm.id for arm in self.arms]
         if len(set(ids)) != len(ids):
             raise ValueError("arm ids must be unique")
