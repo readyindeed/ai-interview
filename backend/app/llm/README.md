@@ -18,7 +18,7 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 | `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
 | `usage.py` | `estimate_cost(usage, pricing)`: the D13 cost rule (REA-74) | no, used by the gateway |
 | `structured.py` | `strict_json_schema(model)`: a Pydantic model as a strict JSON schema, `$ref` inlined (M02 D9) | no, used by the gateway |
-| `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109); `ensure_offline_env()` applies it once per process | no |
+| `offline.py` | D10 offline environment and the verified tiktoken cache (REA-109); `ensure_offline_env()` applies it once per process. It includes `LITELLM_MODE=PRODUCTION` (REA-112, D10 amendment of 2026-12-02), which stops LiteLLM's import-time `load_dotenv()` from reading the repository `.env`; `tests/unit/test_llm_dotenv.py` guards it | no |
 | `adapters/litellm_common.py` | The only `import litellm`: streaming loop, exception mapping, capability check, context fit (`token_counter` estimate + `max_output_tokens` ≤ `max_input_tokens`) | no |
 | `adapters/openai.py` | `OpenAIAdapter` on LiteLLM | no |
 | `adapters/baseten.py` | `BasetenAdapter` on LiteLLM (REA-76): Model API base URL, `baseten/<model>`, `allowed_openai_params=["max_retries"]` (REA-39 L1: otherwise LiteLLM drops `max_retries=0` and the SDK retries twice), `reasoning_effort="none"` for `baseline_response` (D11 amendment) | no |

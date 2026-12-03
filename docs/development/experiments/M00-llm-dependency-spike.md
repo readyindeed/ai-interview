@@ -329,6 +329,12 @@ On **litellm 1.110.2** (first run), the socket guard itself caught it:
 This is why the variables are mandatory: without them, every process start sends a request (and the client's
 IP) to GitHub, and the cost map it downloads can change at runtime.
 
+> **Later amendment (REA-112, 2026-12-02).** The D10 variable set used by the app now also contains
+> `LITELLM_MODE=PRODUCTION` (`backend/app/llm/offline.py`). Without it, `import litellm` calls
+> `load_dotenv()` and reads the repository `.env`, which can bring back `LANGSMITH_API_KEY`. The spike
+> results above were recorded without it and are unchanged; the spike's own `offline_env.py` copies
+> still lack it (noted in REA-120).
+
 ### 2. LiteLLM offline completion (`test_litellm_offline.py`)
 
 `litellm.acompletion(model="openai/gpt-4o-mini", mock_response=..., num_retries=0)` returns the mocked text,
