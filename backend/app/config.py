@@ -4,8 +4,10 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Literal, Self
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.settings.key_format import API_KEY_FORMAT_RULE, is_valid_api_key
 
 Environment = Literal["production", "development"]
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"]
@@ -33,7 +35,12 @@ class Settings(BaseSettings):
     ``APP_ALLOWED_ORIGINS='["http://127.0.0.1:8000"]'``.
     """
 
-    model_config = SettingsConfigDict(env_prefix="APP_", extra="ignore", frozen=True)
+    # hide_input_in_errors: a validation error never quotes a value. Settings hold
+    # secrets (keys, the database URL), and they fail before the log redaction
+    # knows those values (REA-116).
+    model_config = SettingsConfigDict(
+        env_prefix="APP_", extra="ignore", frozen=True, hide_input_in_errors=True
+    )
 
     # `env` is declared first so the origins default factory can see it.
     env: Environment = "production"
@@ -84,10 +91,26 @@ class Settings(BaseSettings):
 
     @field_validator("openai_api_key", "baseten_api_key", mode="before")
     @classmethod
-    def _blank_is_unset(cls, value: object) -> object:
-        """``.env.example`` has empty placeholders, and Compose passes them on as ``""``."""
-        if isinstance(value, str) and not value.strip():
+    def _blank_is_unset_and_a_key_has_the_key_format(
+        cls, value: object, info: ValidationInfo
+    ) -> object:
+        """``.env.example`` has empty placeholders, and Compose passes them on as ``""``.
+
+        Any other key must have the D14 format, as a UI key must (REA-116). It is
+        refused, never trimmed. The message names the variable, never the value;
+        ``hide_input_in_errors`` keeps the value out of the error text.
+        """
+        text = value.get_secret_value() if isinstance(value, SecretStr) else value
+        if not isinstance(text, str):
+            return value
+        if not text.strip():
             return None
+        if not is_valid_api_key(text):
+            variable = f"APP_{str(info.field_name).upper()}"
+            raise ValueError(
+                f"{variable} must be {API_KEY_FORMAT_RULE}. Check it for a line break, "
+                "a space or another invisible character left over from copying."
+            )
         return value
 
     @field_validator("baseten_model", mode="before")

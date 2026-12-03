@@ -2,7 +2,7 @@ import importlib
 import sys
 
 import pytest
-from pydantic import ValidationError
+from pydantic import SecretStr, ValidationError
 
 from app.config import Settings, get_settings
 from tests.conftest import SENTINEL_DATABASE_URL, SENTINEL_SECRET
@@ -169,6 +169,91 @@ def test_validation_error_does_not_echo_a_provider_key(monkeypatch: pytest.Monke
     with pytest.raises(ValidationError) as excinfo:
         get_settings()
     assert PROVIDER_KEY not in str(excinfo.value)
+
+
+# --- Provider key format (REA-116) ---------------------------------------------------
+#
+# M01 D14's format check applies to env keys too: printable ASCII, 20 to 512
+# characters, no whitespace. A malformed key is refused at startup, never trimmed,
+# so the loaded key is exactly what the user wrote. Before REA-116 such a key was
+# accepted; the HTTP client then refused it, and the gateway reported a
+# retried ``provider_unavailable`` that pointed at the provider, not the key.
+
+MALFORMED_KEYS = {
+    "carriage_return": PROVIDER_KEY + "\r",
+    "line_feed": PROVIDER_KEY + "\n",
+    "crlf": PROVIDER_KEY + "\r\n",
+    "nul": PROVIDER_KEY + "\x00",
+    "inner_control": "SENTINEL-provider\x07-key-0123456789",
+    "delete": PROVIDER_KEY + "\x7f",
+    "c1_control": PROVIDER_KEY + "\x85",
+    "tab": PROVIDER_KEY + "\t",
+    "leading_space": " " + PROVIDER_KEY,
+    "trailing_space": PROVIDER_KEY + " ",
+    "inner_space": "SENTINEL-provider key-0123456789",
+    "no_break_space": PROVIDER_KEY + "\u00a0",
+    "zero_width_space": PROVIDER_KEY + "\u200b",
+    "too_short": "SENTINEL-short-19ch",
+    "too_long": "SENTINEL-" + "k" * 504,
+}
+
+
+def test_malformed_key_lengths_are_what_they_claim() -> None:
+    assert len(MALFORMED_KEYS["too_short"]) == 19
+    assert len(MALFORMED_KEYS["too_long"]) == 513
+
+
+def _assert_names_variable_without_value(exc: ValidationError, variable: str, key: str) -> None:
+    for text in (str(exc), repr(exc)):
+        assert variable in text
+        assert key not in text
+        assert key.strip() not in text
+        assert "SENTINEL" not in text
+
+
+@pytest.mark.parametrize("field", ["openai_api_key", "baseten_api_key"])
+@pytest.mark.parametrize("name", MALFORMED_KEYS)
+def test_a_malformed_provider_key_is_refused_by_name_without_echo(field: str, name: str) -> None:
+    key = MALFORMED_KEYS[name]
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(database_url=SENTINEL_DATABASE_URL, **{field: key})  # type: ignore[arg-type]
+    _assert_names_variable_without_value(excinfo.value, f"APP_{field.upper()}", key)
+
+
+def test_a_malformed_key_given_as_secret_str_is_refused_too() -> None:
+    key = PROVIDER_KEY + "\r"
+    with pytest.raises(ValidationError) as excinfo:
+        Settings(database_url=SENTINEL_DATABASE_URL, openai_api_key=SecretStr(key))  # type: ignore[arg-type]
+    _assert_names_variable_without_value(excinfo.value, "APP_OPENAI_API_KEY", key)
+
+
+@pytest.mark.parametrize("variable", ["APP_OPENAI_API_KEY", "APP_BASETEN_API_KEY"])
+def test_an_env_key_with_a_trailing_carriage_return_stops_startup(
+    monkeypatch: pytest.MonkeyPatch, variable: str
+) -> None:
+    """The REA-45 case: a key pasted with a trailing ``\\r`` into the shell environment."""
+    key = PROVIDER_KEY + "\r"
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.setenv(variable, key)
+    monkeypatch.delitem(sys.modules, "app.main", raising=False)
+    with pytest.raises(ValidationError) as excinfo:
+        importlib.import_module("app.main")
+    monkeypatch.delitem(sys.modules, "app.main", raising=False)
+    _assert_names_variable_without_value(excinfo.value, variable, key)
+
+
+@pytest.mark.parametrize("length", [20, 512])
+def test_clean_keys_at_the_length_boundaries_are_accepted_unchanged(length: int) -> None:
+    key = ("SENTINEL-" + "k" * 600)[:length]
+    settings = Settings(
+        database_url=SENTINEL_DATABASE_URL,  # type: ignore[arg-type]
+        openai_api_key=key,  # type: ignore[arg-type]
+        baseten_api_key=key,  # type: ignore[arg-type]
+    )
+    assert settings.openai_api_key is not None
+    assert settings.openai_api_key.get_secret_value() == key
+    assert settings.baseten_api_key is not None
+    assert settings.baseten_api_key.get_secret_value() == key
 
 
 # --- APP_FAKE_SCRIPT (REA-86) --------------------------------------------------------

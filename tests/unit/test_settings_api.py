@@ -181,6 +181,10 @@ INVALID_KEYS = {
     "too_long": "SENTINEL-long-" + "x" * 499,  # 513 characters
     "inner_space": "SENTINEL-has space-0123456789",
     "trailing_newline": "SENTINEL-newline-0123456789\n",
+    # REA-116: the characters a copy-paste or a CRLF file leaves behind.
+    "trailing_carriage_return": "SENTINEL-return-0123456789\r",
+    "trailing_crlf": "SENTINEL-crlf-0123456789abc\r\n",
+    "nul": "SENTINEL-nul-0123456789abcd\x00",
     "tab": "SENTINEL-tab\t-0123456789abcdef",
     "non_ascii": "SENTINEL-nonascii-ü-0123456789",
     "control_char": "SENTINEL-ctrl-\x07-0123456789ab",
