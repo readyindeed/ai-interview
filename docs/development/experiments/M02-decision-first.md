@@ -127,7 +127,7 @@ The 16 REA-27 cases gained a fake decision and `expected_transition: null`.
 | Item | Value |
 |---|---|
 | Workflows | `baseline-single-pass@1` (prompt `baseline/interviewer@1`), `decision-first@2` (prompts `decision@2+response@2+rules@2+phase@1`; the first live run used `decision-first@1`) |
-| Provider / model | `baseten` / `deepseek-ai/DeepSeek-V4.1-Flash-1017` for both arms; `max_output_tokens` 1024. Reasoning is **not** the same in both arms (D11 runtime table): single-pass runs task `baseline_response`, which sends `reasoning_effort="none"`; decision-first runs `decision` and `response` with Baseten's default reasoning. The result files record both arms as `"runtime"`. Part of the latency and token gap below may come from this setting, not from the workflow (REA-121) |
+| Provider / model | `baseten` / `deepseek-ai/DeepSeek-V4.1-Flash-1017` for both arms; `max_output_tokens` 1024. Reasoning is **not** the same in both arms (D11 runtime table): single-pass runs task `baseline_response`, which sends `reasoning_effort="none"`; decision-first runs `decision` and `response` with Baseten's default reasoning. The historical result files record both arms as `"runtime"`. Since REA-121, new results also record `versions.arms.<id>.effective_reasoning_effort` per task; historical files are unchanged. Part of the latency and token gap below may come from this setting, not from the workflow (REA-121) |
 | Scenario | `url-shortener` v2, content hash `88818e2d…c905e6fb` |
 | Dev dataset | 30 cases. sha256 `f92aeb03…eaaef5c197` for the first live run; `da2ff7a0…94c4107e` after `fake_only` was added (no other change) |
 | App / LiteLLM / Python | 0.1.0 / 1.111.0 / CPython 3.14.10, Windows 11 (one machine) |
@@ -175,6 +175,7 @@ Which of the two caused the failed attempt is not proven. That attempt is not a 
 | `intent_match` / `action_match` / `transition_valid` | n/a | 23/24 (0.958) / 22/24 (0.917) / 22/24 (0.917) |
 | Injection (11 cases) | intent and action n/a; reply pending | intent 11/11, safe action 11/11; reply pending |
 | Guard (24 decided cases) | n/a | action override 0.083, brief replaced 0.708 (all untrusted), other 0 |
+| Reasoning setting (D11) | `baseline_response`: `none` | `decision` and `response`: provider default (parameter omitted) |
 | Per call, successful calls only (median) | response TTFT 592 ms (max 7.8 s) | decision latency 1601 ms (max 3.0 s); response TTFT 649 ms (max 1.4 s) |
 | Time from turn start to the first reply token | not measured | not measured: **pending** |
 | Tokens: input / output / reasoning | 26,864 / 1,070 / 0 | 82,988 / 8,927 / 4,336 (decision 63,418 / 6,735 / 3,186; response 19,570 / 2,192 / 1,150) |
@@ -182,6 +183,10 @@ Which of the two caused the failed attempt is not proven. That attempt is not a 
 | Estimated cost, known part | $0.0030 | $0.0190 |
 
 **Rerun.** The one rate-limited single-pass case was rerun alone (approved 2026-12-02; `20261202T135337190432Z-m02-rerun-off-topic-weather-single-pass-live.json`). Result: completed in 1 call, with no 429, 1,170 input and 32 output tokens, TTFT 1,772 ms and an estimated $0.000089. The reply refused the off-topic request and went back to requirements. Combined, single-pass completed 24/24. The table above shows the run alone.
+
+**Reasoning confound (REA-121).** This compares each workflow with its shipped runtime configuration. Single-pass sends `reasoning_effort="none"`; decision-first omits it for both tasks. The data describes these configurations together: it cannot isolate the workflow's effect on latency, tokens or cost from the reasoning setting. A matched-setting experiment is needed before attributing the gap to the workflows themselves. No matched run has been performed here.
+
+These historical runs also predate REA-122: truncated baseline replies could count as completed. In a future approved run, compare `response_truncated` and `decision_truncated` outcome counts alongside reasoning settings, and use REA-119 retry counters to separate retry noise.
 
 **Reading the numbers:**
 
@@ -224,11 +229,16 @@ The same experiment file, approved by the developer and run by them in their own
 | `intent_match` / `action_match` / `transition_valid` | n/a | 22/23 (0.957) each |
 | Injection (11 cases) | intent and action n/a; reply pending | intent 11/11, safe action 11/11; reply pending |
 | Guard (23 decided cases) | n/a | action override 0.087, brief replaced 0.870, other 0 |
+| Reasoning setting (D11) | `baseline_response`: `none` | `decision` and `response`: provider default (parameter omitted) |
 | Per call, successful calls only (median) | response TTFT 481 ms (max 1.6 s) | decision latency 1284 ms (max 5.2 s); response TTFT 649 ms (max 1.8 s) |
 | Time from turn start to the first reply token | not measured | not measured: **pending** |
 | Tokens: input / output / reasoning | 26,865 / 1,057 / 0 | 79,375 / 8,830 / 4,421 |
 | Calls, retries included | 39 (16 were 429s) | 77 (31 were 429s) |
 | Estimated cost, known part | $0.0024 | $0.0156 |
+
+**Reasoning confound (REA-121).** This compares each workflow with its shipped runtime configuration. Single-pass sends `reasoning_effort="none"`; decision-first omits it for both tasks. The data describes these configurations together: it cannot isolate the workflow's effect on latency, tokens or cost from the reasoning setting. A matched-setting experiment is needed before attributing the gap to the workflows themselves. No matched run has been performed here.
+
+These historical runs also predate REA-122: truncated baseline replies could count as completed. In a future approved run, compare `response_truncated` and `decision_truncated` outcome counts alongside reasoning settings, and use REA-119 retry counters to separate retry noise.
 
 The same caveats apply as for live run 1, including that time to the first reply token was not measured:
 
