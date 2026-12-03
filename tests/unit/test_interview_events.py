@@ -42,6 +42,10 @@ D10: dict[str, tuple[bool, str]] = {
     # M02 D9 (REA-19).
     "decision_invalid": (True, "retry"),
     "model_capability_missing": (False, "none"),
+    # REA-122: why a structured decision or a streamed reply failed.
+    "decision_truncated": (True, "retry"),
+    "decision_refused": (False, "edit_input"),
+    "response_truncated": (True, "retry"),
 }
 
 
@@ -180,6 +184,21 @@ def test_new_error_codes_have_user_messages() -> None:
     capability = error_data("model_capability_missing")
     assert (capability.retryable, capability.user_action) == (False, "none")
     assert "another model" in capability.message
+
+
+@pytest.mark.parametrize(
+    ("code", "says"),
+    [
+        ("decision_truncated", "cut off"),
+        ("decision_refused", "declined"),
+        ("response_truncated", "cut off"),
+    ],
+)
+def test_rea_122_codes_tell_the_user_what_happened(code: str, says: str) -> None:
+    data = error_data(code)  # type: ignore[arg-type]
+    assert says in data.message
+    # Retry is offered only where a retry can help.
+    assert ("Retry the turn" in data.message) is data.retryable
 
 
 # --- M02 D11: post-commit events and order enforcement (REA-23) -------------------------

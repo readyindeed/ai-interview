@@ -286,6 +286,18 @@ Output that fails Pydantic parsing fails the turn with `decision_invalid`, `retr
 is no repair call and no fallback action (D9). Output that parses but is wrong is the guards' job
 (§8).
 
+**Why a decision failed (REA-122, approved 2026-12-03).** The gateway tells four causes apart, and
+each is the turn's `error.code`, `turns.error_code` and the attempt's `llm_calls.error_code`:
+
+| Cause | Code | Retryable | User action |
+|---|---|---|---|
+| The model refused (`message.refusal`) | `decision_refused` | no | `edit_input` |
+| A provider content filter (`finish_reason = content_filter`) | `content_policy` | no | `edit_input` |
+| Cut off at the 1024-token budget (`finish_reason = length`), does not parse | `decision_truncated` | yes | `retry` |
+| Does not parse for any other reason | `decision_invalid` | yes | `retry` |
+
+None of them is retried automatically, and none adds a call.
+
 **Limits are enforced, then measured (Q3/P4, approved 2026-11-30).** All limits (300, 500, 20, 10)
 are in the Pydantic model and are also sent in the JSON schema (`maxLength`, `maxItems`). An overrun
 fails parsing, so the turn fails with `decision_invalid`; nothing is truncated. It is unverified
@@ -508,7 +520,11 @@ turn_started → decision_started? → response_started? → message_delta* → 
   decision failure that is before `response_started` would have come.
 - The decision, the assessment note, the response brief and the prompts are never streamed.
 - New error codes in `error.code`: `decision_invalid` (retryable), `model_capability_missing` (not
-  retryable, D9) and `state_conflict` (retryable, D7). `state_conflict` has `user_action = retry`
+  retryable, D9) and `state_conflict` (retryable, D7). REA-122 (approved 2026-12-03) adds
+  `decision_truncated` (retryable), `decision_refused` (not retryable, `edit_input`) and
+  `response_truncated` (retryable): a reply that ended with `finish_reason = length` is not
+  committed. A reply that ended in a provider filter fails with the existing `content_policy`. As
+  after `stream_interrupted`, the part of the reply the user saw is not stored; Retry is by hand. `state_conflict` has `user_action = retry`
   (approved 2026-12-02, REA-23): if the session really was paused or finished meanwhile, the retry
   answers 409 `session_paused` or `session_completed`.
 - `EventSequencer` enforces the order (REA-23): `phase_changed`, `session_state` and `turn_completed`

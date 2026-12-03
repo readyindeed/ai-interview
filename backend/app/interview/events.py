@@ -217,6 +217,10 @@ ERROR_MESSAGES: dict[TurnErrorCode, str] = {
     "decision_invalid": "The interviewer's decision could not be read. Retry the turn.",
     "model_capability_missing": "This session's model cannot make structured decisions. "
     "Start a new session with another model.",
+    "decision_truncated": "The interviewer's decision was cut off at the output limit. "
+    "Retry the turn.",
+    "decision_refused": "The interviewer model declined to respond to this message.",
+    "response_truncated": "The answer was cut off at the output limit. Retry the turn.",
     "state_conflict": "The session changed while this turn ran. Retry the turn.",
 }
 if set(ERROR_MESSAGES) != set(TURN_ERROR_TABLE):  # every code has exactly one message

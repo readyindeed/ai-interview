@@ -9,6 +9,11 @@ One gateway serves one interview session and its one selected provider and
 * **Retries.** Transient failures are retried per ``RetryPolicy``, but only until
   the first ``TextDelta`` reaches the caller. After that an error becomes
   ``stream_interrupted``: retrying then would repeat text the user already saw.
+* **A stream that ends early (REA-122).** ``StreamEnd`` with ``finish_reason``
+  ``length`` fails the attempt with ``response_truncated``, ``content_filter``
+  with ``content_policy``. The ``StreamEnd`` is not passed on, so the caller
+  commits nothing; neither is retried automatically. Both codes, like the
+  gateway's timeouts, keep their name after text (``_KEPT_AFTER_TEXT``).
 * **Timeouts** (``asyncio.timeout``): to the first chunk, between chunks, and in
   total per attempt. They are measured on the provider's chunks: adapters yield
   ``ProviderChunk`` for a chunk without text, which resets the timer and is
@@ -88,7 +93,7 @@ from app.llm.contracts import (
     Usage,
     UsageReport,
 )
-from app.llm.errors import LlmError, ProviderMismatchError
+from app.llm.errors import ErrorCode, LlmError, ProviderMismatchError
 from app.llm.fake import (
     FakeLlmAdapter,
     FakeScriptBook,
@@ -259,10 +264,14 @@ class LlmGateway:
           pre-call refusals. One limit covers the whole call
           (``Timeouts.structured_seconds``, 45 s): with no stream there is no
           first chunk to wait for separately.
-        * An answer that does not parse into ``schema`` fails the attempt with
-          ``decision_invalid`` (retryable by the user, not automatically). There
-          is no repair call. The attempt is recorded with its usage: the
-          provider answered.
+        * An answer that cannot be used fails the attempt with the code of its
+          cause (REA-122), checked in this order: a refusal is
+          ``decision_refused``; ``finish_reason = content_filter`` is
+          ``content_policy``, even if it parses; text that does not parse is
+          ``decision_truncated`` after ``length`` and ``decision_invalid``
+          otherwise. A parsing answer at ``length`` is used. There is no repair
+          call and no automatic retry. The attempt is recorded with its usage
+          (the provider answered) and that code, which never quotes the output.
         """
         self._check(request)
         self._check_structured_support(request)
@@ -347,7 +356,7 @@ class LlmGateway:
             attempt.status = "cancelled"
             raise
         except LlmError as error:
-            if attempt.text_seen and error.code != "provider_timeout":
+            if attempt.text_seen and error.code not in _KEPT_AFTER_TEXT:
                 attempt.error_code = "stream_interrupted"
                 raise LlmError(
                     "the provider stream was interrupted", code="stream_interrupted"
@@ -391,6 +400,7 @@ class LlmGateway:
                     attempt.usage = event.usage
                 elif isinstance(event, StreamEnd):
                     attempt.model_reported = event.model_reported
+                    _check_stream_end(event)
                 yield event
 
     async def _structured_attempt[M: BaseModel](
@@ -405,13 +415,25 @@ class LlmGateway:
         attempt.answered = True
         attempt.usage = result.usage
         attempt.model_reported = result.model_reported
+        # REA-122: why an answer cannot be used, checked in this order. The
+        # model's output is never quoted in any of them: it may echo the conversation.
+        if result.refused:
+            raise LlmError("the model refused to answer", code="decision_refused")
+        if result.finish_reason == "content_filter":
+            # Even if what came parses: a filter stops the answer at any point.
+            raise LlmError("the provider filtered the answer", code="content_policy")
         try:
             parsed = schema.model_validate_json(result.content)
         except ValidationError:
-            # The model's output is never quoted: it may echo the conversation.
+            if result.finish_reason == "length":
+                raise LlmError(
+                    "the model's structured answer was cut off at the output limit",
+                    code="decision_truncated",
+                ) from None
             raise LlmError(
                 "the model's structured answer did not match the schema", code="decision_invalid"
             ) from None
+        # A complete answer at the limit (``length``) is used: its last token closed it.
         yield parsed
 
     async def _with_timeouts(
@@ -499,6 +521,24 @@ class LlmGateway:
         task.add_done_callback(functools.partial(_record_done, attempt=attempt.number))
         with contextlib.suppress(Exception):  # logged by ``_record_done``
             await asyncio.shield(task)
+
+
+# Errors that keep their own code after text has reached the caller, instead of
+# becoming ``stream_interrupted``: the gateway's own timeout (REA-113), and a
+# stream the provider ended on purpose, cut off or filtered (REA-122).
+_KEPT_AFTER_TEXT: frozenset[ErrorCode] = frozenset(
+    {"provider_timeout", "response_truncated", "content_policy"}
+)
+
+
+def _check_stream_end(end: StreamEnd) -> None:
+    """A stream that ended at the output limit or in a provider filter is not a
+    complete answer (REA-122). The attempt fails with its own code and is not
+    retried automatically; the caller commits nothing, and the user may Retry."""
+    if end.finish_reason == "length":
+        raise LlmError("the answer was cut off at the output limit", code="response_truncated")
+    if end.finish_reason == "content_filter":
+        raise LlmError("the provider filtered the answer", code="content_policy")
 
 
 def _log_refusal(request: LlmRequest, attempt: _Attempt, adapter: str) -> None:

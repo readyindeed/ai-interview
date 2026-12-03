@@ -18,7 +18,7 @@ from app.content.loader import CANARY_PATTERN
 from app.factory import create_app
 from app.interview.domain.decision import InterviewDecision
 from app.interview.models import Message, Turn
-from app.llm.contracts import ModelConfig, TextDelta, Usage
+from app.llm.contracts import ModelConfig, StreamEnd, TextDelta, Usage, UsageReport
 from app.llm.errors import LlmError
 from app.llm.fake import FakeLlmAdapter, FakePause, FakeStream, FakeStructured
 from app.llm.gateway import LlmGateway
@@ -184,6 +184,115 @@ async def test_an_invalid_decision_fails_the_turn_with_no_response_call(
     (turn,) = await turns(sessionmaker, session_id)
     assert (turn.status, turn.error_code) == ("failed", "decision_invalid")
     assert await messages(sessionmaker, session_id) == [("candidate", "Ready.")]
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "retryable", "user_action"),
+    [
+        (
+            FakeStructured('{"intent": "ans', usage=USAGE, finish_reason="length"),
+            "decision_truncated",
+            True,
+            "retry",
+        ),
+        (FakeStructured("", usage=USAGE, refused=True), "decision_refused", False, "edit_input"),
+        (
+            FakeStructured('{"intent": "ans', usage=USAGE, finish_reason="content_filter"),
+            "content_policy",
+            False,
+            "edit_input",
+        ),
+    ],
+    ids=["truncated", "refused", "content_filter"],
+)
+async def test_why_a_decision_failed_reaches_the_client_the_turn_and_llm_calls(
+    answer: FakeStructured,
+    code: str,
+    retryable: bool,
+    user_action: str,
+    sessionmaker: Maker,
+    test_settings: Settings,
+) -> None:
+    """REA-122: each cause has its own code in the error event, ``turns.error_code``
+    and the attempt's ``llm_calls`` row. No response call, no repair call."""
+    adapters = Adapters([adapter(answer)])
+    app = create_app(fake_mode(test_settings), gateway_factory=adapters)
+    async with serve(app) as client:
+        session_id = await new_session(client)
+        events = parse_sse((await post_turn(client, session_id, "Ready.")).text)
+
+    assert [e.event for e in events] == [
+        "turn_started",
+        "decision_started",
+        "usage_updated",
+        "error",
+    ]
+    error = events[-1].payload["data"]
+    assert (error["code"], error["retryable"], error["user_action"]) == (
+        code,
+        retryable,
+        user_action,
+    )
+    (used,) = adapters.used
+    assert used.requests == () and len(used.structured_requests) == 1
+    stored = await rows(sessionmaker, session_id)
+    assert [(r.task, r.status, r.error_code, r.input_tokens) for r in stored] == [
+        ("decision", "failed", code, 300)
+    ]
+    (turn,) = await turns(sessionmaker, session_id)
+    assert (turn.status, turn.error_code) == ("failed", code)
+
+
+async def test_a_reply_cut_off_at_the_limit_is_not_committed_and_retry_commits_once(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """REA-122: a reply that ended with ``finish_reason = length`` fails the turn
+    with ``response_truncated``; the user's Retry is the only new call."""
+    cut = FakeStream(
+        (
+            TextDelta(text="Please rest"),
+            UsageReport(usage=USAGE),
+            StreamEnd(finish_reason="length", model_reported="fake-model"),
+        )
+    )
+    adapters = Adapters(
+        [
+            adapter(FakeStructured.of(DECISION), streams=[cut]),
+            adapter(FakeStructured.of(DECISION)),
+        ]
+    )
+    app = create_app(fake_mode(test_settings), gateway_factory=adapters)
+    async with serve(app) as client:
+        session_id = await new_session(client)
+        failed = parse_sse((await post_turn(client, session_id, "Ready.")).text)
+        assert await messages(sessionmaker, session_id) == [("candidate", "Ready.")]
+        turn_id = failed[0].payload["turn_id"]
+        retried = parse_sse(
+            (
+                await client.post(
+                    f"/api/sessions/{session_id}/turns/{turn_id}/retry", headers=MUTATION
+                )
+            ).text
+        )
+
+    error = failed[-1].payload["data"]
+    assert (failed[-1].event, error["code"], error["retryable"]) == (
+        "error",
+        "response_truncated",
+        True,
+    )
+    assert retried[-1].event == "turn_completed"
+    stored = await rows(sessionmaker, session_id)
+    assert [(r.task, r.status, r.error_code) for r in stored] == [
+        ("decision", "succeeded", None),
+        ("response", "failed", "response_truncated"),
+        ("decision", "succeeded", None),
+        ("response", "succeeded", None),
+    ]
+    assert await messages(sessionmaker, session_id) == [
+        ("candidate", "Ready."),
+        ("assistant", "Please restate it."),
+    ]
 
 
 @pytest.mark.parametrize("provider", ["openai", "baseten"])

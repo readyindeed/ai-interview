@@ -194,6 +194,95 @@ async def test_a_limit_overrun_is_decision_invalid_not_truncated() -> None:
     assert raised.value.code == "decision_invalid"
 
 
+# --- Why a structured answer failed (REA-122) -----------------------------------------
+#
+# Four causes, four codes, each recorded on the attempt (``llm_calls.error_code``)
+# and in the ``llm_call_finished`` log line. None quotes the model's output.
+
+CANARY = "CANARY-7f3a"  # in every scripted answer below; must never leave the gateway
+CUT_OFF = '{"word": "' + CANARY  # valid JSON up to where the budget ran out
+
+
+@pytest.mark.parametrize(
+    ("answer", "code", "retryable", "user_action"),
+    [
+        (FakeStructured(CUT_OFF, finish_reason="length"), "decision_truncated", True, "retry"),
+        (FakeStructured("", refused=True), "decision_refused", False, "edit_input"),
+        (
+            FakeStructured(CUT_OFF, finish_reason="content_filter"),
+            "content_policy",
+            False,
+            "edit_input",
+        ),
+        (FakeStructured(f'{{"word": "{CANARY}"}}'), "decision_invalid", True, "retry"),
+    ],
+    ids=["truncated", "refused", "content_filter", "schema_mismatch"],
+)
+async def test_each_failure_cause_has_its_own_code_and_is_recorded(
+    answer: FakeStructured, code: str, retryable: bool, user_action: str
+) -> None:
+    usage = Usage(input_tokens=40, output_tokens=1024, total_tokens=1064)
+    answer = FakeStructured(
+        answer.content, usage=usage, finish_reason=answer.finish_reason, refused=answer.refused
+    )
+    adapter = fake(answer, FakeStructured.of(VALID))
+    records: list[AttemptRecord] = []
+    clock = Clock()
+    gateway = make_gateway(adapter, records=records, clock=clock)
+
+    with structlog.testing.capture_logs() as logs, pytest.raises(LlmError) as raised:
+        await gateway.invoke_structured(decision_request(gateway), Answer)
+
+    error = raised.value
+    assert (error.code, error.retryable, error.user_action) == (code, retryable, user_action)
+    assert not error.transient, "never retried automatically"
+    assert len(adapter.structured_requests) == 1, "no repair call, no automatic retry"
+    assert clock.sleeps == []
+    (record,) = records
+    assert (record.status, record.error_code, record.usage) == ("failed", code, usage)
+    assert CANARY not in str(error)
+    assert CANARY not in repr(record.model_dump())
+    assert CANARY not in repr(logs)
+
+
+async def test_a_refusal_wins_over_any_content() -> None:
+    """OpenAI sets ``refusal`` instead of ``content``; if both came, the answer
+    is still a refusal, not something to parse."""
+    adapter = fake(FakeStructured(VALID.model_dump_json(), refused=True))
+    gateway = make_gateway(adapter)
+    with pytest.raises(LlmError) as raised:
+        await gateway.invoke_structured(decision_request(gateway), Answer)
+    assert raised.value.code == "decision_refused"
+
+
+async def test_a_filtered_answer_is_refused_even_when_it_parses() -> None:
+    """A filter stops the answer at an arbitrary point; what came is not the
+    model's whole answer, so it is never used."""
+    adapter = fake(FakeStructured(VALID.model_dump_json(), finish_reason="content_filter"))
+    gateway = make_gateway(adapter)
+    with pytest.raises(LlmError) as raised:
+        await gateway.invoke_structured(decision_request(gateway), Answer)
+    assert raised.value.code == "content_policy"
+
+
+async def test_an_answer_that_parses_at_the_length_limit_is_accepted() -> None:
+    """``length`` with a complete, valid answer: the last token closed the JSON."""
+    adapter = fake(FakeStructured(VALID.model_dump_json(), finish_reason="length"))
+    gateway = make_gateway(adapter)
+    assert await gateway.invoke_structured(decision_request(gateway), Answer) == VALID
+
+
+@pytest.mark.parametrize("finish_reason", ["other", None], ids=["other", "unknown"])
+async def test_an_unparsable_answer_without_a_known_cause_is_decision_invalid(
+    finish_reason: Any,
+) -> None:
+    adapter = fake(FakeStructured(CUT_OFF, finish_reason=finish_reason))
+    gateway = make_gateway(adapter)
+    with pytest.raises(LlmError) as raised:
+        await gateway.invoke_structured(decision_request(gateway), Answer)
+    assert raised.value.code == "decision_invalid"
+
+
 async def test_an_unsupported_model_is_refused_before_any_call() -> None:
     adapter = fake(FakeStructured.of(VALID), structured_support="unsupported")
     records: list[AttemptRecord] = []

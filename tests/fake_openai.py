@@ -59,8 +59,16 @@ def usage_chunk(prompt: int, completion: int) -> dict[str, Any]:
     }
 
 
-def completion_body(content: str | None, *, usage: dict[str, int] | None = None) -> dict[str, Any]:
-    """A non-streamed chat completion, as OpenAI's wire format has it."""
+def completion_body(
+    content: str | None,
+    *,
+    usage: dict[str, int] | None = None,
+    finish_reason: str = "stop",
+    refusal: str | None = None,
+) -> dict[str, Any]:
+    """A non-streamed chat completion, as OpenAI's wire format has it.
+
+    OpenAI always sends ``refusal`` (``null`` unless the model refused)."""
     body: dict[str, Any] = {
         "id": "chatcmpl-test",
         "object": "chat.completion",
@@ -69,8 +77,8 @@ def completion_body(content: str | None, *, usage: dict[str, int] | None = None)
         "choices": [
             {
                 "index": 0,
-                "message": {"role": "assistant", "content": content},
-                "finish_reason": "stop",
+                "message": {"role": "assistant", "content": content, "refusal": refusal},
+                "finish_reason": finish_reason,
             }
         ],
     }

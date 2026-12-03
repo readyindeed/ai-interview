@@ -31,8 +31,16 @@ decisions:
            hint_level: 0, assessment_note: "...", response_brief: "..."}
     usage: {input_tokens: 300, output_tokens: 40, total_tokens: 340}   # optional
   - content: '{"intent": "answer"'   # raw text that does not parse: decision_invalid
+  - content: '{"intent": "ans'        # cut off at the output limit: decision_truncated (REA-122)
+    finish_reason: length             # stop (default), length, content_filter or other
+  - content: ''                       # an OpenAI strict-mode refusal: decision_refused
+    refused: true
   - error: {code: provider_unavailable, transient: true}
 ```
+
+A stream step `end: {finish_reason: length}` (or `content_filter`) scripts a reply
+the provider ended early: the gateway fails it with `response_truncated` (or
+`content_policy`) instead of passing the `StreamEnd` on (REA-122).
 
 Load script and pricing together with `app.llm.fake.load_fixture(path)`. Fixture
 prices are recorded with `pricing_source = "fake-fixture"`, never as LiteLLM prices.

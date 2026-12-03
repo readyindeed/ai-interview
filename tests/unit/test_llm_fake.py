@@ -294,6 +294,26 @@ def test_a_fixture_can_script_decisions() -> None:
     assert isinstance(third, LlmError) and third.code == "provider_unavailable"
 
 
+def test_a_fixture_can_script_why_a_decision_ended() -> None:
+    """REA-122: a decision can end cut off, filtered or refused."""
+    from app.llm.fake import FakeStructured, parse_fixture
+
+    fixture = parse_fixture(
+        {
+            "schema_version": 1,
+            "streams": [{"events": [{"text": "hi"}]}],
+            "decisions": [
+                {"content": '{"a": ', "finish_reason": "length"},
+                {"content": "", "refused": True},
+            ],
+        }
+    )
+    cut, refused = fixture.decisions
+    assert cut == FakeStructured('{"a": ', finish_reason="length")
+    assert refused == FakeStructured("", refused=True)
+    assert FakeStructured("x").finish_reason == "stop", "a scripted answer ends normally"
+
+
 def test_a_decision_needs_exactly_one_kind() -> None:
     from app.llm.fake import parse_fixture
 

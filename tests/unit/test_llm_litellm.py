@@ -811,8 +811,14 @@ def _decision_request(provider: ProviderCase) -> LlmRequest:
 class FakeCompletion:
     """Shaped like LiteLLM's non-streamed ``ModelResponse``."""
 
-    def __init__(self, content: str | None, usage: dict[str, Any] | None, model: str | None):
-        self.choices = [{"message": {"content": content}, "finish_reason": "stop"}]
+    def __init__(
+        self,
+        content: str | None,
+        usage: dict[str, Any] | None,
+        model: str | None,
+        finish_reason: str | None = "stop",
+    ):
+        self.choices = [{"message": {"content": content}, "finish_reason": finish_reason}]
         self.usage = usage
         self._hidden_params = {"provider_response_model": model}
 
@@ -842,6 +848,7 @@ async def test_a_structured_call_sends_a_strict_schema_and_no_stream(
         content='{"word": "hi"}',
         usage=Usage(input_tokens=7, output_tokens=2, total_tokens=9),
         model_reported=PROVIDER_MODEL,
+        finish_reason="stop",
     )
 
 
@@ -875,6 +882,14 @@ async def test_a_structured_answer_without_text_is_empty_content(
     _install(monkeypatch, FakeCompletion(None, USAGE, None))  # type: ignore[arg-type]
     result = await OPENAI.adapter().complete_structured(_decision_request(OPENAI), STRUCTURED)
     assert result.content == ""  # the gateway's parse then fails: decision_invalid
+
+
+async def test_a_structured_answer_without_a_finish_reason_reports_it_unknown(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install(monkeypatch, FakeCompletion("{}", USAGE, None, finish_reason=None))  # type: ignore[arg-type]
+    result = await OPENAI.adapter().complete_structured(_decision_request(OPENAI), STRUCTURED)
+    assert (result.finish_reason, result.refused) == (None, False)
 
 
 @pytest.mark.parametrize("key", [None, "", "  "])
@@ -953,7 +968,37 @@ async def test_loopback_structured_call_reads_the_provider_answer(provider: Prov
         content='{"word": "hi"}',
         usage=Usage(input_tokens=11, output_tokens=5, total_tokens=16),
         model_reported=PROVIDER_MODEL,
+        finish_reason="stop",
     )
+
+
+@pytest.mark.parametrize(
+    ("body", "finish_reason", "refused"),
+    [
+        (completion_body('{"word": "h', finish_reason="length"), "length", False),
+        (completion_body("", finish_reason="content_filter"), "content_filter", False),
+        (completion_body(None, refusal="I can't help with that."), "stop", True),
+        (completion_body('{"word": "hi"}', finish_reason="tool_calls"), "other", False),
+    ],
+    ids=["length", "content_filter", "refusal", "other"],
+)
+async def test_loopback_structured_call_reports_why_the_answer_ended(
+    provider: ProviderCase, body: dict[str, Any], finish_reason: str, refused: bool
+) -> None:
+    """REA-122: ``finish_reason`` and OpenAI's ``message.refusal`` survive
+    LiteLLM 1.111.0's normalization of a non-streamed response. The refusal
+    text itself is never kept: only that there was one."""
+    with FakeOpenAI(Reply(body=body)) as server:
+        result = await complete_structured(
+            model=provider.litellm_model,
+            request=_decision_request(provider),
+            output=STRUCTURED,
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+            options=provider.adapter().call_options(_decision_request(provider)),
+        )
+    assert (result.finish_reason, result.refused) == (finish_reason, refused)
+    assert "help with that" not in repr(result)
 
 
 async def test_loopback_guard_litellm_invents_zero_usage_for_a_structured_call() -> None:
