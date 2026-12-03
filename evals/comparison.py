@@ -40,6 +40,7 @@ from app.config import Settings
 from app.content.loader import CANARY_PATTERN, ScenarioCatalog
 from app.interview import service
 from app.interview.workflow.turn_graph import MAX_OUTPUT_TOKENS
+from app.llm.contracts import Task
 from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
 from evals.dataset import DecisionCase
@@ -232,6 +233,7 @@ def build_comparison_result(
                     "prompt": arm.prompt,
                     "component": arm.component,
                     "reasoning_effort": arm.reasoning_effort,
+                    "effective_reasoning_effort": _reasoning_effort(experiment, arm),
                 }
                 for arm in experiment.arms
             },
@@ -245,6 +247,28 @@ def build_comparison_result(
         "arms": arms,
         "cases": [_case(run, checks) for run, checks in evaluated],
     }
+
+
+def _reasoning_effort(experiment: ComparisonExperiment, arm: Arm) -> dict[str, str]:
+    """Configured wire setting per task, including arms that made no call."""
+    tasks: tuple[Task, ...]
+    if arm.component is not None:
+        tasks = (arm.component,)
+    elif arm.workflow_version == "baseline-single-pass@1":
+        tasks = ("baseline_response",)
+    else:
+        tasks = ("decision", "response")
+    if experiment.mode == "fake":
+        return dict.fromkeys(tasks, "not_applicable")
+    if arm.reasoning_effort == "none":
+        return dict.fromkeys(tasks, "none")
+    if experiment.provider == "baseten":
+        # The existing D1 exception owns access to Baseten's D11 table.
+        # Fake replay must not import the provider adapter.
+        from evals.runners.reasoning import runtime_reasoning_effort
+
+        return {task: runtime_reasoning_effort(task) for task in tasks}
+    return dict.fromkeys(tasks, "provider_default")
 
 
 def _known(value: float | None, *, money: bool = False) -> str:

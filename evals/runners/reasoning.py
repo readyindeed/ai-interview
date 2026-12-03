@@ -12,16 +12,25 @@ never imports ``evals``.
 A result of this experiment never changes D11 by itself: a change needs human
 review and a separate approval.
 
-Imported only for a live ``reasoning_effort: none`` arm: the Baseten adapter
-imports LiteLLM.
+Imported for a live ``reasoning_effort: none`` arm and when recording live
+Baseten reasoning configuration: the Baseten adapter imports LiteLLM.
 """
 
 from collections.abc import Callable
 from typing import Any
 
-from app.llm.adapters.baseten import BASETEN_PROVIDER, BasetenAdapter
-from app.llm.contracts import LlmRequest, ModelConfig
+from app.llm.adapters.baseten import BASETEN_PROVIDER, REASONING_EFFORT, BasetenAdapter
+from app.llm.contracts import LlmRequest, ModelConfig, Task
 from app.llm.gateway import AttemptRecorder, LlmGateway
+
+
+def runtime_reasoning_effort(task: Task) -> str:
+    """The D11 wire setting; omitted means an unknown provider default.
+
+    Kept in the one eval module allowed to inspect the Baseten adapter. This
+    describes configuration, never the provider's hidden reasoning level.
+    """
+    return REASONING_EFFORT.get(task, "provider_default")
 
 
 class NoReasoningBasetenAdapter(BasetenAdapter):

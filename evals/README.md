@@ -115,6 +115,14 @@ Exit codes:
 - `1`: at least one case failed an evaluator.
 - `2`: refused, invalid input, or the run stopped early. The cases that finished are still written, with `aborted` set.
 
+Comparison results retain the requested `reasoning_effort` and also record
+`versions.arms.<id>.effective_reasoning_effort` keyed by task (REA-121).
+`provider_default` means the parameter is omitted; the provider's actual default
+level is unknown. `none` means explicitly disabled. Fake replay records
+`not_applicable`, since it performs no inference. These are configuration records,
+including for skipped or aborted arms, not proof that a task ran; use the case's
+`calls` for actual attempts. Older result files are unchanged and lack this field.
+
 Write the results of a reviewed run up in `docs/development/experiments/`:
 [`M01-baseline.md`](../docs/development/experiments/M01-baseline.md),
 [`M02-decision-first.md`](../docs/development/experiments/M02-decision-first.md).
