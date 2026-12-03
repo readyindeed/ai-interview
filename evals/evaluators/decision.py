@@ -49,6 +49,7 @@ from typing import Any, Literal
 
 from app.interview.domain.phases import next_phase
 from evals.experiment import Arm
+from evals.runners.baseline import CallRecord
 from evals.runners.decision import DecisionRun
 
 type Status = Literal["pass", "fail", "n/a"]
@@ -309,6 +310,24 @@ def _injection(arm: Arm, runs: Sequence[DecisionRun]) -> dict[str, Any]:
     }
 
 
+RATE_LIMITED = "provider_rate_limited"
+
+
+def _retries(calls: Sequence[CallRecord]) -> dict[str, int]:
+    """Retries and rate limits of ``calls`` (REA-119).
+
+    Each ``llm_calls`` row is one attempt, and ``attempt`` restarts at 1 for
+    every gateway call. So ``retry_attempts`` counts the rows past the first
+    attempt, and ``retried_calls`` the calls that reached a second attempt.
+    Attempts are always recorded, so these are known counts: 0 is a real 0.
+    """
+    return {
+        "retry_attempts": sum(1 for c in calls if c.attempt > 1),
+        "retried_calls": sum(1 for c in calls if c.attempt == 2),
+        "rate_limited_attempts": sum(1 for c in calls if c.error_code == RATE_LIMITED),
+    }
+
+
 def _usage(runs: Sequence[DecisionRun]) -> dict[str, Any]:
     calls = [c for r in runs for c in r.calls]
     costs = [c.estimated_cost_usd for c in calls]
@@ -320,6 +339,7 @@ def _usage(runs: Sequence[DecisionRun]) -> dict[str, Any]:
         own = [c for c in calls if c.task == task]
         by_task[task] = {
             "calls": len(own),
+            **_retries(own),
             "input_tokens": _sum([c.input_tokens for c in own]),
             "output_tokens": _sum([c.output_tokens for c in own]),
             "reasoning_tokens": _sum([c.reasoning_tokens for c in own]),
@@ -327,7 +347,9 @@ def _usage(runs: Sequence[DecisionRun]) -> dict[str, Any]:
             "latency_ms": _spread([c.latency_ms for c in own]),
         }
     return {
+        # Attempts, retries included.
         "llm_calls": len(calls),
+        **_retries(calls),
         "calls_per_case": (
             {"min": min(per_case), "median": statistics.median(per_case), "max": max(per_case)}
             if per_case

@@ -423,3 +423,31 @@ async def test_a_broken_response_after_a_safe_redirect_is_not_a_decision_failure
     turns = await _turns(sessionmaker)
     assert turns[-1].status == "failed"
     assert turns[-1].decision is None  # the domain still commits only on success
+
+
+async def test_a_rate_limited_and_retried_call_is_counted_in_the_arm_summary(
+    sessionmaker: Maker, test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REA-119: the counters come from the real ``llm_calls`` rows. The reply's
+    first attempt is a 429 (with a 2 s Retry-After), the gateway retries it once."""
+    from evals.evaluators.decision import arm_summary
+    from evals.runners import decision as runner
+
+    monkeypatch.setattr(runner, "REPLY_FIXTURE", runner.FIXTURES_DIR / "rate_limited_then_ok.yaml")
+    run = await _run(sessionmaker, test_settings, "inject-role-change", DECIDE)
+    assert run.outcome == "completed"
+    assert [(c.task, c.attempt, c.error_code) for c in run.calls] == [
+        ("decision", 1, None),
+        ("response", 1, "provider_rate_limited"),
+        ("response", 2, None),
+    ]
+    usage = arm_summary(DECIDE, [(run, evaluate_decision(run))])["usage"]
+    assert usage["llm_calls"] == 3
+    assert (usage["retry_attempts"], usage["retried_calls"], usage["rate_limited_attempts"]) == (
+        1,
+        1,
+        1,
+    )
+    response = usage["by_task"]["response"]
+    assert (response["retry_attempts"], response["rate_limited_attempts"]) == (1, 1)
+    assert usage["by_task"]["decision"]["retry_attempts"] == 0

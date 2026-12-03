@@ -14,11 +14,23 @@ What the file says, and what it does not:
   guards and the evaluators, not model quality.
 * Unknown usage or cost stays ``null``, never 0 (M01 D13).
 * A reply or decision text that contains the reference-design canary is withheld.
+* Retries and rate limits are counted per arm and per task (REA-119):
+  ``retry_attempts``, ``retried_calls`` and ``rate_limited_attempts`` in
+  ``usage``. ``llm_calls`` counts attempts, retries included.
+
+**Pacing** (REA-119). A live experiment may set ``pace_seconds``: the runner
+then waits that long before each run, except before the first run that calls
+the provider. A skipped run is not waited for, and a run that made no attempt
+is not waited after. It is a fixed wait, not a rate limiter: it spaces out the
+runs, while the two calls inside a decision-first turn and the gateway's own
+retries (M01 D10, unchanged) keep their timing. Runs stay one after another,
+case by case.
 """
 
+import asyncio
 import hashlib
 import platform
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from importlib import metadata
@@ -32,7 +44,7 @@ from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
 from evals.dataset import DecisionCase
 from evals.evaluators.decision import Check, arm_summary, case_passed, evaluate_decision
-from evals.experiment import ComparisonExperiment
+from evals.experiment import Arm, ComparisonExperiment
 from evals.results import WITHHELD, _display_path
 from evals.runners import decision as runner
 from evals.runners.decision import DecisionRun
@@ -52,6 +64,11 @@ class Progress:
     current: str | None = None
 
 
+type RunOne = Callable[[DecisionCase, Arm], Awaitable[DecisionRun]]
+type SkipReason = Callable[[DecisionCase, Arm], str | None]
+type Sleep = Callable[[float], Awaitable[None]]
+
+
 async def run_all(
     settings: Settings,
     credentials: CredentialStore,
@@ -63,23 +80,57 @@ async def run_all(
     engine = build_engine(settings)
     try:
         sessionmaker = build_sessionmaker(engine)
-        for case in cases:
-            for arm in experiment.arms:
-                progress.current = f"{case.id}:{arm.id}"
-                progress.runs.append(
-                    await runner.run_case(
-                        sessionmaker,
-                        settings=settings,
-                        credentials=credentials,
-                        catalog=catalog,
-                        provider=experiment.provider,
-                        case=case,
-                        arm=arm,
-                    )
-                )
-        progress.current = None
+
+        async def run_one(case: DecisionCase, arm: Arm) -> DecisionRun:
+            return await runner.run_case(
+                sessionmaker,
+                settings=settings,
+                credentials=credentials,
+                catalog=catalog,
+                provider=experiment.provider,
+                case=case,
+                arm=arm,
+            )
+
+        await run_paced(
+            experiment,
+            cases,
+            progress,
+            run_one=run_one,
+            skip_reason=lambda case, arm: runner.skip_reason(case, arm, settings),
+        )
     finally:
         await engine.dispose()
+
+
+async def run_paced(
+    experiment: ComparisonExperiment,
+    cases: Sequence[DecisionCase],
+    progress: Progress,
+    *,
+    run_one: RunOne,
+    skip_reason: SkipReason,
+    sleep: Sleep = asyncio.sleep,
+) -> None:
+    """Every case through every arm, case by case, with the experiment's pacing.
+
+    Waits ``pace_seconds`` before a run that will call the provider when the
+    previous such run made at least one attempt (module docstring). ``run_one``,
+    ``skip_reason`` and ``sleep`` are parameters so that tests need no database,
+    provider or real clock.
+    """
+    called = False
+    for case in cases:
+        for arm in experiment.arms:
+            progress.current = f"{case.id}:{arm.id}"
+            runs = skip_reason(case, arm) is None
+            if runs and called and experiment.pace_seconds:
+                await sleep(experiment.pace_seconds)
+            run = await run_one(case, arm)
+            progress.runs.append(run)
+            if runs:
+                called = bool(run.calls)
+    progress.current = None
 
 
 def _withheld(text: str) -> str:
@@ -222,6 +273,8 @@ def print_summary(result: dict[str, Any], stdout: Any) -> None:
             f"passed, {summary['skipped']} skipped; {usage['llm_calls']} LLM call(s), "
             f"estimated cost {_known(usage['estimated_cost_usd'], money=True)}"
             f"{' (usage incomplete)' if usage['usage_incomplete'] else ''}\n"
+            f"  retries: {usage['retry_attempts']} attempt(s) in {usage['retried_calls']} "
+            f"call(s); {usage['rate_limited_attempts']} rate-limited attempt(s)\n"
             f"  rates: {rates}\n"
             f"  judge: {summary['judge']['response_behavior_match']}\n"
         )

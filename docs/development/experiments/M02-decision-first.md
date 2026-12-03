@@ -275,7 +275,11 @@ Each of these needs an approved paid run, with approved data, provider and call 
 
 ## Open points
 
-- **Rate limiting.** The live run hit Baseten 429s on most cases. Retries hid most of them but inflate calls and latency. A paced or lower-concurrency live run may be worth deciding on before larger experiments.
+- **Rate limiting** ([REA-119](https://linear.app/ready-indeed/issue/REA-119/follow-up-rea-45-rate-limits-in-live-eval-runs-pacing-and-how-retries)). The live run hit Baseten 429s on most cases. Retries hid most of them but inflate calls and latency. Decided on 2026-12-03:
+  - Live comparisons can be paced: `pace_seconds` in the experiment file is a fixed wait between runs, in the eval runner only. The Baseten live files set 8 s (15 requests a minute on the unverified tier; a decision-first run makes two calls).
+  - The runtime retry policy (M01 D10) does not change.
+  - Each arm's `usage` (and each task in `by_task`) now reports `retry_attempts`, `retried_calls` and `rate_limited_attempts`. The runs above were made before this, so their 429 counts come from the per-call rows.
+  - Whether 8 s is enough is unmeasured until the next approved live run.
 - **Windows null device.** On Windows the null device counts as a terminal, so `< NUL` passes the CLI's terminal check. The run still stops at the `yes` prompt, so no call is made, and a test shows it.
   - This comes from M01's check (`check_paid_allowed`). It is not changed here.
 - **Key validation** ([REA-116](https://linear.app/ready-indeed/issue/REA-116/api-keys-with-control-characters-fail-as-provider-unavailable-instead)). A key with control characters fails as `provider_unavailable` and is retried.

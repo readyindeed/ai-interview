@@ -17,6 +17,10 @@ provider: baseten
 model: deepseek-ai/DeepSeek-V4.1-Flash-1017
 dataset: evals/datasets/component/decision/dev/cases.jsonl
 mode: live
+# REA-119: wait 8 s between runs. Baseten's unverified tier allows 15 requests a
+# minute, and a decision-first run makes two calls. Eval pacing only: the
+# gateway's retry policy is unchanged.
+pace_seconds: 8
 arms:
   - id: decision-runtime
     workflow_version: decision-first@2

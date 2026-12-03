@@ -112,6 +112,8 @@ def test_a_live_comparison_runs_only_after_an_exact_yes(
     assert "single-pass, decision-first" in out
     assert "cases: 23 (skipped live: 6 invalid_output, 1 fake-only)" in out
     assert "calls: at least 69" in out  # 23 single-pass + 2 x 23 decision-first
+    # REA-119: 46 runs, so 45 waits of 8 s.
+    assert "pacing: 8 s between runs (at least 360 s of waiting in all)" in out
 
 
 @pytest.mark.usefixtures("live_env")
@@ -128,10 +130,12 @@ def test_the_reasoning_and_smoke_prompts_count_one_call_per_component_run(
     _, out, _ = _main("run", str(REASONING_LIVE), "--allow-paid", stdin=_Tty("no\n"))
     assert "cases: 23 (skipped live: 6 invalid_output, 1 fake-only)" in out
     assert "calls: at least 92" in out  # 4 arms, one call each
+    assert "pacing: 8 s between runs (at least 728 s of waiting in all)" in out  # 91 waits
     _, out, _ = _main("run", str(OPENAI_SMOKE), "--allow-paid", stdin=_Tty("no\n"))
     assert "openai" in out
     assert "cases: 1" in out
     assert "calls: at least 1" in out
+    assert "pacing: none" in out
 
 
 def test_a_live_comparison_without_a_key_is_refused_before_the_prompt(
