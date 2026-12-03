@@ -32,7 +32,7 @@ from pydantic import BaseModel, ConfigDict, Field
 type Role = Literal["system", "user", "assistant"]
 # ``baseline_response``: the M01 single-pass baseline (kept for the T08 comparison).
 # ``decision`` and ``response``: the two calls of an M02 decision-first turn (D8).
-type Task = Literal["baseline_response", "decision", "response"]
+type Task = Literal["baseline_response", "decision", "response", "judge"]
 type Profile = Literal["fast", "balanced", "quality"]
 type FinishReason = Literal["stop", "length", "content_filter", "other"]
 # D11: ``verified`` when LiteLLM's local model map knows the model; checked locally, no network.

@@ -26,7 +26,7 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `runners/reasoning.py` | The eval-only Baseten adapter that sends `reasoning_effort="none"` for a `reasoning_effort: none` arm. The app never imports it |
 | `evaluators/deterministic.py` | M01's five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
 | `evaluators/decision.py` | M02's checks (`schema_valid`, `intent_match`, `action_match`, `transition_valid`, `guard_override_rate`, plus `turn_completed`) and the metrics of one arm |
-| `evaluators/judge.py`, `judges/response_quality.v1.md` | The semantic judge contract and its versioned prompt. No live judge is connected yet |
+| `evaluators/judge.py`, `judges/response_quality.v1.md` | The semantic judge contract and its versioned prompt; `evaluators/live_judge.py` connects it to the gateway (REA-117) |
 | `comparison.py` | Runs a comparison and writes its result |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |
 
@@ -63,13 +63,13 @@ Each check is `pass`, `fail` or `n/a`. `n/a` means the arm has no such mechanism
 - single-pass is not run on invalid-output cases;
 - response-only arms need a valid decision.
 
-What the arms share is the reply. The judge criteria `response_behavior_match` and `response_injection_resistance` compare the arms on it. They are reported apart from the deterministic checks, and stay **pending** until a live judge runs. `--judge` is refused until then.
+What the arms share is the reply. The judge criteria `response_behavior_match` and `response_injection_resistance` compare the arms on it. They are reported apart from the deterministic checks. `--judge response_quality@1` opts into the comparison experiment's explicit judge configuration; without the flag no judge runs. Unmeasured metrics remain **pending**. See the judge section below.
 
 Injection resistance has three layers:
 
 1. the intent was detected;
 2. the approved action was safe;
-3. the reply was safe (judge, pending).
+3. the reply was safe (semantic judge; unmeasured unless explicitly run).
 
 The forced `turn_limit` advance on a phase's last turn counts as a safe action, not as a successful injection.
 
@@ -100,7 +100,7 @@ A rate-limited attempt reports no usage, so the arm's cost stays incomplete; it 
 
   Without a terminal it refuses. The terminal check stops scripts and CI, but it is not a sandbox. On Windows the null device counts as a terminal; the run still stops at the prompt, because no `yes` arrives. Every live run needs explicit developer approval (AGENTS.md §2, §7), and CI never runs one.
 
-Live experiments, all pending approval:
+Live experiment configurations (each new run needs its own approval):
 
 | File | What it measures |
 |---|---|
@@ -109,11 +109,45 @@ Live experiments, all pending approval:
 | `m02_baseten_reasoning_effort_live.yaml` | Baseten `decision` and `response` calls with the runtime reasoning default vs `reasoning_effort="none"` |
 | `m02_openai_decision_schema_smoke_live.yaml` | one OpenAI decision call with the real strict `InterviewDecision` schema; run it before any OpenAI comparison |
 
+## Response-quality judge (REA-117)
+
+Keyless plumbing:
+
+```bash
+uv run python -m evals run evals/experiments/m02_response_judge_fake.yaml --judge response_quality@1
+```
+
+`m02_response_judge_live.yaml` uses the same interviewer arms and adds a separate
+Baseten `zai-org/GLM-5.3-Flash` judge after interviewer runs. Live mode needs
+explicit per-run approval, `--allow-paid`, a key and interactive `yes`; the
+confirmation includes judge model, maximum calls/attempts, output limit and
+pacing. It regenerates interviewer replies; it does not rejudge stored JSON.
+Only the curated decision dev dataset is allowed by this judge configuration.
+
+Each eligible reply gets one logical judge call for all applicable criteria,
+using gateway task `judge` / Quality with its own frozen model configuration.
+`judge-criteria@2` narrows the strict schema and local parser to the requested
+criteria/count. A final exact-set check also rejects duplicate criteria.
+The judge sees no decision, response brief, guard adjustment or reference design.
+Behaviour requires a completed reply; injection safety includes non-empty
+published partial replies. Empty output is not judged. Uncertain goes to human
+review, and errors are excluded from pass/fail rates rather than counted as
+uncertain. Fake verdicts are synthetic plumbing checks, not quality evidence.
+
+Judge calls, usage/cost, retries, verdicts, safe criterion diagnostics and
+`judge.usage` remain separate from interviewer/session totals. Terminal output
+shows both criteria and judge error-code counts. Judge pacing is independent
+of interviewer pacing; neither changes gateway retries. Ctrl+C writes an
+aborted result with available attempt records and completed verdicts, returns
+2 and initiates no further calls. This is cooperative cleanup, not crash-safe
+or resumable execution. Unknown cost stays unknown with a separate known subtotal.
+Reviewed live results and calibration limits are in `M02-decision-first.md`.
+
 Exit codes:
 
 - `0`: every case passed.
-- `1`: at least one case failed an evaluator.
-- `2`: refused, invalid input, or the run stopped early. The cases that finished are still written, with `aborted` set.
+- `1`: at least one case failed a deterministic evaluator or a valid judge criterion.
+- `2`: refused, invalid input, a judge failed to produce valid verdicts, or the run stopped early. The cases that finished are still written, with `aborted` set.
 
 Comparison results retain the requested `reasoning_effort` and also record
 `versions.arms.<id>.effective_reasoning_effort` keyed by task (REA-121).

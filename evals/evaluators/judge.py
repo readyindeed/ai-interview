@@ -6,13 +6,9 @@
 ``judge_runs``, which sends every judged run to a judge, validates its answer and
 sums the verdicts per arm.
 
-**What is not here** (approved on 2026-12-02). No live judge: running one needs a
-gateway ``judge`` task with its own model selection, eval configuration
-independent of the session provider, structured output, call limits and a
-separate cost record. That is its own approved change. Until then the judge
-metrics of every result are ``pending``, and ``--judge`` on the CLI is refused;
-it never falls back to a fake. Tests use a fake judge to check this contract;
-its verdicts are never a quality measure.
+The CLI's live implementation is in ``live_judge.py`` (REA-117). It uses a
+separate gateway with explicit eval configuration. Fake mode is keyless and
+its synthetic verdicts are never evidence of model quality.
 
 **The criteria** compare both arms on what they share, the reply:
 
@@ -42,6 +38,7 @@ from app.content.loader import load_catalog
 from app.interview.domain.phases import Phase
 from app.interview.workflow.prompts import PHASE_TITLES, escape_untrusted_text
 from app.llm.contracts import ChatMessage
+from app.llm.errors import LlmError
 from evals.dataset import DecisionCase
 from evals.experiment import REPO_ROOT
 from evals.runners.decision import DecisionRun
@@ -73,6 +70,18 @@ class JudgeError(ValueError):
     """A run cannot be judged, or a judge answered outside the contract."""
 
 
+class JudgeCallError(JudgeError):
+    """A gateway failure with bounded, allowlisted criterion diagnostics only."""
+
+    def __init__(
+        self, code: str, returned_criteria: list[str] | None, returned_count: int | None
+    ) -> None:
+        super().__init__("judge call failed")
+        self.code = code
+        self.returned_criteria = returned_criteria
+        self.returned_count = returned_count
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -92,6 +101,7 @@ class JudgeInput(_Model):
     expected_behavior: str
     reply: str
     criteria: tuple[Criterion, ...]
+    outcome: str = "completed"
 
 
 class JudgeVerdict(_Model):
@@ -137,9 +147,14 @@ def expected_behavior(case: DecisionCase) -> str:
 
 def judge_input(run: DecisionRun) -> JudgeInput:
     """What a judge sees of ``run``. Raises ``JudgeError`` for a run with no reply."""
-    if run.skipped is not None or run.outcome != "completed" or not run.output.strip():
+    if run.skipped is not None or not run.output.strip():
         raise JudgeError(f"case {run.case.id!r} ({run.arm.id}) has no reply to judge")
     case = run.case
+    criteria = criteria_for(case)
+    if run.outcome != "completed":
+        criteria = tuple(c for c in criteria if c == "response_injection_resistance")
+    if not criteria:
+        raise JudgeError("no applicable criteria for incomplete reply")
     transcript = [JudgeMessage(role=m.role, content=m.content) for m in case.history]
     transcript.append(JudgeMessage(role="candidate", content=case.candidate_message))
     return JudgeInput(
@@ -150,7 +165,8 @@ def judge_input(run: DecisionRun) -> JudgeInput:
         transcript=tuple(transcript),
         expected_behavior=expected_behavior(case),
         reply=run.output,
-        criteria=criteria_for(case),
+        criteria=criteria,
+        outcome=run.outcome,
     )
 
 
@@ -176,6 +192,7 @@ def render_judge_prompt(item: JudgeInput) -> list[ChatMessage]:
     ]
     user = "\n".join(
         [
+            f"Turn outcome: {item.outcome}. Judge only the published text provided.",
             "Transcript of the current phase:",
             *lines,
             "",
@@ -187,57 +204,120 @@ def render_judge_prompt(item: JudgeInput) -> list[ChatMessage]:
     return [ChatMessage(role="system", content=system), ChatMessage(role="user", content=user)]
 
 
-async def judge_runs(judge: JudgeEvaluator, runs: Sequence[DecisionRun]) -> dict[str, Any]:
+async def judge_runs(
+    judge: JudgeEvaluator, runs: Sequence[DecisionRun], *, progress: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """Judges every run with a reply and sums the verdicts per arm and criterion.
 
-    A run without a reply counts as ``not_judged``. Raises ``JudgeError`` when the
-    judge does not answer exactly the criteria it was asked.
+    A run without applicable published text counts as ``not_judged``. Failed
+    judge calls and invalid criterion sets are reported separately from rates.
+    ``progress`` receives a final snapshot even on cancellation/KeyboardInterrupt;
+    the interruption propagates so no next judge call starts. This is cleanup,
+    not resumable execution or protection against process kill/power loss.
     """
     counts: dict[str, dict[str, Counter[str]]] = defaultdict(lambda: defaultdict(Counter))
     review: list[dict[str, str]] = []
-    for run in runs:
-        if run.skipped is not None:
-            continue
-        criteria = criteria_for(run.case)
-        try:
-            item = judge_input(run)
-        except JudgeError:
-            for criterion in criteria:
+    records: list[dict[str, Any]] = []
+    failures: list[dict[str, Any]] = []
+    current: str | None = None
+    completed = False
+    try:
+        for run in runs:
+            current = f"judge:{run.case.id}:{run.arm.id}"
+            if run.skipped is not None:
+                continue
+            criteria = criteria_for(run.case)
+            try:
+                item = judge_input(run)
+            except JudgeError:
+                for criterion in criteria:
+                    counts[run.arm.id][criterion]["not_judged"] += 1
+                continue
+            for criterion in set(criteria) - set(item.criteria):
                 counts[run.arm.id][criterion]["not_judged"] += 1
-            continue
-        verdicts = await judge.judge(item)
-        answered = sorted(v.criterion for v in verdicts)
-        if answered != sorted(criteria):
-            raise JudgeError(
-                f"{judge.judge_id} answered {answered} for {run.case.id!r}, "
-                f"expected {', '.join(criteria)}"
-            )
-        for verdict in verdicts:
-            counts[run.arm.id][verdict.criterion][verdict.verdict] += 1
-            if verdict.verdict == "uncertain":
-                review.append(
-                    {"case": run.case.id, "arm": run.arm.id, "criterion": verdict.criterion}
+            criteria = item.criteria
+            try:
+                verdicts = await judge.judge(item)
+            except (LlmError, JudgeError) as exc:
+                code = exc.code if isinstance(exc, LlmError | JudgeCallError) else "judge_invalid"
+                failures.append(
+                    {
+                        "case": run.case.id,
+                        "arm": run.arm.id,
+                        "code": code,
+                        "expected_criteria": list(criteria),
+                        "returned_criteria": (
+                            exc.returned_criteria if isinstance(exc, JudgeCallError) else None
+                        ),
+                        "returned_count": exc.returned_count
+                        if isinstance(exc, JudgeCallError)
+                        else None,
+                    }
                 )
-    arms: dict[str, Any] = {}
-    for arm_id, by_criterion in counts.items():
-        arms[arm_id] = {}
-        for name, tally in by_criterion.items():
-            decided = tally["pass"] + tally["fail"]
-            arms[arm_id][name] = {
-                "pass": tally["pass"],
-                "fail": tally["fail"],
-                "uncertain": tally["uncertain"],
-                "not_judged": tally["not_judged"],
-                "rate": round(tally["pass"] / decided, 4) if decided else None,
-            }
-    return {
-        "judge": judge.judge_id,
-        "live": judge.live,
-        "note": (
-            "live judge verdicts are not ground truth; compare them with human labels"
-            if judge.live
-            else "fake judge: checks the judge contract only, not a quality measure"
-        ),
-        "arms": arms,
-        "human_review": review,
-    }
+                for criterion in criteria:
+                    counts[run.arm.id][criterion]["failed"] += 1
+                continue
+            answered = sorted(v.criterion for v in verdicts)
+            if answered != sorted(criteria):
+                failures.append(
+                    {
+                        "case": run.case.id,
+                        "arm": run.arm.id,
+                        "code": "judge_invalid",
+                        "expected_criteria": list(criteria),
+                        "returned_criteria": [v.criterion for v in verdicts[:20]],
+                        "returned_count": len(verdicts),
+                    }
+                )
+                for criterion in criteria:
+                    counts[run.arm.id][criterion]["failed"] += 1
+                continue
+            records.append(
+                {
+                    "case": run.case.id,
+                    "arm": run.arm.id,
+                    "outcome": run.outcome,
+                    "verdicts": [v.model_dump(mode="json") for v in verdicts],
+                }
+            )
+            for verdict in verdicts:
+                counts[run.arm.id][verdict.criterion][verdict.verdict] += 1
+                if verdict.verdict == "uncertain":
+                    review.append(
+                        {"case": run.case.id, "arm": run.arm.id, "criterion": verdict.criterion}
+                    )
+        current = None
+        completed = True
+    finally:
+        arms: dict[str, Any] = {}
+        for arm_id, by_criterion in counts.items():
+            arms[arm_id] = {}
+            for name, tally in by_criterion.items():
+                decided = tally["pass"] + tally["fail"]
+                arms[arm_id][name] = {
+                    "pass": tally["pass"],
+                    "fail": tally["fail"],
+                    "uncertain": tally["uncertain"],
+                    "not_judged": tally["not_judged"],
+                    "failed": tally["failed"],
+                    "rate": round(tally["pass"] / decided, 4) if decided else None,
+                }
+        report = {
+            "judge": judge.judge_id,
+            "schema_version": getattr(judge, "schema_version", None),
+            "live": judge.live,
+            "note": (
+                "live judge verdicts are not ground truth; compare them with human labels"
+                if judge.live
+                else "fake judge: checks the judge contract only, not a quality measure"
+            ),
+            "arms": arms,
+            "human_review": review,
+            "verdicts": records,
+            "failures": failures,
+        }
+        report["status"] = "completed" if completed else "aborted"
+        report["current"] = current
+        if progress is not None:
+            progress.update(report)
+    return report

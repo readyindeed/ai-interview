@@ -1,0 +1,30 @@
+# M02 comparison, LIVE on Baseten (D15, REA-45). PAID: every case calls the
+# provider, once for single-pass and twice for decision-first. Runs only with
+# --allow-paid and an interactive confirmation, and each run needs explicit
+# developer approval. Invalid-output cases are skipped live: only the fake
+# provider can produce them. Same arms, dataset and model as the keyless file.
+id: m02-response-judge-baseten-live
+description: Live single-pass vs decision-first on the approved Baseten default model.
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/component/decision/dev/cases.jsonl
+mode: live
+# REA-119: wait 8 s between runs. Baseten's unverified tier allows 15 requests a
+# minute, and a decision-first run makes two calls. Eval pacing only: the
+# gateway's retry policy is unchanged.
+pace_seconds: 8
+arms:
+  - id: single-pass
+    workflow_version: baseline-single-pass@1
+    prompt: baseline/interviewer@1
+  - id: decision-first
+    workflow_version: decision-first@2
+    prompt: decision@2+response@2+rules@2+phase@1
+
+# Opt in with --judge response_quality@1. No judge calls without the flag.
+judge:
+  provider: baseten
+  model: zai-org/GLM-5.3-Flash
+  max_calls: 60
+  max_output_tokens: 1024
+  pace_seconds: 4

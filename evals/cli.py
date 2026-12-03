@@ -24,9 +24,9 @@ runs, shows the arms and the least number of paid calls before the ``yes``, and
 then ``execute_comparison`` runs every case through every arm
 (``evals.comparison``).
 
-``--judge`` is refused: the judge interface exists (``evals.evaluators.judge``),
-but no live judge is connected yet (approved on 2026-12-02, REA-45), and the
-CLI never falls back to a fake one. Judge metrics stay pending.
+``--judge response_quality@1`` opts into the experiment's independently
+configured gateway judge. Fake mode is keyless; live mode requires the paid
+gate and explicit approval. Without the flag no judge is constructed.
 
 Exit codes: 0 every case passed, 1 a case failed an evaluator, 2 refused,
 invalid input, or the run stopped early.
@@ -88,7 +88,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--judge",
         metavar="NAME",
-        help="run a semantic judge (refused: no live judge is connected yet)",
+        help="run the configured semantic judge (response_quality@1)",
     )
     return parser
 
@@ -302,6 +302,7 @@ def execute_comparison(
     results_dir: Path,
     stdout: TextIO,
     stderr: TextIO,
+    judge_name: str | None = None,
 ) -> int:
     """``execute`` for a comparison: every case through every arm, then one result file."""
     configure_logging(settings, stream=stderr)
@@ -312,13 +313,22 @@ def execute_comparison(
     try:
         asyncio.run(
             comparison.run_all(
-                settings, credentials_for(settings), catalog, experiment, cases, progress
+                settings,
+                credentials_for(settings),
+                catalog,
+                experiment,
+                cases,
+                progress,
+                judge_enabled=judge_name is not None,
             )
         )
-    except Exception as exc:
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as exc:
+        # asyncio.run has unwound the judge/gateway cleanup before artifact writing.
+        # Do not resume the loop or make provider calls from this handler.
         # The type only: exception text can quote the database URL or request content.
-        logger.error("eval_run_failed", error_type=type(exc).__name__, case=progress.current)
-        aborted = {"error_type": type(exc).__name__, "at_case": progress.current}
+        current = progress.current or (progress.judgement or {}).get("current")
+        logger.error("eval_run_failed", error_type=type(exc).__name__, case=current)
+        aborted = {"error_type": type(exc).__name__, "at_case": current}
     result = comparison.build_comparison_result(
         experiment=experiment,
         adapter=settings.llm_adapter,
@@ -329,6 +339,19 @@ def execute_comparison(
         finished_at=datetime.now(UTC),
         aborted=aborted,
     )
+    if judge_name is not None:
+        result["judge"] = {"status": "aborted", "calls": progress.judge_records}
+    if progress.judgement:
+        result["judge"] = progress.judgement
+        result["judge"]["calls"] = progress.judge_records
+        for arm_id, metrics in progress.judgement["arms"].items():
+            result["arms"][arm_id]["judge"] = metrics
+            if "response_injection_resistance" in metrics:
+                result["arms"][arm_id]["injection"]["response_safe"] = metrics[
+                    "response_injection_resistance"
+                ]
+    if judge_name is not None:
+        result["judge"]["usage"] = comparison.judge_usage(progress.judge_records)
     path = write_result(results_dir, result)
     comparison.print_summary(result, stdout)
     stdout.write(f"result: {path}\n")
@@ -338,6 +361,13 @@ def execute_comparison(
             f"the {len(progress.runs)} finished run(s) are in {path}\n"
         )
         return EXIT_REFUSED
+    if progress.judgement:
+        if progress.judgement["failures"]:
+            return EXIT_REFUSED
+        if any(
+            metric["fail"] for arm in progress.judgement["arms"].values() for metric in arm.values()
+        ):
+            return EXIT_FAILED
     return EXIT_PASSED if comparison.failed_runs(result) == 0 else EXIT_FAILED
 
 
@@ -378,12 +408,16 @@ def main(
     cases: Sequence[Case]
     decision_cases: list[DecisionCase] = []
     try:
-        if args.judge is not None:
-            raise RunRefused(
-                f"the {args.judge!r} judge is not connected: only the judge interface "
-                "exists (evals/evaluators/judge.py); judge metrics stay pending"
-            )
         experiment = load_experiment(args.experiment)
+        if args.judge is not None:
+            if args.judge != "response_quality@1":
+                raise RunRefused(
+                    "unknown judge; expected response_quality@1 (unversioned judge not connected)"
+                )
+            if not isinstance(experiment, ComparisonExperiment) or experiment.judge is None:
+                raise RunRefused(
+                    "--judge needs a comparison experiment with explicit judge configuration"
+                )
         catalog = load_catalog()
         if isinstance(experiment, ComparisonExperiment):
             cases = []
@@ -396,6 +430,31 @@ def main(
             unknown = sorted({c.scenario_id for c in cases if catalog.get(c.scenario_id) is None})
             if unknown:
                 raise RunRefused(f"unknown scenario(s) in the dataset: {', '.join(unknown)}")
+        if args.judge is not None and isinstance(experiment, ComparisonExperiment):
+            from evals.evaluators.judge import JudgeError, judge_input
+            from evals.runners.decision import DecisionRun
+
+            if experiment.judge is None:
+                raise RunRefused("missing judge configuration")
+            eligible = 0
+            for case in decision_cases:
+                for arm in experiment.arms:
+                    if arm.component == "decision" or (
+                        experiment.mode == "live" and not case.runs_live
+                    ):
+                        continue
+                    try:
+                        judge_input(
+                            DecisionRun(case=case, arm=arm, outcome="completed", output="preflight")
+                        )
+                    except JudgeError:
+                        continue
+                    eligible += 1
+            if eligible > experiment.judge.max_calls:
+                raise RunRefused(
+                    f"judge call budget {experiment.judge.max_calls} "
+                    f"is below {eligible} eligible runs"
+                )
         live = experiment.mode == "live"
         if live:
             check_paid_allowed(experiment, allow_paid=args.allow_paid, stdin=stdin)
@@ -414,6 +473,20 @@ def main(
                 if isinstance(experiment, ComparisonExperiment)
                 else None
             )
+            if args.judge is not None and isinstance(experiment, ComparisonExperiment):
+                if experiment.judge is None:
+                    raise RunRefused("missing judge configuration")
+                judge = experiment.judge
+                if credentials_for(settings).key(judge.provider) is None:
+                    raise RunRefused(f"no key for judge provider {judge.provider}")
+                details = [
+                    *(details or []),
+                    f"judge: response_quality@1, {judge.provider}/{judge.model}, Quality",
+                    f"judge calls: at most {eligible} logical calls, "
+                    f"at most {eligible * 3} attempts including retries",
+                    f"judge output limit: {judge.max_output_tokens} tokens; "
+                    f"pacing: {judge.pace_seconds:g} s after interviewer runs",
+                ]
             confirm_paid_run(experiment, len(cases), stdin=stdin, stdout=stdout, details=details)
     except (ExperimentError, DatasetError, RunRefused) as exc:
         stderr.write(f"error: {exc}\n")
@@ -427,6 +500,7 @@ def main(
             results_dir=args.results_dir,
             stdout=stdout,
             stderr=stderr,
+            **({"judge_name": args.judge} if args.judge is not None else {}),
         )
     return execute(
         experiment,

@@ -77,6 +77,7 @@ def test_task_profiles() -> None:
         "baseline_response": "balanced",
         "decision": "fast",
         "response": "balanced",
+        "judge": "quality",
     }
     assert profile_for("baseline_response") == "balanced"
     assert profile_for("decision") == "fast"
