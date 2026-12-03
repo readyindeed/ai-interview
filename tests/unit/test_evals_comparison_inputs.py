@@ -138,6 +138,10 @@ def test_the_m01_experiment_still_loads_as_a_single_workflow_run() -> None:
         ({"workflow_version": "decision-first@2"}, "workflow_version"),
         # REA-45: the guard changed in @2, so a file still naming @1 is refused.
         ({"arms": [{**DECIDE, "workflow_version": "decision-first@1"}]}, "decision-first@1"),
+        # REA-119: pacing is a fixed wait between live runs, 0 to 60 seconds.
+        ({"mode": "live", "pace_seconds": -1}, "pace_seconds"),
+        ({"mode": "live", "pace_seconds": 61}, "pace_seconds"),
+        ({"pace_seconds": 5}, "live"),
     ],
 )
 def test_an_invalid_comparison_is_refused_with_a_clear_message(
@@ -145,3 +149,23 @@ def test_an_invalid_comparison_is_refused_with_a_clear_message(
 ) -> None:
     with pytest.raises(ExperimentError, match=message):
         load_experiment(_write(tmp_path / "experiment.yaml", **overrides))
+
+
+# --- Pacing (REA-119) -------------------------------------------------------------------
+
+
+def test_pacing_is_off_unless_the_experiment_sets_it() -> None:
+    assert _comparison(load_experiment(COMPARISON)).pace_seconds == 0
+    assert _comparison(load_experiment(OPENAI_SMOKE)).pace_seconds == 0
+
+
+def test_a_live_comparison_may_set_a_pace(tmp_path: Path) -> None:
+    path = _write(tmp_path / "experiment.yaml", mode="live", pace_seconds=8)
+    assert _comparison(load_experiment(path)).pace_seconds == 8
+
+
+@pytest.mark.parametrize("path", [COMPARISON_LIVE, REASONING_LIVE])
+def test_the_baseten_live_runs_are_paced(path: Path) -> None:
+    # Baseten's unverified tier allows 15 requests a minute; a decision-first
+    # run makes two calls, so 8 s between runs keeps under it.
+    assert _comparison(load_experiment(path)).pace_seconds == 8

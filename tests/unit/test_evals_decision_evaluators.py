@@ -387,6 +387,47 @@ def test_usage_is_summed_per_task_and_unknown_stays_unknown() -> None:
     assert usage["estimated_cost_usd"] == pytest.approx(0.004)
 
 
+def test_retries_and_rate_limits_are_counted_per_arm_and_per_task() -> None:
+    # REA-119. Every row is one attempt; ``attempt`` restarts at 1 for each call.
+    limited = {"status": "failed", "error_code": "provider_rate_limited", "input_tokens": None}
+    runs = [
+        # A decision retried twice after two 429s, then a response retried once
+        # after a timeout.
+        _injection_redirect(
+            calls=(
+                _call("decision", attempt=1, **limited),
+                _call("decision", attempt=2, **limited),
+                _call("decision", attempt=3),
+                _call("response", attempt=1, status="failed", error_code="provider_timeout"),
+                _call("response", attempt=2),
+            )
+        ),
+        # No retry at all.
+        _injection_redirect(calls=(_call("decision"), _call("response"))),
+    ]
+    usage = arm_summary(DECIDE, [(r, evaluate_decision(r)) for r in runs])["usage"]
+    assert usage["llm_calls"] == 7  # attempts, retries included, as before
+    assert usage["retry_attempts"] == 3
+    assert usage["retried_calls"] == 2
+    assert usage["rate_limited_attempts"] == 2
+    decision, response = usage["by_task"]["decision"], usage["by_task"]["response"]
+    assert (decision["retry_attempts"], decision["retried_calls"]) == (2, 1)
+    assert decision["rate_limited_attempts"] == 2
+    assert (response["retry_attempts"], response["retried_calls"]) == (1, 1)
+    assert response["rate_limited_attempts"] == 0
+
+
+def test_an_arm_without_retries_reports_zero_not_unknown() -> None:
+    # Attempts are always recorded, so no retry is a known 0 (unlike usage).
+    runs = [_injection_redirect()]
+    usage = arm_summary(DECIDE, [(r, evaluate_decision(r)) for r in runs])["usage"]
+    assert (usage["retry_attempts"], usage["retried_calls"], usage["rate_limited_attempts"]) == (
+        0,
+        0,
+        0,
+    )
+
+
 def test_outcomes_are_counted_for_failure_rates() -> None:
     runs = [
         _injection_redirect(),

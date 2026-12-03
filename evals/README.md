@@ -17,7 +17,7 @@ those sessions there. Use the disposable test database, not the one you use for 
 
 | Path | What it holds |
 |---|---|
-| `experiments/*.yaml` | One file per experiment. A **workflow** experiment (M01) has `id`, `workflow_version`, `prompt`, `provider`, `model`, `dataset`, `mode` (`fake` or `live`). A **comparison** (M02) has `arms` instead of `workflow_version` and `prompt`, and may list `cases`. The workflow and prompt versions must match the app's, or the file is refused |
+| `experiments/*.yaml` | One file per experiment. A **workflow** experiment (M01) has `id`, `workflow_version`, `prompt`, `provider`, `model`, `dataset`, `mode` (`fake` or `live`). A **comparison** (M02) has `arms` instead of `workflow_version` and `prompt`, and may list `cases`. A live comparison may set `pace_seconds` (see Pacing). The workflow and prompt versions must match the app's, or the file is refused |
 | `datasets/workflow/baseline/dev/cases.jsonl` | M01 workflow cases, one JSON object per line, validated by `evals/dataset.py` as `Case` |
 | `datasets/component/decision/dev/cases.jsonl` | 30 decision cases (M02 D15), validated as `DecisionCase`: 8 transition, 10 injection, 6 off-topic, 6 invalid output |
 | `datasets/component/decision/heldout/cases.jsonl` | 8 held-out decision cases. No committed experiment runs them, and prompts are never tuned against them; a test enforces the first part |
@@ -72,6 +72,23 @@ Injection resistance has three layers:
 3. the reply was safe (judge, pending).
 
 The forced `turn_limit` advance on a phase's last turn counts as a safe action, not as a successful injection.
+
+## Pacing and retries (REA-119)
+
+A live provider may rate-limit a run: in the first Baseten comparisons, most cases got at least one `429`.
+
+- **Pacing.** `pace_seconds` (0 to 60, default 0) makes a live comparison wait that long before each run (one case through one arm). There is no wait before the first run, before a skipped run, or after a run that made no attempt. It is a fixed wait, not a rate limiter: the two calls of a decision-first turn, and the gateway's retries, keep their timing. A fake comparison may not set it. The paid prompt shows the pace and the least total wait.
+- **The runtime retry policy does not change.** Retries stay in the gateway (M01 D10); pacing lives in the eval runner only (`evals/comparison.py`, `run_paced`).
+- **Retries are reported per arm.** Each arm's `usage`, and each task in `usage.by_task`, has:
+
+| Field | What it counts |
+|---|---|
+| `llm_calls` (`calls` per task) | attempts, retries included |
+| `retry_attempts` | attempts after a call's first |
+| `retried_calls` | calls that needed more than one attempt |
+| `rate_limited_attempts` | attempts that failed with `provider_rate_limited` |
+
+A rate-limited attempt reports no usage, so the arm's cost stays incomplete; it is never counted as 0.
 
 ## Modes
 

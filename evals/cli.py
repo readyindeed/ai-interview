@@ -157,7 +157,17 @@ def comparison_details(
         f"arms: {', '.join(arm.id for arm in experiment.arms)}",
         f"cases: {running}{skipped}",
         f"calls: at least {running * _calls_per_run(experiment)} (transient retries may add calls)",
+        _pacing(experiment, running * len(experiment.arms)),
     ]
+
+
+def _pacing(experiment: ComparisonExperiment, runs: int) -> str:
+    """The pacing line (REA-119): the wait between runs and its least total."""
+    pace = experiment.pace_seconds
+    if not pace:
+        return "pacing: none"
+    waits = max(runs - 1, 0)
+    return f"pacing: {pace:g} s between runs (at least {waits * pace:g} s of waiting in all)"
 
 
 def select_cases(

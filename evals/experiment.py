@@ -19,6 +19,11 @@ guard, no response) or ``response`` (the case's fake decision through the
 guard, then the real response call). ``reasoning_effort: none`` sends Baseten
 ``reasoning_effort="none"`` for that arm's calls through an eval-only adapter
 (``evals/runners/reasoning.py``); ``runtime`` keeps the app's D11 table.
+
+``pace_seconds`` (REA-119) makes a live comparison wait that long between two
+runs that call the provider (``evals.comparison.run_paced``), to stay under a
+provider's rate limit. It is eval pacing only: the gateway's retry policy (M01
+D10) is unchanged, and a fake run, which calls no provider, may not set it.
 """
 
 from pathlib import Path
@@ -141,6 +146,8 @@ class ComparisonExperiment(BaseModel):
     arms: tuple[Arm, ...] = Field(min_length=1)
     # Only these case ids, in this order (``None``: every case of the dataset).
     cases: tuple[str, ...] | None = Field(default=None, min_length=1)
+    # Seconds to wait between two runs that call the provider (REA-119); 0: none.
+    pace_seconds: float = Field(default=0, ge=0, le=60)
 
     @field_validator("provider")
     @classmethod
@@ -151,6 +158,8 @@ class ComparisonExperiment(BaseModel):
 
     @model_validator(mode="after")
     def _arms(self) -> Self:
+        if self.pace_seconds and self.mode != "live":
+            raise ValueError("pace_seconds is for live runs: a fake run calls no provider")
         ids = [arm.id for arm in self.arms]
         if len(set(ids)) != len(ids):
             raise ValueError("arm ids must be unique")

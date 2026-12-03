@@ -256,7 +256,9 @@ def _gateway_factory(
     return factory
 
 
-def _skip_reason(case: DecisionCase, arm: Arm, settings: Settings) -> str | None:
+def skip_reason(case: DecisionCase, arm: Arm, settings: Settings) -> str | None:
+    """Why ``case`` does not run through ``arm`` (``None``: it runs). The pacing of
+    ``evals.comparison`` asks before the run, so a skipped run is never waited for."""
     if case.fake_only and settings.llm_adapter != "fake":
         return SKIP_FAKE_ONLY_LIVE
     if case.category != "invalid_output":
@@ -294,7 +296,7 @@ async def run_case(
     arm: Arm,
 ) -> DecisionRun:
     """Runs ``case`` through ``arm`` in a new session (see the module docstring)."""
-    skipped = _skip_reason(case, arm, settings)
+    skipped = skip_reason(case, arm, settings)
     if skipped is not None:
         return DecisionRun(case=case, arm=arm, skipped=skipped)
     seeded = await seed_case(
