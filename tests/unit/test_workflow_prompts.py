@@ -335,6 +335,7 @@ def test_prompt_files_use_only_the_known_template_variables() -> None:
         "checklist",
     }
     response_vars = {"action", "response_brief", "hint_text"}
+    summary_vars = {"scenario_title", "problem", "structured_facts", "phase_title"}  # REA-20
     found = {
         path.relative_to(PROMPTS_DIR).as_posix(): set(re.findall(r"{([a-z_]+)}", path.read_text()))
         for path in PROMPTS_DIR.rglob("*.md")
@@ -343,6 +344,7 @@ def test_prompt_files_use_only_the_known_template_variables() -> None:
     for version in ("v1", "v2"):  # v1 stays as it was, for rows that name it
         assert found.pop(f"decision/decision.{version}.md") == decision_vars
         assert found.pop(f"response/response.{version}.md") == response_vars
+    assert found.pop("summary/phase_summary.v1.md") == summary_vars
     assert all(variables == set() for variables in found.values()), found
 
 

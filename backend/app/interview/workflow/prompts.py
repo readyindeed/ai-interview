@@ -74,6 +74,7 @@ __all__ = [
     "escape_untrusted_text",
     "render_pack",
     "response_prompt",
+    "summary_prompt_ref",
 ]
 
 type Call = Literal["decision", "response"]
@@ -92,6 +93,16 @@ def _template(call: Call, phase: Phase) -> ChatPromptTemplate:
 
 def _prompt_ref(call: Call, phase: Phase) -> PromptRef:
     source = default_registry().source(call, phase.value)
+    return PromptRef(
+        prompt_id=source.prompt_id,
+        prompt_version=source.prompt_version,
+        prompt_sha256=source.sha256,
+    )
+
+
+def summary_prompt_ref() -> PromptRef:
+    """What a phase summary call records: the manifest task ``summary`` (M03 D2)."""
+    source = default_registry().source("summary")
     return PromptRef(
         prompt_id=source.prompt_id,
         prompt_version=source.prompt_version,

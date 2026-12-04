@@ -78,7 +78,10 @@ def test_task_profiles() -> None:
         "decision": "fast",
         "response": "balanced",
         "judge": "quality",
+        # M03 A9: the phase summary is a small, fast structured call.
+        "summary": "fast",
     }
     assert profile_for("baseline_response") == "balanced"
     assert profile_for("decision") == "fast"
     assert profile_for("response") == "balanced"
+    assert profile_for("summary") == "fast"

@@ -155,10 +155,12 @@ SUMMARY_POLICY = ContextPolicy(
     inputs=MappingProxyType(
         {
             "shared_rules": P0,
+            "task_instructions": P0,
             "phase_instructions": P0,
             "problem": P0,
             "structured_facts": P0,
-            # The phase being summarized, whole: never compressed (D5).
+            # The phase being summarized, whole: never compressed (D5). Its title
+            # is part of it (the ``phase_title`` value of the summary template).
             "completed_phase_transcript": P0,
         }
     ),
@@ -405,15 +407,21 @@ def summary_pack(
 ) -> ContextPack:
     """The input of the summary of ``phase``: its raw messages, never an earlier summary.
 
-    ``messages`` are the completed turns' messages of that phase (A4, chosen by
-    M03-T02). The summary task file comes with T02; until then the phase
-    instructions are the phase's title.
+    ``messages`` are the messages of that phase's completed turns (A4, chosen by
+    ``app.interview.phase_summaries``); ``facts`` are the earlier phases'
+    structured facts (D4; approved for REA-20). The template is the manifest
+    task ``summary``: the shared rules and ``summary/phase_summary.v1.md``,
+    whose ``{phase_title}`` names the phase. Without earlier facts the facts
+    item is an empty JSON list, so the template's slot is never left open.
     """
     offers = [
-        *_template_offers(default_registry().source("shared")),
-        Offer("phase_instructions", "summarized_phase", "system", PHASE_TITLES[phase], True),
+        *_template_offers(default_registry().source("summary")),
+        Offer("completed_phase_transcript", "phase_title", "system", PHASE_TITLES[phase], True),
         *_problem_offers(snapshot),
-        *_facts_offers(facts),
+        *(
+            _facts_offers(facts)
+            or [Offer("structured_facts", "structured_facts", "system", "[]", trusted=False)]
+        ),
         *_message_offers(messages, "completed_phase_transcript"),
     ]
     return build_pack(SUMMARY_POLICY, offers)

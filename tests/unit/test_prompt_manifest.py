@@ -63,6 +63,7 @@ def test_the_real_manifest_and_lock_are_valid() -> None:
         "decision": 2,
         "response": 2,
         "baseline_response": 1,
+        "summary": 1,
     }
 
 
@@ -119,7 +120,7 @@ def test_a_phase_task_needs_a_phase_and_a_plain_task_refuses_one() -> None:
     with pytest.raises(ValueError, match="has no phase"):
         registry.source("baseline_response", "deep_dive")
     with pytest.raises(ValueError, match="unknown prompt task"):
-        registry.source("summary")
+        registry.source("no_such_task")
 
 
 # --- Lock: a file change needs a version bump ---------------------------------------
@@ -146,9 +147,11 @@ def test_a_shared_file_needs_a_bump_of_every_task_that_uses_it(root: Path) -> No
     _bump(root, "shared")
     with pytest.raises(PromptManifestError) as raised:
         write_lock(root)
-    assert "decision@2" in str(raised.value) and "response@2" in str(raised.value)
+    for task in ("decision@2", "response@2", "summary@1"):
+        assert task in str(raised.value)
     _bump(root, "decision")
     _bump(root, "response")
+    _bump(root, "summary")
     write_lock(root)
     assert load_registry(root).versions()["response"] == 3
 

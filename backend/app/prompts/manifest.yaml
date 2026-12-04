@@ -28,6 +28,13 @@ tasks:
       - shared/rules.v2.md
       - response/response.v2.md
       - response/phases/{phase}.v1.md
+  # M03 D5: the summary of one completed phase (REA-20).
+  summary:
+    version: 1
+    directory: summary
+    parts:
+      - shared/rules.v2.md
+      - summary/phase_summary.v1.md
   # The M01 single-pass baseline; the M02 single-pass eval arm still runs it.
   baseline_response:
     version: 1

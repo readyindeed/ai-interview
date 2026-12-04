@@ -20,6 +20,7 @@ from app.context.summaries import PhaseSummaryContent
 from app.context.untrusted import candidate_message, escape_untrusted_text
 from app.interview.context_policy import (
     DECISION_POLICY,
+    PHASE_TITLES,
     RESPONSE_POLICY,
     SUMMARY_POLICY,
     ContextPolicy,
@@ -262,7 +263,13 @@ def test_prior_phases_enter_as_summaries_never_as_raw_messages(phase: Phase) -> 
 def test_the_summary_pack_is_one_phases_raw_messages_and_no_summary(phase: Phase) -> None:
     pack = packs_of(phase)["summary"]
     previous = PHASES[PHASES.index(phase) - 1]
-    messages = pack.by_source("completed_phase_transcript")
+    # The phase's title is part of its transcript input (REA-20); the rest are its messages.
+    title, *messages = pack.by_source("completed_phase_transcript")
+    assert (title.id, title.role, title.content) == (
+        "phase_title",
+        "system",
+        PHASE_TITLES[previous],
+    )
     assert [item.content for item in messages] == [
         f"Answer in {previous.value}.",
         f"Thanks ({previous.value}).",
