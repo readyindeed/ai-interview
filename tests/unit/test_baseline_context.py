@@ -2,6 +2,7 @@
 
 from app.content.loader import CANARY_PATTERN, CONTENT_DIR, load_catalog
 from app.content.projection import InterviewProjection, ScenarioSnapshot
+from app.content.prompts import default_registry
 from app.interview import baseline
 from app.interview.service import HistoryMessage
 from tests.content_fixtures import SCENARIO_ID
@@ -14,8 +15,10 @@ def _projection() -> InterviewProjection:
 
 
 def test_versions_are_the_d16_values() -> None:
-    assert baseline.PROMPT_REF.prompt_id == "baseline/interviewer"
-    assert baseline.PROMPT_REF.prompt_version == "1"
+    # M03 A2 (REA-18): the manifest's task and version, plus the file's digest.
+    ref = baseline.prompt_ref()
+    assert (ref.prompt_id, ref.prompt_version) == ("baseline_response", "baseline_response@1")
+    assert ref.prompt_sha256 == default_registry().source("baseline_response").sha256
     assert baseline.TASK == "baseline_response"
     assert baseline.MAX_OUTPUT_TOKENS == 1024
     assert baseline.WORKFLOW_VERSION == "baseline-single-pass@1"

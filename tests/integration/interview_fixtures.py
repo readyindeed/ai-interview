@@ -6,6 +6,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.config import Settings
 
 INTERVIEW_TABLES = (
+    "debug_traces",
+    "phase_summaries",
     "llm_calls",
     "phase_transitions",
     "messages",

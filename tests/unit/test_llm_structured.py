@@ -31,7 +31,9 @@ from app.llm.gateway import LlmGateway, Timeouts
 from app.llm.structured import strict_json_schema
 from tests.unit.test_llm_gateway import Clock, VirtualTime
 
-PROMPT = PromptRef(prompt_id="decision", prompt_version="1+rules@1+phase.deep_dive@1")
+PROMPT = PromptRef(
+    prompt_id="decision", prompt_version="1+rules@1+phase.deep_dive@1", prompt_sha256="0" * 64
+)
 CONFIG = ModelConfig(fast="fast-model", balanced="balanced-model", quality="quality-model")
 MESSAGES = [ChatMessage(role="system", content="decide"), ChatMessage(role="user", content="hi")]
 

@@ -26,6 +26,7 @@ the same facts. ``uncertain`` verdicts go to human review and stay out of the
 rates; judge verdicts are not ground truth (ARCHITECTURE §12).
 """
 
+import hashlib
 from collections import Counter, defaultdict
 from collections.abc import Sequence
 from functools import cache
@@ -173,6 +174,16 @@ def judge_input(run: DecisionRun) -> JudgeInput:
 @cache
 def _template(path: Path) -> str:
     return path.read_text(encoding="utf-8").strip()
+
+
+def judge_prompt_sha256() -> str:
+    """The digest of the judge's rules file, as sent (M03 D2: every row names its bytes).
+
+    The judge prompt belongs to the evals, not to the app's prompt manifest.
+    """
+    return hashlib.sha256(
+        _template(JUDGE_DIR / "response_quality.v1.md").encode("utf-8")
+    ).hexdigest()
 
 
 def render_judge_prompt(item: JudgeInput) -> list[ChatMessage]:

@@ -27,7 +27,7 @@ from app.llm.fake import DEMO_ANSWER, FakeLlmAdapter, FakePause, FakeStream
 from app.llm.gateway import LlmGateway, Timeouts, create_gateway
 from tests.conftest import SENTINEL_DATABASE_URL
 
-PROMPT = PromptRef(prompt_id="baseline/interviewer", prompt_version="1")
+PROMPT = PromptRef(prompt_id="baseline/interviewer", prompt_version="1", prompt_sha256="0" * 64)
 CONFIG = ModelConfig.single("gpt-5.4-mini")
 MESSAGES = [ChatMessage(role="user", content="hello")]
 FAST = Timeouts(first_chunk_seconds=0.2, idle_seconds=0.2, total_seconds=1.0)

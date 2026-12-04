@@ -22,6 +22,7 @@ from evals.evaluators.judge import (
     JudgeVerdict,
     _Model,
     judge_input,
+    judge_prompt_sha256,
     render_judge_prompt,
 )
 from evals.experiment import JudgeConfig
@@ -121,7 +122,11 @@ class GatewayJudge:
         request = self.gateway.build_request(
             task="judge",
             messages=render_judge_prompt(item),
-            prompt_ref=PromptRef(prompt_id="response_quality", prompt_version="1"),
+            prompt_ref=PromptRef(
+                prompt_id="response_quality",
+                prompt_version="1",
+                prompt_sha256=judge_prompt_sha256(),
+            ),
             max_output_tokens=self.max_output_tokens,
             correlation=Correlation(request_id=f"judge:{item.case_id}:{item.arm_id}"),
         )

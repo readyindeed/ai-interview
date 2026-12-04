@@ -29,6 +29,7 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 
 from app.config import Settings
+from app.content.prompts import default_registry
 from app.factory import create_app
 from app.interview.workflow.prompts import PROMPTS_DIR
 from app.interview.workflow.turn_graph import MAX_OUTPUT_TOKENS
@@ -377,11 +378,10 @@ async def test_a_row_carries_versions_identity_and_correlation(
         assert call.model_requested == "gpt-5.4-mini"
         assert call.started_at <= call.finished_at
 
-    # M02 D10: each call names every prompt file it used.
-    assert (row.prompt_id, row.prompt_version) == (
-        "response",
-        "2+rules@2+phase.problem_introduction@1",
-    )
+    # M03 A2 (REA-18): ``<task>@<N>`` from the manifest, and the digest of the
+    # exact template the call used (the phase's files, joined).
+    assert (row.prompt_id, row.prompt_version) == ("response", "response@2")
+    assert row.prompt_sha256 == default_registry().source("response", "problem_introduction").sha256
     assert (row.task, row.profile) == ("response", "balanced")
     assert row.model_reported == "fake-model-2026-01-01"
     assert row.params == {
@@ -395,10 +395,11 @@ async def test_a_row_carries_versions_identity_and_correlation(
     assert row.ttft_ms is not None and row.latency_ms is not None
     assert row.latency_ms >= row.ttft_ms >= 0
 
-    assert (decision.prompt_id, decision.prompt_version) == (
-        "decision",
-        "2+rules@2+phase.problem_introduction@1",
+    assert (decision.prompt_id, decision.prompt_version) == ("decision", "decision@2")
+    assert decision.prompt_sha256 == (
+        default_registry().source("decision", "problem_introduction").sha256
     )
+    assert decision.context_meta is None  # written from M03-T04 on
     assert (decision.task, decision.profile) == ("decision", "fast")
     assert decision.model_reported == "fake-model"
     assert decision.params == {
@@ -652,6 +653,8 @@ async def test_a_row_without_a_session_is_allowed(sessionmaker: Maker) -> None:
         {"attempt": 0},
         {"session_id": uuid.uuid4()},
         {"turn_id": uuid.uuid4()},
+        {"prompt_sha256": "not-a-digest"},
+        {"prompt_sha256": "A" * 64},
     ],
 )
 async def test_the_schema_refuses_invalid_rows(

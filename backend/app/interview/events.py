@@ -221,6 +221,12 @@ ERROR_MESSAGES: dict[TurnErrorCode, str] = {
     "Retry the turn.",
     "decision_refused": "The interviewer model declined to respond to this message.",
     "response_truncated": "The answer was cut off at the output limit. Retry the turn.",
+    "context_budget_exceeded": "The interview context is too large for this model. "
+    "Shorten your message, or start a new session with a model that has a larger context.",
+    "context_window_unknown": "The context size of this model is unknown. "
+    "Set APP_<PROVIDER>_MAX_INPUT_TOKENS for it, or start a new session with another model.",
+    "phase_summary_failed": "The summary of the previous phase could not be made. Retry the turn.",
+    "phase_summary_invalid": "The summary of the previous phase could not be read. Retry the turn.",
     "state_conflict": "The session changed while this turn ran. Retry the turn.",
 }
 if set(ERROR_MESSAGES) != set(TURN_ERROR_TABLE):  # every code has exactly one message

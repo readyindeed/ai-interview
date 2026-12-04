@@ -51,6 +51,7 @@ from typing import Literal
 import structlog
 
 from app.content.projection import InterviewProjection
+from app.content.prompts import default_registry
 from app.interview import service
 from app.interview.events import TurnEvent
 from app.interview.service import BegunTurn, HistoryMessage, Sessionmaker
@@ -63,10 +64,23 @@ from app.llm.gateway import GatewayFactory
 logger = structlog.stdlib.get_logger(__name__)
 
 PROMPT_PATH = Path(__file__).resolve().parent.parent / "prompts" / "baseline" / "interviewer.v1.md"
-PROMPT_REF = PromptRef(prompt_id="baseline/interviewer", prompt_version="1")
 TASK: Literal["baseline_response"] = "baseline_response"
 MAX_OUTPUT_TOKENS = 1024
 WORKFLOW_VERSION = service.WORKFLOW_VERSION
+
+
+@cache
+def prompt_ref() -> PromptRef:
+    """The manifest's ``baseline_response`` task (M03 A2): ``baseline_response@1``.
+
+    M01 rows recorded ``baseline/interviewer`` version ``1``; they keep it.
+    """
+    source = default_registry().source(TASK)
+    return PromptRef(
+        prompt_id=source.prompt_id,
+        prompt_version=source.prompt_version,
+        prompt_sha256=source.sha256,
+    )
 
 
 @cache
@@ -133,7 +147,7 @@ async def run_turn(
         request = gateway.build_request(
             task=TASK,
             messages=build_messages(InterviewProjection.from_snapshot(snapshot), history),
-            prompt_ref=PROMPT_REF,
+            prompt_ref=prompt_ref(),
             correlation=Correlation(
                 session_id=turn.session_id, turn_id=turn.id, request_id=request_id
             ),

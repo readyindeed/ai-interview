@@ -45,6 +45,11 @@ type ErrorCode = Literal[
     "decision_truncated",
     "decision_refused",
     "response_truncated",
+    # M03 D14: context assembly and phase summaries (raised from M03-T02/T03 on).
+    "context_budget_exceeded",
+    "context_window_unknown",
+    "phase_summary_failed",
+    "phase_summary_invalid",
 ]
 type UserAction = Literal[
     "configure_key", "check_provider_account", "edit_input", "retry", "wait_and_retry", "none"
@@ -81,6 +86,17 @@ ERROR_TABLE: dict[ErrorCode, tuple[bool, UserAction]] = {
     "decision_refused": (False, "edit_input"),
     # The streamed reply hit the output limit. Never committed; the user may retry.
     "response_truncated": (True, "retry"),
+    # M03 D14 (REA-18). The turn's own codes, kept here with the gateway's so the
+    # turn's existing ``LlmError`` path carries them. ``prompt_manifest_invalid``
+    # is not here: it stops startup (``app.content.prompts``), so no turn runs.
+    # Essential context (P0, P1, the last 8 messages) does not fit the budget.
+    "context_budget_exceeded": (False, "edit_input"),
+    # Neither LiteLLM nor ``APP_<PROVIDER>_MAX_INPUT_TOKENS`` gives the model's window.
+    "context_window_unknown": (False, "none"),
+    # The summary call of a completed phase failed (provider or transport).
+    "phase_summary_failed": (True, "retry"),
+    # The summary call's output failed schema validation. No repair call.
+    "phase_summary_invalid": (True, "retry"),
 }
 if set(ERROR_TABLE) != set(get_args(ErrorCode.__value__)):  # every code has exactly one row
     raise RuntimeError("ERROR_TABLE and ErrorCode disagree")

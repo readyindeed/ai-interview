@@ -39,19 +39,19 @@ from pydantic import (
     model_validator,
 )
 
+from app.content.prompts import default_registry
 from app.interview import baseline
 from app.interview.service import DECISION_FIRST_WORKFLOW_VERSION
-from app.interview.workflow.prompts import FILE_VERSIONS
 from app.llm.gateway import SUPPORTED_PROVIDERS
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPERIMENTS_DIR = REPO_ROOT / "evals" / "experiments"
-BASELINE_PROMPT = f"{baseline.PROMPT_REF.prompt_id}@{baseline.PROMPT_REF.prompt_version}"
-# Every prompt file version a decision-first turn uses (``workflow/prompts.py``).
-# The calls record the phase file they used as well (``phase.<phase>@1``).
+# The manifest's task versions (M03 A2): ``baseline_response@1`` and
+# ``decision@N+response@N``. ``lock.json`` pins the files behind each version, and
+# every call records the digest of the template it used.
+BASELINE_PROMPT = default_registry().version_label(baseline.TASK)
 DECISION_FIRST_PROMPT = (
-    f"decision@{FILE_VERSIONS['decision']}+response@{FILE_VERSIONS['response']}"
-    f"+rules@{FILE_VERSIONS['rules']}+phase@{FILE_VERSIONS['phase']}"
+    f"{default_registry().version_label('decision')}+{default_registry().version_label('response')}"
 )
 # The prompt each workflow runs today.
 WORKFLOW_PROMPTS: dict[str, str] = {

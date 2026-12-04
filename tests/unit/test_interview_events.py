@@ -46,6 +46,11 @@ D10: dict[str, tuple[bool, str]] = {
     "decision_truncated": (True, "retry"),
     "decision_refused": (False, "edit_input"),
     "response_truncated": (True, "retry"),
+    # M03 D14 (REA-18): context assembly and phase summaries.
+    "context_budget_exceeded": (False, "edit_input"),
+    "context_window_unknown": (False, "none"),
+    "phase_summary_failed": (True, "retry"),
+    "phase_summary_invalid": (True, "retry"),
 }
 
 
@@ -313,3 +318,12 @@ def test_the_commit_cannot_be_marked_twice_or_after_the_end() -> None:
     ended.error("internal_error")
     with pytest.raises(RuntimeError):
         ended.mark_committed()
+
+
+def test_prompt_manifest_invalid_is_a_startup_code_never_a_turn_error() -> None:
+    """M03 D14: a broken manifest stops startup (``PromptManifestError``); no turn
+    can run, so no turn event may carry the code."""
+    from app.content.prompts import PromptManifestError
+
+    assert PromptManifestError("x").code == "prompt_manifest_invalid"
+    assert "prompt_manifest_invalid" not in ERROR_MESSAGES

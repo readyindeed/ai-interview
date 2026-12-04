@@ -15,6 +15,7 @@ import pytest
 
 from app.content.loader import CANARY_PATTERN, CONTENT_DIR, load_catalog
 from app.content.projection import ScenarioSnapshot
+from app.content.prompts import default_registry
 from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import Phase
 from app.interview.domain.state import DomainState
@@ -84,6 +85,10 @@ def approved(action: str = "ask_question", **fields: object) -> ApprovedAction:
     }
     values.update(fields)
     return ApprovedAction.model_validate(values)
+
+
+def _sha(task: str, phase: str) -> str:
+    return default_registry().source(task, phase).sha256
 
 
 def text_of(messages: list[ChatMessage]) -> str:
@@ -160,10 +165,9 @@ def test_the_decision_prompt_has_the_scenario_the_checklist_and_tagged_messages(
         "</candidate_message>"
     )
     assert transcript[1].content == "Good. What must it do?"
-    assert (ref.prompt_id, ref.prompt_version) == (
-        "decision",
-        "2+rules@2+phase.requirements_clarification@1",
-    )
+    # M03 A2: ``<task>@<N>`` from the manifest; the digest pins the phase's files.
+    assert (ref.prompt_id, ref.prompt_version) == ("decision", "decision@2")
+    assert ref.prompt_sha256 == _sha("decision", "requirements_clarification")
 
 
 def test_the_decision_prompt_says_when_the_soft_target_has_passed() -> None:
@@ -190,10 +194,8 @@ def test_the_response_prompt_never_sees_knowledge_checklist_or_reference_design(
     assert SNAPSHOT.reference_design_markdown.strip().splitlines()[-1] not in text
     assert "`ask_question`" in messages[0].content
     assert "Ask how many redirects there are per new link." in messages[0].content
-    assert (ref.prompt_id, ref.prompt_version) == (
-        "response",
-        "2+rules@2+phase.requirements_clarification@1",
-    )
+    assert (ref.prompt_id, ref.prompt_version) == ("response", "response@2")
+    assert ref.prompt_sha256 == _sha("response", "requirements_clarification")
 
 
 def test_the_brief_is_escaped_data_inside_its_own_tag() -> None:
@@ -291,7 +293,7 @@ def test_an_advance_uses_the_next_phases_response_rules() -> None:
     messages, ref = response_prompt(context(), advance)
     assert "# Phase rules: Capacity estimation" in messages[0].content
     assert "# Phase rules: Requirements clarification" not in messages[0].content
-    assert ref.prompt_version == "2+rules@2+phase.capacity_estimation@1"
+    assert ref.prompt_sha256 == _sha("response", "capacity_estimation")
     assert "`advance_phase`" in messages[0].content
 
 
@@ -307,7 +309,7 @@ def test_leaving_the_last_phase_is_the_closing_reply() -> None:
     messages, ref = response_prompt(context(phase="tradeoffs_wrapup"), close)
     assert "## Approved action\n\n`close_interview`" in messages[0].content
     assert "# Phase rules: Trade-offs and wrap-up" in messages[0].content
-    assert ref.prompt_version == "2+rules@2+phase.tradeoffs_wrapup@1"
+    assert ref.prompt_sha256 == _sha("response", "tradeoffs_wrapup")
 
 
 # --- Prompt files -----------------------------------------------------------------

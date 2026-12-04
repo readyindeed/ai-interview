@@ -27,7 +27,7 @@ from evals.runners.decision import DecisionRun, Transition
 
 DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
 SINGLE = Arm(
-    id="single-pass", workflow_version="baseline-single-pass@1", prompt="baseline/interviewer@1"
+    id="single-pass", workflow_version="baseline-single-pass@1", prompt="baseline_response@1"
 )
 DECIDE = Arm(id="decision-first", workflow_version="decision-first@2", prompt=DECISION_FIRST_PROMPT)
 DECIDE_ONLY = DECIDE.model_copy(update={"id": "decision", "component": "decision"})

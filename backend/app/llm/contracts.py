@@ -52,8 +52,16 @@ class ChatMessage(_Contract):
 
 
 class PromptRef(_Contract):
+    """Which prompt a call used (M03 D2, A2).
+
+    ``prompt_id`` is the manifest task (``decision``), ``prompt_version`` its
+    ``<task>@<N>`` and ``prompt_sha256`` the full digest of the exact template
+    text the call joined from its files, before variables were filled.
+    """
+
     prompt_id: str = Field(min_length=1)
     prompt_version: str = Field(min_length=1)
+    prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class Correlation(_Contract):

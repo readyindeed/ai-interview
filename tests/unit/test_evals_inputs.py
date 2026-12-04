@@ -32,7 +32,7 @@ def _write_experiment(path: Path, **overrides: object) -> Path:
     values: dict[str, object] = {
         "id": "test-experiment",
         "workflow_version": baseline.WORKFLOW_VERSION,
-        "prompt": "baseline/interviewer@1",
+        "prompt": "baseline_response@1",
         "provider": "baseten",
         "model": "some/model",
         "dataset": "evals/datasets/workflow/baseline/dev/cases.jsonl",
@@ -50,7 +50,7 @@ def test_the_m01_baseline_experiment_is_keyless_and_matches_the_app_versions() -
     experiment = load_experiment(BASELINE_EXPERIMENT)
     assert experiment.mode == "fake"
     assert experiment.workflow_version == baseline.WORKFLOW_VERSION == "baseline-single-pass@1"
-    assert experiment.prompt == "baseline/interviewer@1"
+    assert experiment.prompt == "baseline_response@1"
     assert experiment.dataset_path == DEV_DATASET
 
 
