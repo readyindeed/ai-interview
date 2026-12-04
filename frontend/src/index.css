@@ -263,3 +263,16 @@ button:disabled {
   color: #59636e;
   font-style: italic;
 }
+
+/* Debug tracing panel (REA-50): the checkbox and its label on one line. */
+.debug-toggle {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+}
+
+.debug .confirm,
+.debug [role='status'],
+.debug [role='alert'] {
+  margin-top: 0.75rem;
+}

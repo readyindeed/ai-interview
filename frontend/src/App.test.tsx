@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 
@@ -94,6 +100,8 @@ describe('App', () => {
         return Promise.resolve(jsonResponse({ status: 'ready' }))
       if (url === '/api/settings/providers')
         return Promise.resolve(jsonResponse(PROVIDERS))
+      if (url === '/api/settings/debug-tracing')
+        return Promise.resolve(jsonResponse({ enabled: false }))
       if (url === '/api/scenarios') {
         return Promise.resolve(
           jsonResponse([
@@ -129,6 +137,19 @@ describe('App', () => {
     window.location.hash = `#/session/${SESSION}`
     render(<App />)
     expect(await screen.findByText('Stored message')).toBeDefined()
+  })
+
+  it('shows debug tracing in the setup view only (REA-50)', async () => {
+    render(<App />)
+    expect(
+      await screen.findByRole('checkbox', { name: 'Debug tracing' }),
+    ).toBeDefined()
+
+    window.location.hash = `#/session/${SESSION}`
+    cleanup()
+    render(<App />)
+    expect(await screen.findByText('Stored message')).toBeDefined()
+    expect(screen.queryByRole('checkbox', { name: 'Debug tracing' })).toBeNull()
   })
 
   it('ignores a hash that is not a session id', async () => {

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react'
 import { type ProviderStatus, getProviders } from './api/interview'
 import ChatView from './components/ChatView'
+import DebugTracingSettings from './components/DebugTracingSettings'
 import ProviderSettings from './components/ProviderSettings'
 import ScenarioPicker from './components/ScenarioPicker'
 import ServiceStatus from './components/ServiceStatus'
@@ -79,6 +80,9 @@ export default function App() {
               setView({ kind: 'chat', sessionId })
             }}
           />
+          {/* Setup view only: the chat view's settings appear for a missing
+              key, and debug tracing is chosen before an interview (REA-50). */}
+          <DebugTracingSettings />
         </div>
       ) : (
         <>
