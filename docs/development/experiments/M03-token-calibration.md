@@ -6,6 +6,10 @@ Decisions: M03 Technical Decisions D8, D9, D13 and amendment A12. Run on 2026-12
 **Status: recommendation only.** The spike recommends safety margins. Changing `SAFETY_MARGIN_PERCENT` in
 `backend/app/context/limits.py` needs human approval (D8). No app code changed in this task.
 
+**Decision (2026-12-04, [REA-124](https://linear.app/ready-indeed/issue/REA-124), M03 A14):** option B.
+`openai` goes to 15%; `baseten` stays 20% until a GLM measurement or real-session data exists;
+`anthropic` and `gemini` stay 20% until M07.
+
 ## Summary
 
 - **Every target model's window is known locally.** The two default models and all 11 Baseten Model API
