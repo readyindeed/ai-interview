@@ -7,26 +7,40 @@ returns a fixed context and ``commit`` records the reply.
 
 import asyncio
 import uuid
+from collections.abc import Iterator
 from contextlib import aclosing
 from datetime import UTC, datetime
 from typing import Any
 
 import anyio
 import pytest
+import structlog
 
 from app.content.loader import CANARY_PATTERN
+from app.context import compression
+from app.context.budget import ContextMeta
 from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.domain.guards import ACTION_BRIEF
 from app.interview.events import EventSequencer, TurnEvent
+from app.interview.service import TranscriptEntry
 from app.interview.turn_commit import CommittedTurn
+from app.interview.workflow import turn_graph
 from app.interview.workflow.context import TurnContext
+from app.interview.workflow.prompts import decision_prompt
 from app.interview.workflow.turn_graph import (
     TURN_GRAPH,
     TurnDeps,
     TurnOutcome,
     run_graph,
 )
-from app.llm.contracts import AttemptRecord, Correlation, ModelConfig, StreamEnd, TextDelta
+from app.llm.contracts import (
+    AttemptRecord,
+    Correlation,
+    ModelConfig,
+    ModelWindow,
+    StreamEnd,
+    TextDelta,
+)
 from app.llm.errors import AdapterError, LlmError
 from app.llm.fake import FakeLlmAdapter, FakePause, FakeStream, FakeStructured
 from app.llm.gateway import LlmGateway
@@ -70,7 +84,9 @@ class FixedAssembler:
 
 
 class Harness:
-    def __init__(self, adapter: FakeLlmAdapter, ctx: TurnContext | None = None) -> None:
+    def __init__(
+        self, adapter: FakeLlmAdapter, ctx: TurnContext | None = None, *, attempt: int = 1
+    ) -> None:
         self.adapter = adapter
         self.ctx = ctx or context()
         self.records: list[AttemptRecord] = []
@@ -96,6 +112,7 @@ class Harness:
             correlation=Correlation(session_id=self.ctx.session_id, turn_id=self.ctx.turn_id),
             now=NOW,
             outcome=self.outcome,
+            attempt=attempt,
         )
 
     async def run(self) -> list[TurnEvent]:
@@ -365,3 +382,161 @@ async def test_a_graph_task_that_ends_without_a_result_fails_instead_of_hanging(
     harness = Harness(fake(FakeStructured.of(decision())))
     with pytest.raises(RuntimeError, match="ended without a result"):
         await asyncio.wait_for(harness.run(), timeout=5)
+
+
+# --- M03: budgeted packs, evidence and telemetry (REA-31) ------------------------------
+
+
+def _phase_transcript(n_old: int, *, long: str) -> list[TranscriptEntry]:
+    """``n_old`` completed turns of the current phase, the first with a long
+    candidate message, then this turn's message."""
+    phase = "requirements_clarification"
+    entries: list[TranscriptEntry] = []
+    for i in range(n_old):
+        text = long if i == 0 else f"Point {i}."
+        entries.append(TranscriptEntry(uuid.UUID(int=100 + 2 * i), "candidate", text, phase))
+        entries.append(TranscriptEntry(uuid.UUID(int=101 + 2 * i), "assistant", "Go on.", phase))
+    entries.append(TranscriptEntry(uuid.UUID(int=999), "candidate", "And reads dominate.", phase))
+    return entries
+
+
+def _window(decision_budget: int) -> ModelWindow:
+    """A window whose openai decision budget (R = 1024, m = 10 %) is ``decision_budget``."""
+    return ModelWindow(
+        max_input_tokens=-(-decision_budget * 100 // 90) + 1024, max_output_tokens=16_384
+    )
+
+
+def _measured(ctx: TurnContext) -> int:
+    """The fake estimate of ``ctx``'s whole decision pack, as the graph counts it."""
+    messages, _ = decision_prompt(ctx)
+    return FakeLlmAdapter("openai", script=[]).count_tokens("fast-model", messages).tokens
+
+
+async def test_every_call_sends_its_context_meta() -> None:
+    harness = Harness(fake(FakeStructured.of(decision())))
+    await harness.run()
+    ((decision_request, _),) = harness.adapter.structured_requests
+    (response_request,) = harness.adapter.requests
+    for request, policy in ((decision_request, "decision"), (response_request, "response")):
+        meta = ContextMeta.model_validate(request.context_meta)
+        assert meta.policy_version == f"{policy}-context@1"
+        assert (meta.W, meta.R, meta.estimator) == (128_000, 1024, "fake")
+        assert meta.estimated_input_tokens > 0
+        assert meta.estimate_error_ratio is None  # filled per attempt by the recorder
+    assert [r.context_meta for r in harness.records] == [
+        decision_request.context_meta,
+        response_request.context_meta,
+    ]
+
+
+async def test_an_elided_message_is_not_evidence_but_a_visible_one_is() -> None:
+    """A5: the guard's evidence is the decision pack as sent. A current-phase
+    candidate message that P2 compression elided was not seen, so citing it is
+    refused; this turn's own message is accepted."""
+    transcript = _phase_transcript(5, long="Reads dominate by far. " * 300)
+    ctx = context(transcript=transcript, turn_count=5)
+    elided, visible = transcript[0].message_id, transcript[-1].message_id
+    full = _measured(ctx)
+    cites = decision(
+        coverage_updates=[
+            {
+                "item_id": "core-functions",
+                "status": "partial",
+                "evidence_message_ids": [str(elided), str(visible)],
+            }
+        ]
+    )
+    adapter = FakeLlmAdapter(
+        "openai",
+        script=[FakeStream.ok("Fine.")],
+        structured=[FakeStructured.of(cites)],
+        window=_window(full - 500),
+    )
+    harness = Harness(adapter, ctx)
+    events = await harness.run()
+
+    assert events[-1].type == "message_delta"
+    ((request, _),) = adapter.structured_requests
+    sent = "\n".join(m.content for m in request.messages)
+    assert f'id="{elided}"' not in sent and f'id="{visible}"' in sent
+    assert "[3 earlier messages elided]" in sent  # 11 messages, the last 8 stay
+    meta = ContextMeta.model_validate(request.context_meta)
+    assert {i.item_id: i.action for i in meta.items}[str(elided)] == "elided"
+    (record,) = harness.records_committed
+    assert [u.evidence_message_ids for u in record.approved.coverage_updates] == [[str(visible)]]
+    assert ("invalid_evidence", str(elided), None) in [
+        (a.rule, a.original, a.applied) for a in record.adjustments
+    ]
+
+
+async def test_an_essential_context_that_cannot_fit_fails_before_any_call() -> None:
+    adapter = FakeLlmAdapter(
+        "openai", script=[], structured=[FakeStructured.of(decision())], window=_window(200)
+    )
+    harness = Harness(adapter)
+    with pytest.raises(LlmError) as raised:
+        await harness.run()
+    assert raised.value.code == "context_budget_exceeded"
+    assert adapter.structured_requests == () and harness.records == []
+    assert harness.committed == []
+
+
+async def test_an_unknown_window_fails_with_context_window_unknown() -> None:
+    adapter = FakeLlmAdapter(
+        "openai", script=[], structured=[FakeStructured.of(decision())], window=ModelWindow()
+    )
+    with pytest.raises(LlmError) as raised:
+        await Harness(adapter).run()
+    assert raised.value.code == "context_window_unknown"
+    assert adapter.structured_requests == ()
+
+
+@pytest.fixture
+def fresh_loggers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """``capture_logs`` cannot see a logger an earlier test cached with
+    ``cache_logger_on_first_use`` (see ``test_context_summaries``): give the two
+    modules whose lines these tests read a fresh logger, not cached while here."""
+    cached = structlog.get_config()["cache_logger_on_first_use"]
+    structlog.configure(cache_logger_on_first_use=False)
+    for module in (turn_graph, compression):
+        monkeypatch.setattr(module, "logger", structlog.stdlib.get_logger(module.__name__))
+    yield
+    structlog.configure(cache_logger_on_first_use=cached)
+
+
+@pytest.mark.usefixtures("fresh_loggers")
+async def test_each_node_logs_its_duration_with_the_turn_ids() -> None:
+    """The latency of the lazy summary shows in ``assemble_context`` (REA-31)."""
+    harness = Harness(fake(FakeStructured.of(decision())), attempt=3)
+    with structlog.testing.capture_logs() as logs:
+        await harness.run()
+    nodes = [e for e in logs if e["event"] == "turn_node_finished"]
+    assert [e["node"] for e in nodes] == [
+        "assemble_context",
+        "decide",
+        "guard",
+        "respond",
+        "commit",
+    ]
+    for event in nodes:
+        assert event["outcome"] == "ok"
+        assert event["duration_ms"] >= 0
+        assert (event["turn_id"], event["attempt"]) == (str(harness.ctx.turn_id), 3)
+    assembled = [e for e in logs if e["event"] == "context_assembled"]
+    assert [e["task"] for e in assembled] == ["decision", "response"]
+    assert all(e["turn_id"] == str(harness.ctx.turn_id) for e in assembled)
+
+
+@pytest.mark.usefixtures("fresh_loggers")
+async def test_a_failed_decision_logs_its_node_as_failed() -> None:
+    harness = Harness(fake(FakeStructured("{not json")))
+    with structlog.testing.capture_logs() as logs, pytest.raises(LlmError):
+        await harness.run()
+    outcomes = {e["node"]: e["outcome"] for e in logs if e["event"] == "turn_node_finished"}
+    assert outcomes == {
+        "assemble_context": "ok",
+        "decide": "failed",
+        "guard": "ok",
+        "fail": "error",
+    }

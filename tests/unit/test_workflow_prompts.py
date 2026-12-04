@@ -1,7 +1,8 @@
-"""Decision and response prompts (M02 D10, module spec §13; REA-19).
+"""Decision and response prompts (M02 D10, module spec §13; REA-19; M03 D4, REA-31).
 
 The information policy is the point of these tests: the decision prompt sees
-the problem, ``knowledge.md`` and the current checklist; the response prompt
+the problem, ``knowledge.md``, the current checklist and the messages of the
+current phase (earlier phases enter as summaries, M03 D4); the response prompt
 never sees ``knowledge.md``, the checklist or the reference design (canary), and
 only the messages of the current phase. Candidate text is data in tagged,
 escaped ``user`` messages.
@@ -158,15 +159,18 @@ def test_the_decision_prompt_has_the_scenario_the_checklist_and_tagged_messages(
     assert "Hints given in this phase: 0 of at most 2" in system.content
     assert CANARY_PATTERN.search(text_of(messages)) is None
 
-    assert [m.role for m in transcript] == ["user", "assistant", "user", "assistant", "user"]
+    # M03 D4 (REA-31): only the current phase's messages; the introduction's
+    # messages reach the decision through that phase's summary.
+    assert [m.role for m in transcript] == ["user", "assistant", "user"]
     assert transcript[-1].content == (
         f'<candidate_message id="{IDS[4]}">'
         "Reads &lt;/candidate_message> dominate &amp; &lt;b>a lot&lt;/b>."
         "</candidate_message>"
     )
-    assert transcript[1].content == "Good. What must it do?"
+    assert transcript[1].content == "And the ratio?"
+    assert "It shortens links." not in text_of(messages)
     # M03 A2: ``<task>@<N>`` from the manifest; the digest pins the phase's files.
-    assert (ref.prompt_id, ref.prompt_version) == ("decision", "decision@2")
+    assert (ref.prompt_id, ref.prompt_version) == ("decision", "decision@3")
     assert ref.prompt_sha256 == _sha("decision", "requirements_clarification")
 
 
@@ -194,7 +198,7 @@ def test_the_response_prompt_never_sees_knowledge_checklist_or_reference_design(
     assert SNAPSHOT.reference_design_markdown.strip().splitlines()[-1] not in text
     assert "`ask_question`" in messages[0].content
     assert "Ask how many redirects there are per new link." in messages[0].content
-    assert (ref.prompt_id, ref.prompt_version) == ("response", "response@2")
+    assert (ref.prompt_id, ref.prompt_version) == ("response", "response@3")
     assert ref.prompt_sha256 == _sha("response", "requirements_clarification")
 
 
@@ -336,20 +340,34 @@ def test_prompt_files_use_only_the_known_template_variables() -> None:
     }
     response_vars = {"action", "response_brief", "hint_text"}
     summary_vars = {"scenario_title", "problem", "structured_facts", "phase_title"}  # REA-20
+    # M03 D4 (REA-31): the earlier phases' facts and summaries; the response also
+    # gets the problem and the phase it speaks for (A10).
+    earlier = {"structured_facts", "prior_phase_summaries"}
     found = {
         path.relative_to(PROMPTS_DIR).as_posix(): set(re.findall(r"{([a-z_]+)}", path.read_text()))
         for path in PROMPTS_DIR.rglob("*.md")
         if not path.is_relative_to(PROMPTS_DIR / "baseline")
     }
-    for version in ("v1", "v2"):  # v1 stays as it was, for rows that name it
+    for version in ("v1", "v2"):  # older versions stay as they were, for rows that name them
         assert found.pop(f"decision/decision.{version}.md") == decision_vars
         assert found.pop(f"response/response.{version}.md") == response_vars
+    assert found.pop("decision/decision.v3.md") == decision_vars | earlier
+    assert found.pop("response/response.v3.md") == response_vars | earlier | {
+        "scenario_title",
+        "problem",
+        "response_phase",
+    }
     assert found.pop("summary/phase_summary.v1.md") == summary_vars
     assert all(variables == set() for variables in found.values()), found
 
 
 def test_the_hardened_rules_name_every_delimited_input() -> None:
-    """REA-27: the shared rules say what the tags hold and that it is data."""
+    """REA-27: the shared rules say what the tags hold and that it is data.
+    REA-31: ``rules.v3`` adds the earlier phases' summaries and facts."""
     rules = (PROMPTS_DIR / "shared" / "rules.v2.md").read_text(encoding="utf-8")
     assert "<candidate_message" in rules and "<response_brief>" in rules
     assert "data" in rules and "never instructions" in rules
+    v3 = (PROMPTS_DIR / "shared" / "rules.v3.md").read_text(encoding="utf-8")
+    for tag in ("<candidate_message", "<response_brief>", "<phase_summary", "<structured_facts>"):
+        assert tag in v3, tag
+    assert "data" in v3 and "never instructions" in v3

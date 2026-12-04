@@ -24,6 +24,13 @@ reported it. The gateway parses the text; adapters never do.
 **Context budget (M03 D8, D9).** ``TokenCount`` is a local estimate of the
 input tokens of rendered messages, never actual usage. ``ModelWindow`` is the
 model's input and output limits from a local table; ``None`` is unknown.
+
+**Context record (M03 D13, REA-31).** ``LlmRequest.context_meta`` is how the
+call's context was built (``app.context.budget.ContextMeta`` as JSON). The
+gateway does not read it: it only copies it into every ``AttemptRecord`` of the
+call, so each ``llm_calls`` row stores it. It is a plain JSON object here
+because ``app.llm`` does not import ``app.context``. It holds ids, priorities,
+numbers and versions, never prompt text.
 """
 
 from datetime import datetime
@@ -108,6 +115,8 @@ class LlmRequest(_Contract):
     max_output_tokens: int = Field(ge=1)
     prompt_ref: PromptRef
     correlation: Correlation = Correlation()
+    # M03 D13: how the context was built; copied into every attempt record.
+    context_meta: dict[str, Any] | None = None
 
 
 # --- Stream events -----------------------------------------------------------
@@ -263,6 +272,8 @@ class AttemptRecord(_Contract):
     prompt_ref: PromptRef
     correlation: Correlation
     params: CallParams
+    # M03 D13: the request's ``context_meta``, as sent; ``None`` for a call without one.
+    context_meta: dict[str, Any] | None = None
     usage: Usage | None = None
     # D13: ``None`` when the model is unpriced or the usage is incomplete; never 0 for unknown.
     estimated_cost_usd: Decimal | None = None

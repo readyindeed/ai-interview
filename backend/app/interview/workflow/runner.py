@@ -42,7 +42,8 @@ from app.interview.events import TurnErrorCode, TurnEvent
 from app.interview.service import BegunTurn, InterviewError, Sessionmaker
 from app.interview.turn_attempt import TurnAttempt
 from app.interview.turn_commit import CommittedTurn
-from app.interview.workflow.context import ContextAssembler, FullTranscriptAssembler
+from app.interview.workflow.context import ContextAssembler
+from app.interview.workflow.packing import SummarizedContextAssembler
 from app.interview.workflow.turn_graph import TurnDeps, TurnOutcome, run_graph
 from app.llm.contracts import Correlation, ModelConfig
 from app.llm.errors import LlmError
@@ -72,7 +73,8 @@ async def run_turn(
     """Runs one attempt of a turn that Tx1 already stored as ``running``.
 
     Consume it inside ``contextlib.aclosing`` so that closing the consumer
-    cancels the turn at once. ``assembler`` defaults to the M02 full transcript.
+    cancels the turn at once. ``assembler`` defaults to the M03 one: the turn's
+    inputs and the completed phases' summaries (``SummarizedContextAssembler``).
     ``outcome`` lets a caller (the eval runner) read the guarded decision after
     the turn, also when it failed; the API passes none.
     """
@@ -101,17 +103,19 @@ async def run_turn(
         gateway = await asyncio.to_thread(
             gateway_factory, provider, model_config, bookkeeping.record
         )
+        correlation = Correlation(
+            session_id=turn.session_id, turn_id=turn.id, request_id=request_id
+        )
         deps = TurnDeps(
             gateway=gateway,
-            assembler=assembler or FullTranscriptAssembler(sessionmaker),
+            assembler=assembler or SummarizedContextAssembler(sessionmaker, gateway, correlation),
             events=events,
             usage_events=bookkeeping.usage_events,
             commit=commit,
-            correlation=Correlation(
-                session_id=turn.session_id, turn_id=turn.id, request_id=request_id
-            ),
+            correlation=correlation,
             now=clock(),
             outcome=outcome,
+            attempt=bookkeeping.attempt,
         )
         async with aclosing(run_graph(deps)) as graph_events:
             async for event in graph_events:

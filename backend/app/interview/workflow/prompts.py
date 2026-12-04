@@ -13,56 +13,57 @@ the digest of the joined template it used. ``lock.json`` pins every file, so a
 changed text without a version bump stops the app at startup. M02 rows keep
 their old per-file format (``2+rules@2+phase.deep_dive@1``).
 
-**Information policy (D10).**
+**Information policy (M03 D4).** What each call sees is decided by the
+policies in ``app.interview.context_policy`` and the packs they build; the
+live turn also fits each pack to its budget (``app.interview.workflow.packing``).
+``decision_prompt`` and ``response_prompt`` render the same packs whole, without
+the budget step (tests and the prompt checks use them).
 
 * The decision sees the problem, ``knowledge.md``, the current phase's
-  checklist with each item's status, the phase's limits and the whole
-  transcript.
-* The response sees only the shared rules, the rules of the phase it speaks
-  for, the approved action, the response brief, the approved hint text and the
-  messages of the current phase. Never ``knowledge.md``, the checklist or the
-  reference design: what the candidate hears comes from the brief.
-* On a turn that advances, the response uses the **next** phase's rules; on the
-  turn that completes the interview it uses the ``tradeoffs_wrapup`` rules and
-  the ``close_interview`` action (module spec §13).
+  checklist with each item's status, the phase's limits, the earlier phases'
+  facts and summaries, and the messages of the current phase.
+* The response sees the shared rules, the rules of the phase it speaks for,
+  the problem, the earlier phases' facts and summaries, the approved action,
+  the response brief, the approved hint text and the messages of the current
+  phase. Never ``knowledge.md``, the checklist or the reference design.
+* On a turn that advances, the response uses the **next** phase's rules and
+  names that phase (A10); on the turn that completes the interview it uses the
+  ``tradeoffs_wrapup`` rules and the ``close_interview`` action (module spec §13).
 
-**Untrusted text is data (D10, REA-27).** Two inputs are untrusted:
+**Untrusted text is data (D10, REA-27, M03 A1).** Untrusted inputs are:
 
 * candidate text, which only ever appears in ``user`` messages, wrapped in
   ``<candidate_message id="...">``. The id is what coverage evidence cites;
 * the response brief, model output written after reading candidate text, which
   appears in the response's system message inside ``<response_brief>``. For an
-  untrusted intent the guard has already replaced it with a fixed text.
+  untrusted intent the guard has already replaced it with a fixed text;
+* the earlier phases' summaries and structured facts, model output derived from
+  candidate text, inside ``<phase_summary phase="...">`` and
+  ``<structured_facts>`` (REA-31).
 
-Both go through ``escape_untrusted_text`` (``app.context.untrusted``), the one
-escaping helper, so neither can open or close a tag. The shared rules say that
+All go through ``escape_untrusted_text`` (``app.context.untrusted``), the one
+escaping helper, so none can open or close a tag. The shared rules say that
 tagged text is data.
-
-**Context packs (M03).** ``render_pack`` renders a policy-built ``ContextPack``
-(``app.interview.context_policy``) with the same template rules. The live turn
-still uses ``decision_prompt`` and ``response_prompt`` until M03-T04 switches it
-to packs; the packs' D4 inputs need template slots that only T04 adds.
 """
 
-from functools import cache
 from typing import Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from app.content.prompts import PROMPTS_DIR, default_registry
-from app.context.models import ContextPack
+from app.context.models import ContextItem, ContextPack
 from app.context.untrusted import candidate_message, escape_untrusted_text
 from app.interview.context_policy import (
     PHASE_TITLES,
+    SUMMARY_ITEM_PREFIX,
     TEMPLATE_SOURCES,
-    checklist_text,
+    decision_pack,
+    response_pack,
     response_phase_for,
-    time_note,
 )
 from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import Phase
-from app.interview.service import TranscriptEntry
 from app.interview.workflow.context import TurnContext
 from app.llm.contracts import ChatMessage, PromptRef
 
@@ -72,6 +73,7 @@ __all__ = [
     "PROMPTS_DIR",
     "decision_prompt",
     "escape_untrusted_text",
+    "prompt_ref_for",
     "render_pack",
     "response_prompt",
     "summary_prompt_ref",
@@ -86,12 +88,9 @@ def _chat_template(system: str) -> ChatPromptTemplate:
     )
 
 
-@cache
-def _template(call: Call, phase: Phase) -> ChatPromptTemplate:
-    return _chat_template(default_registry().source(call, phase.value).template)
-
-
-def _prompt_ref(call: Call, phase: Phase) -> PromptRef:
+def prompt_ref_for(call: Call, phase: Phase) -> PromptRef:
+    """What a decision or response call records: its manifest task and the
+    digest of the template it joined for ``phase`` (M03 D2, A2)."""
     source = default_registry().source(call, phase.value)
     return PromptRef(
         prompt_id=source.prompt_id,
@@ -110,18 +109,6 @@ def summary_prompt_ref() -> PromptRef:
     )
 
 
-def _transcript(entries: tuple[TranscriptEntry, ...]) -> list[BaseMessage]:
-    messages: list[BaseMessage] = []
-    for entry in entries:
-        if entry.role == "candidate":
-            messages.append(
-                HumanMessage(content=candidate_message(str(entry.message_id), entry.content))
-            )
-        else:
-            messages.append(AIMessage(content=entry.content))
-    return messages
-
-
 _ROLES: dict[str, Literal["system", "user", "assistant"]] = {
     "system": "system",
     "human": "user",
@@ -135,34 +122,18 @@ def _chat_messages(messages: list[BaseMessage]) -> list[ChatMessage]:
 
 
 def decision_prompt(context: TurnContext) -> tuple[list[ChatMessage], PromptRef]:
-    phase = context.phase
-    snapshot = context.snapshot
-    messages = _template("decision", phase).format_messages(
-        scenario_title=snapshot.scenario.title,
-        problem=snapshot.problem_markdown.strip(),
-        knowledge=snapshot.knowledge_markdown.strip(),
-        phase_title=PHASE_TITLES[phase],
-        turn_number=context.phase_turn_count + 1,
-        max_turns=context.limits.max_turns,
-        time_note=time_note(context),
-        hints_used=context.domain_state.hints_used_in(phase),
-        checklist=checklist_text(context),
-        transcript=_transcript(context.transcript),
-    )
-    return _chat_messages(messages), _prompt_ref("decision", phase)
+    """The decision pack of ``context`` rendered whole (no budget step)."""
+    pack = decision_pack(context, summaries=context.summaries)
+    return render_pack(pack), prompt_ref_for("decision", context.phase)
 
 
 def response_prompt(
     context: TurnContext, approved: ApprovedAction
 ) -> tuple[list[ChatMessage], PromptRef]:
-    rules_phase, action = response_phase_for(context.phase, approved)
-    messages = _template("response", rules_phase).format_messages(
-        action=action,
-        response_brief=escape_untrusted_text(approved.response_brief.strip()) or "(none)",
-        hint_text=approved.hint_text or "(none)",
-        transcript=_transcript(context.phase_messages()),
-    )
-    return _chat_messages(messages), _prompt_ref("response", rules_phase)
+    """The response pack of ``context`` and ``approved`` rendered whole (no budget step)."""
+    rules_phase, _ = response_phase_for(context.phase, approved)
+    pack = response_pack(context, approved, summaries=context.summaries)
+    return render_pack(pack), prompt_ref_for("response", rules_phase)
 
 
 def render_pack(pack: ContextPack) -> list[ChatMessage]:
@@ -172,8 +143,12 @@ def render_pack(pack: ContextPack) -> list[ChatMessage]:
       instructions) joined in pack order, as an f-string ``ChatPromptTemplate``.
       They must be trusted: an untrusted item is never template text.
     * Every other ``system`` item fills the template variable named by its id.
-      An untrusted value (the response brief) is escaped first. A value is a
-      variable's *value*, so ``{`` or ``}`` in it is never read as a placeholder.
+      An untrusted value (the response brief, the structured facts) is escaped
+      first. A value is a variable's *value*, so ``{`` or ``}`` in it is never
+      read as a placeholder.
+    * Prior-phase summaries (one item per phase, so P3 compression can condense
+      each) fill one variable, ``prior_phase_summaries``: each escaped inside
+      ``<phase_summary phase="...">``, in pack order; ``(none)`` without any.
     * ``user`` items are candidate messages, always untrusted: each becomes its
       own ``<candidate_message id="...">`` element, escaped. ``assistant`` items
       are interviewer messages in their own role, verbatim, as in M02.
@@ -188,9 +163,14 @@ def render_pack(pack: ContextPack) -> list[ChatMessage]:
     values = {
         item.id: item.content if item.trusted else escape_untrusted_text(item.content)
         for item in pack.items
-        if item.role == "system" and item.source not in TEMPLATE_SOURCES
+        if item.role == "system"
+        and item.source not in TEMPLATE_SOURCES
+        and item.source != "prior_phase_summaries"
     }
     variables = set(template.input_variables) - {"transcript"}
+    summaries = pack.by_source("prior_phase_summaries")
+    if summaries or "prior_phase_summaries" in variables:
+        values["prior_phase_summaries"] = _phase_summaries(summaries)
     if set(values) != variables:
         missing = sorted(variables - set(values))
         unused = sorted(set(values) - variables)
@@ -204,3 +184,18 @@ def render_pack(pack: ContextPack) -> list[ChatMessage]:
         elif item.role == "assistant":
             transcript.append(AIMessage(content=item.content))
     return _chat_messages(template.format_messages(**values, transcript=transcript))
+
+
+def _phase_summaries(items: tuple[ContextItem, ...]) -> str:
+    if not items:
+        return "(none)"
+    parts = []
+    for item in items:
+        if item.trusted or not item.id.startswith(SUMMARY_ITEM_PREFIX):
+            raise ValueError("a prior-phase summary must be an untrusted summary item")
+        phase = Phase(item.id.removeprefix(SUMMARY_ITEM_PREFIX))
+        parts.append(
+            f'<phase_summary phase="{phase.value}">\n'
+            f"{escape_untrusted_text(item.content)}\n</phase_summary>"
+        )
+    return "\n\n".join(parts)

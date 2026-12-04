@@ -37,6 +37,12 @@ REA-122) or an ``LlmError``. ``structured_support`` is what
 decision (``DEMO_DECISION_JSON``, synthetic) answers once a book's ``decisions``
 run out, so fake mode can run a decision-first turn without a fixture.
 
+**Summary calls (M03 D5, REA-31).** The first turn of a new phase makes a
+structured call with task ``summary``. In book and demo mode (the running app)
+it gets ``DEMO_SUMMARY_JSON``, a valid summary without facts, and takes no
+scripted decision: the fixture's decisions stay in the turns they were written
+for. A strict ``structured`` script (tests) plays it in order, like any call.
+
 **Fake script per session (REA-86, approved 2026-11-30).** ``APP_FAKE_SCRIPT``
 names a fixture for the running app in fake mode. ``FakeScriptBook`` plays it
 for every session from that session's first call, and the demo answer once it
@@ -108,6 +114,14 @@ DEMO_DECISION_JSON = json.dumps(
         "hint_level": 0,
         "assessment_note": "Fake decision. No provider was called.",
         "response_brief": "Ask the candidate about the main requirements of the system.",
+    }
+)
+# The demo summary of a completed phase (M03 D6): valid, synthetic, no facts.
+DEMO_SUMMARY_JSON = json.dumps(
+    {
+        "schema_version": 1,
+        "summary_text": "Fake summary. No provider was called.",
+        "facts": [],
     }
 )
 
@@ -275,7 +289,10 @@ class FakeLlmAdapter:
         self._structured_requests.append((request.model_copy(deep=True), output))
         if request.provider != self._provider:
             raise ProviderMismatchError(expected=self._provider, actual=request.provider)
-        if self._book is not None:
+        entry: StructuredEntry
+        if request.task == "summary" and (self._book is not None or self._structured_demo):
+            entry = FakeStructured(DEMO_SUMMARY_JSON)
+        elif self._book is not None:
             entry = self._book.next_decision(request.correlation.session_id)
         elif self._structured_demo:
             entry = FakeStructured(DEMO_DECISION_JSON)

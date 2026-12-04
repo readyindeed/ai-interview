@@ -16,6 +16,6 @@ cases:
   - transition-coverage-met-intro
 arms:
   - id: decision-schema
-    workflow_version: decision-first@2
-    prompt: decision@2+response@2
+    workflow_version: decision-first@3
+    prompt: decision@3+response@3
     component: decision

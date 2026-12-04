@@ -5,8 +5,12 @@ reads the database itself. **Context provides the mechanism; the workflow
 selects the information policy** (architecture): ``TurnContext`` holds the
 turn's facts, and ``prompts`` decides what each call may see of them.
 
-M02 uses ``FullTranscriptAssembler``: the whole D6 history, unsummarised. M03
-replaces it (summaries, token budgets) behind the same port.
+M03 (REA-31) replaced the M02 full-transcript assembler behind the same port:
+``app.interview.workflow.packing.SummarizedContextAssembler`` reads the turn's
+inputs and makes the summaries of completed phases that still lack one
+(``TurnContext.summaries``). Which of it each call sees, and within which
+budget, is the information policy (``app.interview.context_policy``) and the
+D10 compression, applied when each call is prepared.
 """
 
 import uuid
@@ -15,11 +19,19 @@ from datetime import datetime
 from typing import Protocol
 
 from app.content.projection import ScenarioSnapshot
-from app.interview import service
+from app.context.summaries import PhaseSummaryContent
 from app.interview.domain.guards import GuardState
 from app.interview.domain.phases import Phase, PhaseLimits, phase_limits
 from app.interview.domain.state import DomainState, active_ms
-from app.interview.service import Sessionmaker, TranscriptEntry, TurnInputs
+from app.interview.service import TranscriptEntry, TurnInputs
+
+
+@dataclass(frozen=True)
+class PriorPhaseSummary:
+    """The committed summary of a completed phase (``phase_summaries``, M03-T02)."""
+
+    phase: Phase
+    content: PhaseSummaryContent
 
 
 @dataclass(frozen=True)
@@ -35,7 +47,12 @@ class TurnContext:
     over_soft_target: bool
     domain_state: DomainState
     transcript: tuple[TranscriptEntry, ...]
+    # Module spec §8: the candidate messages the decision sees. From M03 on the
+    # turn graph sets them from the decision pack it sends (A5), so a message the
+    # P2 compression elided is not evidence for that turn.
     evidence_message_ids: frozenset[str]
+    # The summaries of the completed phases, in phase order (M03 D5).
+    summaries: tuple[PriorPhaseSummary, ...] = ()
 
     def guard_state(self) -> GuardState:
         return GuardState(
@@ -75,14 +92,3 @@ def build_turn_context(inputs: TurnInputs, *, now: datetime) -> TurnContext:
         transcript=tuple(inputs.transcript),
         evidence_message_ids=inputs.evidence_message_ids,
     )
-
-
-class FullTranscriptAssembler:
-    """M02: the full transcript (D8), read in one transaction."""
-
-    def __init__(self, sessionmaker: Sessionmaker) -> None:
-        self._sessionmaker = sessionmaker
-
-    async def assemble(self, *, turn_id: uuid.UUID, now: datetime) -> TurnContext:
-        inputs = await service.load_turn_inputs(self._sessionmaker, turn_id=turn_id)
-        return build_turn_context(inputs, now=now)

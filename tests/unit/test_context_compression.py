@@ -247,8 +247,38 @@ async def test_essential_context_that_cannot_fit_is_context_budget_exceeded() ->
     assert raised.value.code == "context_budget_exceeded"
     assert raised.value.retryable is False
     (event,) = [e for e in logs if e["event"] == "context_budget_exceeded"]
-    assert event["estimated_input_tokens"] == 1227
+    # Not ``estimated_input_tokens``: the M00 redaction masks keys with ``token`` (REA-31).
+    assert event["estimated_input"] == 1227
     assert event["input_budget"] == 1200
+
+
+async def test_every_log_line_carries_the_callers_ids_and_no_masked_key() -> None:
+    """REA-31: ``context_assembled`` and ``context_compressed`` are correlated by
+    the caller's ids, and none of their numbers sits under a key the M00
+    redaction masks."""
+    ids = {"session_id": "s-1", "turn_id": "t-1", "attempt": 2}
+    with structlog.testing.capture_logs() as logs:
+        await fit_pack(
+            make_pack(),
+            budget=budget(1300),
+            model=MODEL,
+            counter=CharCounter(),
+            render=render,
+            log_context=ids,
+        )
+    events = {e["event"]: e for e in logs}
+    assert set(events) == {"context_compressed", "context_assembled"}
+    for event in events.values():
+        assert {k: event[k] for k in ids} == ids
+        assert [key for key in event if "token" in key] == []
+    assembled = events["context_assembled"]
+    assert (assembled["task"], assembled["input_budget"], assembled["compressed"]) == (
+        "decision",
+        1300,
+        True,
+    )
+    assert assembled["estimated_input"] <= 1300
+    assert events["context_compressed"]["elided"] == 4
 
 
 async def test_an_oversized_p0_pack_fails_and_is_never_truncated() -> None:
@@ -305,7 +335,7 @@ async def test_a_compressed_pack_logs_context_compressed_without_content() -> No
     assert event["task"] == "decision"
     assert event["policy_version"] == "decision-context@1"
     assert (event["dropped"], event["condensed"], event["elided"]) == (2, 2, 4)
-    assert (event["input_budget"], event["estimated_input_tokens"]) == (1300, 1227)
+    assert (event["input_budget"], event["estimated_input"]) == (1300, 1227)
     assert "aaaa" not in str(event) and "mmmm" not in str(event)
 
 

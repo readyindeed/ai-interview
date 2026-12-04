@@ -54,9 +54,11 @@ The runner puts each case into a fresh session in the case's phase, then runs it
 | Arm | What runs | Calls |
 |---|---|---|
 | `baseline-single-pass@1` | `baseline.run_turn`, the M01 baseline, unchanged | 1 |
-| `decision-first@2` | `workflow.runner.run_turn`: decision, guard, response, commit | 2 |
+| `decision-first@3` | `workflow.runner.run_turn`: phase summaries when due, decision, guard, response, commit (REA-31) | 2, plus one summary call on the first turn of a phase |
 | `component: decision` | the decision call and the guard; nothing is committed | 1 |
 | `component: response` | the case's fake decision through the guard, then the response call; nothing is committed | 1 |
+
+The component arms build their packs as the live turn does (`app.interview.workflow.packing`): the same D4 policy, the D8 budget, the D10 compression and `context_meta` on each call. A component case starts in a fresh session, so it has no earlier phase and no summary call.
 
 Each check is `pass`, `fail` or `n/a`. `n/a` means the arm has no such mechanism: a single-pass turn makes no structured decision and changes no phase. An `n/a` is never a pass and never enters a rate (decided on 2026-12-02, REA-45). Skipped runs are listed with their reason:
 

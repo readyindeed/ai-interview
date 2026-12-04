@@ -14,6 +14,12 @@ message or key, so none can reach the row or the log line.
 an unknown cost. Unknown is never shown as zero: the sums are a lower bound
 then, and the flag says so. A session without calls has zero totals, complete.
 
+**Context record (M03 D13).** ``context_meta`` is the request's record of how
+its context was built, stored as sent, plus ``estimate_error_ratio``: the
+local estimate divided by the input tokens the provider reported for this
+attempt. It is computed here because only the attempt knows its usage, and it is
+``None`` when the usage is unknown (or zero): unknown is never a ratio of 0.
+
 **Log line.** After the row commits, ``llm_call_finished`` is logged with the
 same fields and ids, never content. Token counts go under ``usage`` with keys
 ``input``, ``output``, ... : the M00 redaction processor masks every key that
@@ -22,6 +28,7 @@ contains ``token`` (REA-10, decided on REA-74).
 
 import uuid
 from decimal import Decimal
+from typing import Any
 
 import structlog
 from pydantic import BaseModel, ConfigDict
@@ -48,6 +55,21 @@ class UsageTotals(BaseModel):
     incomplete: bool
 
 
+def estimate_error_ratio(estimated: object, actual: int | None) -> float | None:
+    """``estimated / actual`` input tokens; ``None`` when either is unknown or ``actual`` is 0."""
+    if not isinstance(estimated, int) or isinstance(estimated, bool) or not actual:
+        return None
+    return estimated / actual
+
+
+def _context_meta(record: AttemptRecord) -> dict[str, Any] | None:
+    if record.context_meta is None:
+        return None
+    actual = record.usage.input_tokens if record.usage else None
+    ratio = estimate_error_ratio(record.context_meta.get("estimated_input_tokens"), actual)
+    return {**record.context_meta, "estimate_error_ratio": ratio}
+
+
 def _row(record: AttemptRecord) -> LlmCall:
     usage = record.usage
     correlation = record.correlation
@@ -66,6 +88,7 @@ def _row(record: AttemptRecord) -> LlmCall:
         prompt_id=record.prompt_ref.prompt_id,
         prompt_version=record.prompt_ref.prompt_version,
         prompt_sha256=record.prompt_ref.prompt_sha256,
+        context_meta=_context_meta(record),
         params=record.params.model_dump(mode="json"),
         attempt=record.attempt,
         status=record.status,

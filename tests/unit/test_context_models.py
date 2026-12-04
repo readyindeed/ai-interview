@@ -10,6 +10,7 @@ from app.context.budget import ContextMeta
 from app.context.facts import StructuredFact
 from app.context.models import ContextItem, ContextPack, Priority
 from app.context.summaries import PhaseSummaryContent
+from app.observability.llm_calls import estimate_error_ratio
 
 
 def item(item_id: str = "a", **overrides: Any) -> ContextItem:
@@ -120,8 +121,11 @@ def test_context_meta_uses_the_d13_keys_and_a_schema_version() -> None:
         "estimator",
         "tokenizer_fallback",
         "items",
+        # Filled per attempt by the recorder (REA-31); null until then.
+        "estimate_error_ratio",
     }
     assert dumped["schema_version"] == 1
+    assert dumped["estimate_error_ratio"] is None
     assert dumped["items"][0] == {
         "item_id": "knowledge",
         "priority": 1,
@@ -141,3 +145,21 @@ def test_context_meta_uses_the_d13_keys_and_a_schema_version() -> None:
 def test_context_meta_refuses_invalid_values(overrides: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         ContextMeta.model_validate(meta(**overrides))
+
+
+@pytest.mark.parametrize(
+    ("estimated", "actual", "ratio"),
+    [
+        (1200, 1000, 1.2),
+        (900, 1000, 0.9),
+        (1200, None, None),  # the provider reported no usage: unknown, never 0
+        (1200, 0, None),  # no division by zero
+        (None, 1000, None),
+        (True, 1000, None),  # not a token count
+    ],
+)
+def test_the_estimate_error_ratio_is_null_when_either_side_is_unknown(
+    estimated: object, actual: int | None, ratio: float | None
+) -> None:
+    """D13 (REA-31): computed per attempt by the recorder."""
+    assert estimate_error_ratio(estimated, actual) == ratio

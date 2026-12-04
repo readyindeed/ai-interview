@@ -8,10 +8,13 @@ is the interview's policy (``SUMMARY_POLICY`` and
 **The call** (``LlmSummarizer``): one structured call through the session's
 gateway, task ``summary`` (profile Fast, A9), ``SUMMARY_MAX_OUTPUT_TOKENS``
 output tokens (A7: the budget's output reserve reads the same constant). The
-pack is rendered by a function the caller passes in, because rendering uses
-LangChain, which stays inside ``app.interview.workflow`` and ``app.llm``. The
-facts of the answer are then validated against the candidate messages of the
-pack (``validate_facts``).
+pack is first fitted to the summary budget (``fit_for_gateway``, D8; every item
+of a summary pack is P0, so it is sent whole or the call fails with
+``context_budget_exceeded``), and the call carries its ``context_meta`` (D13,
+REA-31). The pack is rendered by a function the caller passes in, because
+rendering uses LangChain, which stays inside ``app.interview.workflow`` and
+``app.llm``. The facts of the answer are then validated against the candidate
+messages of the pack (``validate_facts``).
 
 **Errors (A6, approved for REA-20).** There is no repair call and no fallback.
 
@@ -52,6 +55,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID, insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
+from app.context.compression import fit_for_gateway
 from app.context.facts import FactOutput, StructuredFact, validate_facts
 from app.context.limits import TASK_MAX_OUTPUT_TOKENS
 from app.context.models import ContextPack
@@ -182,12 +186,24 @@ class LlmSummarizer:
     ) -> SummaryResult:
         if self._correlation.session_id != session_id:
             raise ValueError("the summarizer serves another session")
+        fitted = await fit_for_gateway(
+            pack,
+            gateway=self._gateway,
+            render=self._render,
+            log_context={
+                "session_id": str(session_id),
+                "turn_id": _text(self._correlation.turn_id),
+                "request_id": self._correlation.request_id,
+                "phase": phase,
+            },
+        )
         request = self._gateway.build_request(
             task="summary",
-            messages=self._render(pack),
+            messages=fitted.messages,
             prompt_ref=self._prompt_ref,
             correlation=self._correlation,
             max_output_tokens=SUMMARY_MAX_OUTPUT_TOKENS,
+            context_meta=fitted.meta.model_dump(mode="json"),
         )
         try:
             output = await self._gateway.invoke_structured(request, PhaseSummaryOutput)
@@ -205,7 +221,7 @@ class LlmSummarizer:
                 raise
             raise mapped from None
         # A4: the candidate messages the call saw are the only valid evidence.
-        seen = frozenset(uuid.UUID(item.id) for item in pack.items if item.role == "user")
+        seen = frozenset(uuid.UUID(item.id) for item in fitted.pack.items if item.role == "user")
         facts = validate_facts(output.facts, seen=seen)
         return SummaryResult(
             content=PhaseSummaryContent(summary_text=output.summary_text, facts=facts.kept),

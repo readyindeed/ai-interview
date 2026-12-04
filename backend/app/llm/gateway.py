@@ -69,7 +69,7 @@ from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import structlog
 from pydantic import BaseModel, ValidationError
@@ -175,6 +175,7 @@ class LlmGateway:
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
         clock: Callable[[], float] = time.monotonic,
         rand: Callable[[], float] = random.random,  # backoff jitter, not cryptography
+        configured_max_input_tokens: int | None = None,
     ) -> None:
         if adapter.provider != session_provider:
             raise ProviderMismatchError(expected=session_provider, actual=adapter.provider)
@@ -187,10 +188,20 @@ class LlmGateway:
         self._sleep = sleep
         self._clock = clock
         self._rand = rand
+        self._configured_max_input_tokens = configured_max_input_tokens
 
     @property
     def session_provider(self) -> str:
         return self._session_provider
+
+    @property
+    def configured_max_input_tokens(self) -> int | None:
+        """``APP_<PROVIDER>_MAX_INPUT_TOKENS``: the window when the model map has none (M03 D8)."""
+        return self._configured_max_input_tokens
+
+    def model_for(self, task: Task) -> str:
+        """The session's model for ``task``: the one ``build_request`` would use."""
+        return self._model_config.model_for(profile_for(task))
 
     @property
     def adapter_name(self) -> str:
@@ -204,8 +215,12 @@ class LlmGateway:
         prompt_ref: PromptRef,
         correlation: Correlation | None = None,
         max_output_tokens: int = DEFAULT_MAX_OUTPUT_TOKENS,
+        context_meta: dict[str, Any] | None = None,
     ) -> LlmRequest:
-        """A request for this session: its provider, the task's profile and that profile's model."""
+        """A request for this session: its provider, the task's profile and that profile's model.
+
+        ``context_meta`` (M03 D13) is recorded with every attempt of the call.
+        """
         profile = profile_for(task)
         return LlmRequest(
             provider=self._session_provider,
@@ -216,6 +231,7 @@ class LlmGateway:
             max_output_tokens=max_output_tokens,
             prompt_ref=prompt_ref,
             correlation=correlation or Correlation(),
+            context_meta=context_meta,
         )
 
     def _check(self, request: LlmRequest) -> None:
@@ -532,6 +548,7 @@ class LlmGateway:
             prompt_ref=request.prompt_ref,
             correlation=request.correlation,
             params=params,
+            context_meta=request.context_meta,
             usage=attempt.usage,
             estimated_cost_usd=cost,
             # The source of an estimate that exists; nothing when the cost is unknown.
@@ -658,7 +675,13 @@ def create_gateway(
             adapter = FakeLlmAdapter(provider, script=script)
     else:
         adapter = _litellm_adapter(provider, key_provider)
-    return LlmGateway(provider, adapter, model_config=model_config, recorder=recorder)
+    return LlmGateway(
+        provider,
+        adapter,
+        model_config=model_config,
+        recorder=recorder,
+        configured_max_input_tokens=settings.max_input_tokens_for(provider),
+    )
 
 
 def _litellm_adapter(provider: str, key_provider: KeyProvider) -> OpenAIAdapter | BasetenAdapter:

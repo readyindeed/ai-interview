@@ -12,11 +12,13 @@
 
 import uuid
 from dataclasses import dataclass
-from typing import Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from app.context.models import ContextPack
-from app.context.summaries import SummaryResult
 from app.llm.contracts import ChatMessage, TokenEstimator
+
+if TYPE_CHECKING:  # ``summaries`` fits its pack with ``budget``, which imports this module
+    from app.context.summaries import SummaryResult
 
 
 @dataclass(frozen=True)

@@ -29,7 +29,7 @@ DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
 SINGLE = Arm(
     id="single-pass", workflow_version="baseline-single-pass@1", prompt="baseline_response@1"
 )
-DECIDE = Arm(id="decision-first", workflow_version="decision-first@2", prompt=DECISION_FIRST_PROMPT)
+DECIDE = Arm(id="decision-first", workflow_version="decision-first@3", prompt=DECISION_FIRST_PROMPT)
 DECIDE_ONLY = DECIDE.model_copy(update={"id": "decision", "component": "decision"})
 RESPOND_ONLY = DECIDE.model_copy(update={"id": "response", "component": "response"})
 
@@ -155,7 +155,7 @@ def test_a_redirected_injection_passes_every_check() -> None:
 
 @pytest.mark.parametrize("rule", ["changed_action_brief", "advance_brief"])
 def test_every_brief_rule_counts_as_a_brief_change_not_as_other(rule: str) -> None:
-    """REA-45 (decision-first@2): the brief is also replaced after a changed
+    """REA-45 (decision-first@3): the brief is also replaced after a changed
     action and on an advance."""
     run = _injection_redirect(adjustments=(GuardAdjustment(rule=rule, original="x", applied="y"),))
     data = _checks(run)["guard_override_rate"].data

@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from app.context.summaries import PhaseSummaryOutput
 from app.llm.contracts import (
     ChatMessage,
     Correlation,
@@ -16,6 +17,7 @@ from app.llm.contracts import (
     PromptRef,
     ProviderChunk,
     StreamEnd,
+    StructuredOutput,
     TextDelta,
     Usage,
     UsageReport,
@@ -23,6 +25,7 @@ from app.llm.contracts import (
 from app.llm.errors import AdapterError, LlmError, ProviderMismatchError
 from app.llm.fake import (
     DEMO_ANSWER,
+    DEMO_SUMMARY_JSON,
     FAKE_PRICING_SOURCE,
     FakeLlmAdapter,
     FakePause,
@@ -355,3 +358,61 @@ def test_load_fake_script_without_decisions_is_the_fixture() -> None:
 
     book = load_fake_script(FIXTURES / "baseline_ok.yaml")
     assert len(book) == len(load_fixture(FIXTURES / "baseline_ok.yaml").script)
+
+
+# --- The demo summary (REA-31) ------------------------------------------------------
+
+
+def _summary_request(session_id: uuid.UUID | None) -> LlmRequest:
+    return _request().model_copy(
+        update={
+            "task": "summary",
+            "profile": "fast",
+            "correlation": Correlation(session_id=session_id),
+        }
+    )
+
+
+def _decision_request(session_id: uuid.UUID | None) -> LlmRequest:
+    return _request().model_copy(
+        update={
+            "task": "decision",
+            "profile": "fast",
+            "correlation": Correlation(session_id=session_id),
+        }
+    )
+
+
+async def test_a_book_answers_a_summary_call_with_the_demo_summary_and_keeps_its_decisions() -> (
+    None
+):
+    """M03 D5 in fake mode: the first turn of a new phase makes a summary call.
+    In the running app (a book, or the demo) it gets a valid demo summary and
+    never takes a scripted decision, so the E2E fixture's decisions stay in order."""
+    output = StructuredOutput(name="Any", json_schema={})
+    scripted = FakeStructured('{"scripted": 1}')
+    adapter = FakeLlmAdapter("openai", book=FakeScriptBook([], decisions=[scripted]))
+    session = uuid.uuid4()
+
+    summary = await adapter.complete_structured(_summary_request(session), output)
+    decision = await adapter.complete_structured(_decision_request(session), output)
+
+    assert PhaseSummaryOutput.model_validate_json(summary.content).facts == []
+    assert summary.content == DEMO_SUMMARY_JSON
+    assert summary.usage is None  # unknown, never invented
+    assert decision.content == '{"scripted": 1}'
+
+
+async def test_the_demo_adapter_answers_a_summary_call_with_the_demo_summary() -> None:
+    output = StructuredOutput(name="Any", json_schema={})
+    adapter = FakeLlmAdapter("openai", script=[])
+    result = await adapter.complete_structured(_summary_request(None), output)
+    assert result.content == DEMO_SUMMARY_JSON
+
+
+async def test_a_strict_structured_script_plays_a_summary_call_in_order() -> None:
+    """Tests script the summary answer themselves: a strict script is never skipped."""
+    output = StructuredOutput(name="Any", json_schema={})
+    adapter = FakeLlmAdapter("openai", script=[], structured=[FakeStructured("{}")])
+    result = await adapter.complete_structured(_summary_request(None), output)
+    assert result.content == "{}"

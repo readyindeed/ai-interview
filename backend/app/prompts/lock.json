@@ -8,92 +8,107 @@
     "decision/decision.v1.md": {
       "sha256": "58de97be3ad8faa0a2ad53d8daae2c18f65549fc493128c3c10d068e628f78c7",
       "task": "decision",
-      "task_version": 2
+      "task_version": 3
     },
     "decision/decision.v2.md": {
       "sha256": "b0b87952eb662006ed0a9c1f1e53b71a185b3c7e879bd502b42872f8a504f53f",
       "task": "decision",
-      "task_version": 2
+      "task_version": 3
+    },
+    "decision/decision.v3.md": {
+      "sha256": "71544e1bf7f92e85bd37647c70c6b9226c7483f45e08d80a47958145abfd440f",
+      "task": "decision",
+      "task_version": 3
     },
     "decision/phases/capacity_estimation.v1.md": {
       "sha256": "6ac7ead605fb4752719473c07a1dcaeca50f5e1f200c38ad2d5a28071d725f2d",
       "task": "decision",
-      "task_version": 2
+      "task_version": 3
     },
     "decision/phases/deep_dive.v1.md": {
       "sha256": "b0d353db68ed114e65e84c10431ac074b3bc9e179b133caeea5eb0e0c0eaa557",
       "task": "decision",
-      "task_version": 2
+      "task_version": 3
     },
     "decision/phases/high_level_design.v1.md": {
       "sha256": "6e9fdf737930e305bdaec46d7ea482bd7548281645ac74b1f566c6fb1f76d34d",
       "task": "decision",
-      "task_version": 2
+      "task_version": 3
     },
     "decision/phases/problem_introduction.v1.md": {
       "sha256": "c6ad05220f99d646fd24e98e3571de607291d16ef5402399764d5bb2472f3126",
       "task": "decision",
-      "task_version": 2
+      "task_version": 3
     },
     "decision/phases/requirements_clarification.v1.md": {
       "sha256": "708531672943d18b4d086219284a4c0871aff27f6248eff7c1cf5c3c01d1af2f",
       "task": "decision",
-      "task_version": 2
+      "task_version": 3
     },
     "decision/phases/tradeoffs_wrapup.v1.md": {
       "sha256": "c3b400ccbf494a3b06f6de6d2113e22733a0e81327c136e1dc2d5accc7d9967e",
       "task": "decision",
-      "task_version": 2
+      "task_version": 3
     },
     "response/phases/capacity_estimation.v1.md": {
       "sha256": "dd0628571710e403676e5b08872648e8d7a9ca656690afadd3dcdbe1e1671326",
       "task": "response",
-      "task_version": 2
+      "task_version": 3
     },
     "response/phases/deep_dive.v1.md": {
       "sha256": "8552274c71f5714cf28a0df048b6bc0b6dd8b0441d67142c5dfef72eed8405e1",
       "task": "response",
-      "task_version": 2
+      "task_version": 3
     },
     "response/phases/high_level_design.v1.md": {
       "sha256": "ad62e748d0fd24a80697edda00a3b1a02e3d00ba3a0618f3dda9381ddbb3c955",
       "task": "response",
-      "task_version": 2
+      "task_version": 3
     },
     "response/phases/problem_introduction.v1.md": {
       "sha256": "040d7342a03b27016b489fcf0860452b4a880274ea94a203368662e241e74d9d",
       "task": "response",
-      "task_version": 2
+      "task_version": 3
     },
     "response/phases/requirements_clarification.v1.md": {
       "sha256": "b67cd75182814a66d095d9caad3a3329f0d70b877c10d92bf8d179d52364c2d1",
       "task": "response",
-      "task_version": 2
+      "task_version": 3
     },
     "response/phases/tradeoffs_wrapup.v1.md": {
       "sha256": "1840cbe2e8dfe5ec9d945c39d690b0014d48654c93d9b6897ec08b6210025724",
       "task": "response",
-      "task_version": 2
+      "task_version": 3
     },
     "response/response.v1.md": {
       "sha256": "646cab3098708f2a8dc779527d394c97c42a6361a6ce431400ba7cdfd5f6b2b7",
       "task": "response",
-      "task_version": 2
+      "task_version": 3
     },
     "response/response.v2.md": {
       "sha256": "15e291437c268ad2eefbf4c25036cafdb2c9d8a60fa2255c721f2b49096994ff",
       "task": "response",
-      "task_version": 2
+      "task_version": 3
+    },
+    "response/response.v3.md": {
+      "sha256": "5a196c228da4b04207c59c1dfa4417bfd8af2dc945696ed04585dc88f0748182",
+      "task": "response",
+      "task_version": 3
     },
     "shared/rules.v1.md": {
       "sha256": "9a3024ad02b3a353d5d6f037cc61ceabf018085e5af2165cd266f8464fc7b5c0",
       "task": "shared",
-      "task_version": 2
+      "task_version": 3
     },
     "shared/rules.v2.md": {
       "sha256": "33235552513593fcfcd28ef9466a7c7c91182eff2b2a091afd1dc274644b42ab",
       "task": "shared",
-      "task_version": 2
+      "task_version": 3
+    },
+    "shared/rules.v3.md": {
+      "sha256": "e05e7e0d7fc54a1561b9f457dad6d0ac7f396286f78b7de4bf3b42ee6579eddd",
+      "task": "shared",
+      "task_version": 3
     },
     "summary/phase_summary.v1.md": {
       "sha256": "3f8607c6402e478feb34336ef75afeb5c6b3cf4f85f97144c07c818618816e9c",
@@ -108,16 +123,16 @@
       "version": 1
     },
     "decision": {
-      "parts_sha256": "c45638b9c8feaf9c676e996eb2e263f0116b35bab90668ee630041487f9090ab",
-      "version": 2
+      "parts_sha256": "993641d689add9268f3b4b980d7a04aaac5464112343347ded880e3feffac4df",
+      "version": 3
     },
     "response": {
-      "parts_sha256": "1aeb543a8a2188ab46694f39f052e351cbb4f43f6d165548f6e9ad0381fa9f1d",
-      "version": 2
+      "parts_sha256": "bba7bb2dcb3c413d6f509a1e0c9eafe6cc4569c4f54297b191aaa8b24ca73ac6",
+      "version": 3
     },
     "shared": {
-      "parts_sha256": "2b8027a7ce8b5d30bf91c903e453769c2ab11875e6963e82d1d0d91fb7740e58",
-      "version": 2
+      "parts_sha256": "c27560ca8998cb32e5db36cd3e41aca8676c2836c85fe7c31cc3b87ce9c87c36",
+      "version": 3
     },
     "summary": {
       "parts_sha256": "a7883ea072b60b866c6be8105c40c8c555643a2964fab3202641bd27c514d48e",

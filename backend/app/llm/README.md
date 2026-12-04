@@ -205,3 +205,8 @@ retry moves on to `capacity_estimation`.
   `allowed_openai_params=["max_retries"]`, see REA-39).
 - **M02** LangGraph nodes call `LlmGateway.stream`; they never call LiteLLM or LangChain chat models
   directly. Graph state holds `contracts` values, not provider objects.
+- **M03-T04 (REA-31)** `LlmGateway.model_for(task)` names the session's model for a task's profile,
+  and `configured_max_input_tokens` is the `APP_<PROVIDER>_MAX_INPUT_TOKENS` setting, so
+  `app.context.compression.fit_for_gateway` can compute the D8 budget. `LlmRequest.context_meta`
+  is a plain JSON object the gateway never reads: it copies it into every `AttemptRecord` of the
+  call (`app.llm` does not import `app.context`).

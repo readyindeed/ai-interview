@@ -51,6 +51,12 @@ Every provider attempt (succeeded, failed, cancelled or retried) becomes one `ll
   `cached_input_tokens` and `estimated_cost_usd`, and sets `incomplete: true` when any row has one of
   them unknown. Served as `usage_totals` by `GET /api/sessions/{id}` and as
   `usage_updated.session_totals`.
+- `context_meta` (M03 D13, REA-31) is how the call's context was built: the context policy version,
+  `W`, `R`, `m`, the input budget, the local estimate and its estimator, and every pack item with
+  its priority, tokens and action (`kept`, `dropped`, `condensed`, `elided`). Ids and numbers only,
+  never text. The recorder adds `estimate_error_ratio` = estimated / reported input tokens for that
+  attempt; it is `null` when the provider reported no input tokens (unknown, never 0). A call
+  without a context pack (the M01 baseline) stores `NULL`.
 - In `llm_call_finished`, token counts are logged as `usage={"input": ..., "output": ...,
   "cached_input": ..., "reasoning": ..., "total": ...}`: a key containing `token` would be masked
   by the redaction pattern.
