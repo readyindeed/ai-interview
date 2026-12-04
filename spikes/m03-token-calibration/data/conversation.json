@@ -1,0 +1,181 @@
+{
+  "_comment": "Synthetic, hand-written interview text for the url-shortener scenario (REA-36). No real interview data. Each phase has exchanges (an interviewer question, then the candidate's answer) and the summary a completed phase would have. Packs cycle through a phase's exchanges in order, so a pack is the same on every run.",
+  "phases": {
+    "problem_introduction": {
+      "exchanges": [
+        {
+          "assistant": "Welcome. Today we will design a URL shortener. Before we start, could you restate the problem in your own words?",
+          "candidate": "Sure. Users submit a long URL and get back a short one, something like sho.rt/Ab3xY9. When anyone opens the short link, the service redirects them to the original URL. So there are two core paths: creating a link, which is a write, and following a link, which is a read and has to be fast."
+        },
+        {
+          "assistant": "Good. Who do you think the users are, and how will they use it?",
+          "candidate": "Mostly people sharing links in chat apps, emails and social posts, plus some businesses that print short links on flyers. A link is created once but can be clicked thousands of times, so I expect the read path to dominate by a large factor, maybe 100:1 or more."
+        },
+        {
+          "assistant": "Is there anything about the problem statement you would like to clarify before we move on?",
+          "candidate": "Two things. First, whether the same long URL submitted twice should return the same short code or a new one. Second, whether links are public, meaning anyone with the short link can follow it, or whether some links need access control. I will assume public links unless you say otherwise."
+        },
+        {
+          "assistant": "Assume public links. Let's go on to the requirements.",
+          "candidate": "Okay, public links it is. I will also assume we do not need to show the destination before redirecting, so the redirect can be a plain HTTP 301 or 302 response."
+        }
+      ],
+      "summary": {
+        "summary_text": "The candidate restated the problem: create a short link for a long URL and redirect from it. Reads dominate writes. Links are public.",
+        "facts": [
+          {"kind": "functional_req", "statement": "Create a short link for a long URL and redirect from it.", "value": null},
+          {"kind": "assumption", "statement": "Links are public; anyone with the short link can follow it.", "value": null},
+          {"kind": "assumption", "statement": "Reads dominate writes by roughly 100:1.", "value": 100}
+        ]
+      }
+    },
+    "requirements_clarification": {
+      "exchanges": [
+        {
+          "assistant": "What must the system do in its first version, and what is out of scope?",
+          "candidate": "Functional requirements for v1: create a short link from a long URL, redirect from the short link, and optionally let the creator pick a custom alias. Out of scope for v1: user accounts, link editing after creation, and QR codes. I would also leave detailed click analytics out of v1 and only keep a simple click counter."
+        },
+        {
+          "assistant": "Do links expire?",
+          "candidate": "By default links never expire, but the creator can set an optional expiry date. An expired link should return 404 rather than redirecting. We should also be able to delete a link manually if it is reported for abuse, for example phishing or malware."
+        },
+        {
+          "assistant": "What about non-functional requirements?",
+          "candidate": "Redirects must be fast: under 50 ms at p99 from the edge, excluding the client's own network. The redirect path needs very high availability, I would say 99.99%, because a broken short link breaks every place it was shared. Creation can be slower and slightly less available, 99.9% is fine. Short codes must not be guessable in sequence, so no auto-increment IDs exposed directly."
+        },
+        {
+          "assistant": "How long should a short code be, and which characters can it use?",
+          "candidate": "Base62, so letters in both cases plus digits. Seven characters give 62^7 ≈ 3.5 trillion codes, which is far more than we need for many years. Custom aliases can be 4 to 30 characters from the same alphabet plus hyphens, and they share the namespace with generated codes, so we must check for collisions."
+        }
+      ],
+      "summary": {
+        "summary_text": "Scope: create, redirect, optional custom alias, optional expiry, abuse deletion. No accounts, editing or detailed analytics in v1. Redirect p99 under 50 ms, 99.99% availability; 7-character base62 codes.",
+        "facts": [
+          {"kind": "functional_req", "statement": "Optional custom alias of 4 to 30 characters, sharing the namespace with generated codes.", "value": null},
+          {"kind": "functional_req", "statement": "Optional expiry date; an expired link returns 404.", "value": null},
+          {"kind": "nonfunctional_req", "statement": "Redirect latency under 50 ms at p99.", "value": 50},
+          {"kind": "nonfunctional_req", "statement": "Redirect path availability of 99.99%.", "value": 99.99},
+          {"kind": "constraint", "statement": "Short codes are 7 base62 characters and not sequentially guessable.", "value": 7}
+        ]
+      }
+    },
+    "capacity_estimation": {
+      "exchanges": [
+        {
+          "assistant": "Let's estimate the scale. How many links are created per day?",
+          "candidate": "Let me assume 100 million new links per day. That is 100M / 86,400 s ≈ 1,160 writes per second on average; with a peak factor of 3 we design for about 3,500 writes per second."
+        },
+        {
+          "assistant": "And the read traffic?",
+          "candidate": "With the 100:1 read ratio we get 10 billion redirects per day, about 116k per second on average and roughly 350k per second at peak. That is the number that drives the design: the redirect path must be served mostly from cache, close to the users."
+        },
+        {
+          "assistant": "How much storage do you need?",
+          "candidate": "Each record is the code (7 bytes), the long URL (say 200 bytes on average, up to 2 KB), creation time, expiry, a click counter and some metadata, so around 500 bytes with overhead. 100M links a day × 500 B = 50 GB per day, about 18 TB per year, and 90 TB over five years before replication. With three replicas that is around 270 TB."
+        },
+        {
+          "assistant": "What about the cache size?",
+          "candidate": "Clicks follow a power law, so caching the hottest 20% of the links created in the last few days covers most redirects. If 1 billion links are active and we cache 20%, that is 200M × 500 B = 100 GB, which fits in a modest Redis cluster with room to spare."
+        }
+      ],
+      "summary": {
+        "summary_text": "Estimates: 100M links/day (about 1.2k writes/s, 3.5k at peak), 10B redirects/day (about 116k/s, 350k at peak), about 500 B per record, 18 TB/year, about 100 GB of hot cache.",
+        "facts": [
+          {"kind": "estimate", "statement": "100 million new links per day, about 3,500 writes per second at peak.", "value": 3500},
+          {"kind": "estimate", "statement": "10 billion redirects per day, about 350k per second at peak.", "value": 350000},
+          {"kind": "estimate", "statement": "About 18 TB of new data per year before replication.", "value": "18 TB"},
+          {"kind": "estimate", "statement": "About 100 GB of cache for the hottest 20% of active links.", "value": "100 GB"}
+        ]
+      }
+    },
+    "high_level_design": {
+      "exchanges": [
+        {
+          "assistant": "Walk me through your high-level design.",
+          "candidate": "Clients reach a global load balancer, then stateless API servers. The write path goes to a link service that gets a unique ID, encodes it as base62, and stores the mapping in the database. The read path goes to a redirect service that looks the code up in a cache first, then in the database on a miss, and answers with a redirect. A CDN or edge workers can cache the most popular redirects even closer to the users."
+        },
+        {
+          "assistant": "How do you generate unique codes without collisions?",
+          "candidate": "I would use a distributed ID generator: each link-service instance leases a range of, say, 100,000 IDs from a coordination service such as ZooKeeper or a small database table, then hands them out locally without any network call. To avoid sequential, guessable codes, the ID goes through a reversible permutation, for example a Feistel network keyed with a secret, before the base62 encoding. Custom aliases are inserted with a conditional write that fails if the code already exists."
+        },
+        {
+          "assistant": "Which database would you choose?",
+          "candidate": "The access pattern is a simple key-value lookup by code, with very high read volume and no joins, so a wide-column or key-value store like Cassandra or DynamoDB fits well. It scales horizontally by partitioning on the code. I would still keep a small relational database for the ID-range leases and for abuse reports, where we want transactions."
+        },
+        {
+          "assistant": "How does a redirect flow through the system?",
+          "candidate": "The browser requests sho.rt/Ab3xY9. The edge checks its cache; on a hit it returns a 302 with the Location header immediately. On a miss it calls the redirect service, which checks Redis, then the database. If the link exists and has not expired, it returns 302 and populates the caches; if not, 404. The click counter is incremented asynchronously: the redirect service publishes an event to a queue and a consumer batches the counter updates."
+        }
+      ],
+      "summary": {
+        "summary_text": "Design: load balancer, stateless API, link service with leased ID ranges and a keyed permutation before base62, key-value store partitioned by code, Redis and edge caching for redirects, asynchronous click counting through a queue.",
+        "facts": [
+          {"kind": "candidate_decision", "statement": "Unique IDs come from leased ranges, permuted with a keyed Feistel network, then base62-encoded.", "value": null},
+          {"kind": "candidate_decision", "statement": "Link mappings live in a key-value store partitioned by short code.", "value": null},
+          {"kind": "candidate_decision", "statement": "Redirects are served from edge cache, then Redis, then the database.", "value": null},
+          {"kind": "candidate_decision", "statement": "Click counts are updated asynchronously through a queue.", "value": null}
+        ]
+      }
+    },
+    "deep_dive": {
+      "exchanges": [
+        {
+          "assistant": "Let's go deeper into the cache. What happens when a link goes viral?",
+          "candidate": "A single hot key can overload one Redis shard. Three defenses: first, the edge cache absorbs most of the traffic because the redirect response is cacheable for a short TTL, say 60 seconds; second, the redirect service keeps a tiny in-process LRU cache for the top few thousand codes; third, for keys we detect as hot we can replicate them to several shards and read from a random replica. Request coalescing on a miss prevents a thundering herd against the database."
+        },
+        {
+          "assistant": "Should the redirect be a 301 or a 302?",
+          "candidate": "A 301 is permanent, so browsers cache it and stop asking us, which saves load but means we lose the click and cannot honour a later expiry or abuse deletion. A 302 keeps every click visible and lets us change or delete the target. Given expiry and abuse handling are requirements, I would use 302 with a short Cache-Control max-age, which still lets the edge absorb bursts."
+        },
+        {
+          "assistant": "How do you handle expiry and deletion with all these caches?",
+          "candidate": "The cache TTL is bounded by the link's expiry: when we cache a link, the TTL is min(default TTL, expires_at − now). For abuse deletions we write a tombstone to the database, delete the key from Redis, and purge the edge cache through the CDN's purge API. There is a window of at most the edge TTL, 60 seconds, where a deleted link can still redirect; for phishing that is acceptable, and we can lower the TTL for links flagged as suspicious."
+        },
+        {
+          "assistant": "What happens if the ID coordination service is unavailable?",
+          "candidate": "Each link-service instance holds a leased range, so it can keep creating links until the range runs out; with 100,000 IDs per lease and about 35 writes per second per instance at peak, that is roughly 45 minutes of headroom. We can also lease the next range early, when 20% of the current one remains. Redirects do not depend on the coordination service at all, so the 99.99% read path is unaffected."
+        },
+        {
+          "assistant": "How would you partition and replicate the data across regions?",
+          "candidate": "Partition by a hash of the code, so writes spread evenly. Replicate every partition to three nodes in each region, with asynchronous replication between regions. A redirect reads from the local region with consistency level ONE; a link created a moment ago in another region might not be visible for a second or two, which is acceptable because the creator usually tests the link from the same region. Custom-alias creation uses a lightweight transaction to keep the namespace consistent."
+        }
+      ],
+      "summary": {
+        "summary_text": "Deep dive: hot keys handled by edge TTL, in-process LRU, hot-key replication and request coalescing; 302 with short max-age; cache TTL bounded by expiry, tombstones and CDN purge for deletions; leased ID ranges survive coordinator outages; hash partitioning with async cross-region replication.",
+        "facts": [
+          {"kind": "candidate_decision", "statement": "Use 302 redirects with a short Cache-Control max-age of about 60 seconds.", "value": 60},
+          {"kind": "candidate_decision", "statement": "Cache TTL is the minimum of the default TTL and the time left until expiry.", "value": null},
+          {"kind": "constraint", "statement": "A deleted link may still redirect for up to the edge TTL.", "value": "60 s"},
+          {"kind": "estimate", "statement": "A leased range of 100,000 IDs lasts about 45 minutes at peak per instance.", "value": "45 min"}
+        ]
+      }
+    },
+    "tradeoffs_wrapup": {
+      "exchanges": [
+        {
+          "assistant": "What are the main trade-offs in your design?",
+          "candidate": "The biggest one is availability versus consistency on the read path: async cross-region replication and edge caching make redirects fast and highly available, but a deleted or expired link can survive briefly. The second is 302 versus 301: we pay for more traffic to keep control over every link. The third is the key-value store: it scales well, but ad-hoc queries, for example all links of one domain during an abuse investigation, need a separate index or an offline job."
+        },
+        {
+          "assistant": "If you had more time, what would you improve?",
+          "candidate": "I would add proper analytics with a stream processor and a columnar store, abuse detection that scans new URLs against threat-intelligence feeds before the link becomes active, and rate limiting per client on the create path. I would also measure the real read-to-write ratio after launch and resize the caches based on the actual hit rate instead of my estimate."
+        },
+        {
+          "assistant": "How would you monitor the system in production?",
+          "candidate": "Key metrics: redirect latency at p50, p99 and p99.9 per region, cache hit ratio at the edge and in Redis, error rates split by 404 and 5xx, ID lease headroom per instance, and replication lag between regions. Alerts on the p99 latency budget and on the lease headroom dropping below 15 minutes. Synthetic probes that create and follow a link every minute from each region."
+        },
+        {
+          "assistant": "Thank you. Any final thoughts?",
+          "candidate": "Only that the design is driven by the 100:1 read ratio and the 99.99% redirect availability: almost every decision, from the caches to the 302 choice to leased ID ranges, follows from keeping the redirect path simple, local and independent of the write path."
+        }
+      ],
+      "summary": {
+        "summary_text": "Trade-offs: availability over consistency on redirects, 302 over 301 for control, key-value store scalability over ad-hoc queries. Improvements: analytics, abuse scanning, rate limiting, monitoring of latency, hit ratio, lease headroom and replication lag.",
+        "facts": [
+          {"kind": "candidate_decision", "statement": "Favour availability over consistency on the redirect path.", "value": null},
+          {"kind": "candidate_decision", "statement": "Alert when ID lease headroom drops below 15 minutes.", "value": "15 min"}
+        ]
+      }
+    }
+  }
+}
