@@ -1,8 +1,17 @@
 """Every number of the context budget, in one place (M03 D8, D9, D10, A7).
 
 T08 (token-estimate calibration) and M07 re-validate these values here, and
-only here. The D8 numbers are "decided now; re-validate": they stay provisional
-until the keyless T08 results (REA-36) confirm them.
+only here.
+
+The safety margins follow M03 A14 (decided 2026-12-04, REA-124), from the T08
+measurements (REA-36, ``docs/development/experiments/M03-token-calibration.md``):
+
+* ``openai`` 15%: ``gpt-5.4-mini`` needed 5.2% near the budget; the rule adds 5
+  points of buffer and rounds up to a multiple of 5.
+* ``baseten`` stays 20%. Only DeepSeek was measured (it needed 0%); GLM counts
+  with the ``cl100k_base`` fallback and was not measured. Lowering it needs more
+  evidence, such as a GLM measurement or real-session data.
+* ``anthropic`` and ``gemini`` stay 20% until M07 measures them.
 
 * ``TASK_MAX_OUTPUT_TOKENS`` is the ``max_output_tokens`` each call sends. The
   output reserve ``R`` reads the same values (A7), and so do the calls
@@ -32,7 +41,7 @@ TASK_INPUT_CAPS: Mapping[BudgetTask, int] = MappingProxyType(
     {"decision": 24_000, "response": 12_000, "summary": 32_000}
 )
 SAFETY_MARGIN_PERCENT: Mapping[str, int] = MappingProxyType(
-    {"openai": 10, "baseten": 20, "anthropic": 20, "gemini": 20}
+    {"openai": 15, "baseten": 20, "anthropic": 20, "gemini": 20}
 )
 KEEP_LAST_MESSAGES = 8
 CONDENSED_SUMMARY_CHARS = 300

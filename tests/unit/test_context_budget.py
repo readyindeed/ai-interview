@@ -41,7 +41,7 @@ def test_the_d8_constants() -> None:
         "summary": 32_000,
     }
     assert dict(limits.SAFETY_MARGIN_PERCENT) == {
-        "openai": 10,
+        "openai": 15,
         "baseten": 20,
         "anthropic": 20,
         "gemini": 20,
@@ -88,22 +88,22 @@ async def test_r_equals_the_max_output_tokens_each_call_sends() -> None:
 
 # (task, provider, W=20_000 expected budget). With W = 1_000_000 every budget is the cap.
 FORMULA = [
-    ("decision", "openai", 17_078),  # (20000 - 1024) * 90 // 100
+    ("decision", "openai", 16_129),  # (20000 - 1024) * 85 // 100 = 16129.6
     ("decision", "baseten", 15_180),  # (20000 - 1024) * 80 // 100
     ("decision", "anthropic", 15_180),
     ("decision", "gemini", 15_180),
-    ("response", "openai", 12_000),  # 17_078 > the 12_000 cap
+    ("response", "openai", 12_000),  # 16_129 > the 12_000 cap
     ("response", "baseten", 12_000),
     ("response", "anthropic", 12_000),
     ("response", "gemini", 12_000),
-    ("summary", "openai", 16_156),  # (20000 - 2048) * 90 // 100 = 16156.8
+    ("summary", "openai", 15_259),  # (20000 - 2048) * 85 // 100 = 15259.2
     ("summary", "baseten", 14_361),  # (20000 - 2048) * 80 // 100 = 14361.6
     ("summary", "anthropic", 14_361),
     ("summary", "gemini", 14_361),
 ]
 CAPS = {"decision": 24_000, "response": 12_000, "summary": 32_000}
 OUTPUT = {"decision": 1024, "response": 1024, "summary": 2048}
-MARGIN = {"openai": 0.10, "baseten": 0.20, "anthropic": 0.20, "gemini": 0.20}
+MARGIN = {"openai": 0.15, "baseten": 0.20, "anthropic": 0.20, "gemini": 0.20}
 
 
 @pytest.mark.parametrize(("task", "provider", "expected"), FORMULA)
@@ -137,7 +137,7 @@ def test_r_is_the_models_max_output_when_it_is_smaller() -> None:
         task="summary", provider="openai", window=window, configured_max_input_tokens=None
     )
     assert budget.R == 512
-    assert budget.input_budget == 17_539  # (20000 - 512) * 90 // 100 = 17539.2
+    assert budget.input_budget == 16_564  # (20000 - 512) * 85 // 100 = 16564.8
 
 
 def test_r_is_the_task_limit_when_the_model_output_is_unknown() -> None:
