@@ -134,6 +134,24 @@ provider did not send. A request always has input, so an all-zero count is repor
 loopback guard test fails if a LiteLLM upgrade changes this. The provider's model name comes from
 `_hidden_params["provider_response_model"]`, without the provider prefix LiteLLM adds for `baseten/`.
 
+**The output-limit 400 (REA-123, M03 A13).** GPT-5.x rejects a call with a 400 when the output budget
+cannot fit one visible token, for example when reasoning uses all of it. litellm 1.111.0
+(`build_output_token_limit_response`) does not raise that 400. It makes up an answer:
+
+| Call | LiteLLM's answer | The adapter reports |
+|---|---|---|
+| non-streamed (decision, summary) | `finish_reason = length`, empty content, its local prompt count as `prompt_tokens`, 0 output tokens, the requested model name | `finish_reason = length`, usage and model unknown |
+| streamed (response) | one `length` chunk, no usage, the requested model name | `length`, no `UsageReport`, model unknown |
+
+The rule is about the data, not the error text: a real provider that stops at `length` has
+produced at least one output token and reports it (with `include_usage` also in a stream). So
+`length` with 0 output tokens, or a stream that is only a `length` end with neither text nor
+provider usage, is not a measurement. The gateway then fails the attempt with the existing code,
+`decision_truncated` or `response_truncated` (retryable): the answer did stop at the output limit.
+The adapter logs `llm_output_limit_synthesized` (model, `stream`, no content) to name the cause.
+Usage and cost are unknown, never the local count: the REA-36 run showed these 400s were not
+billed at the full prompt price. A loopback guard test fails if a LiteLLM upgrade changes this.
+
 ## Usage and model, as the provider reported them (D13)
 
 LiteLLM rewrites the stream: without provider usage it invents a block from a local token count, it
