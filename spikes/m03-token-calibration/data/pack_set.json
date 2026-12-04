@@ -1,0 +1,15 @@
+{
+  "_comment": "The fixed synthetic pack set of REA-36: short, medium and long packs per budgeted task. Decision and response packs are turns in `phase` with `messages` current-phase messages (interviewer and candidate in turn, ending with the candidate) and a summary of every earlier phase. A summary pack is the raw transcript of the completed `phase`, with the facts of the phases before it. Long packs stay below the task's input cap, so no compression runs and every estimate is of a whole pack.",
+  "scenario_id": "url-shortener",
+  "packs": [
+    {"id": "decision-short", "task": "decision", "phase": "requirements_clarification", "messages": 2},
+    {"id": "decision-medium", "task": "decision", "phase": "high_level_design", "messages": 8},
+    {"id": "decision-long", "task": "decision", "phase": "deep_dive", "messages": 224},
+    {"id": "response-short", "task": "response", "phase": "requirements_clarification", "messages": 2},
+    {"id": "response-medium", "task": "response", "phase": "high_level_design", "messages": 8},
+    {"id": "response-long", "task": "response", "phase": "deep_dive", "messages": 96},
+    {"id": "summary-short", "task": "summary", "phase": "capacity_estimation", "messages": 4},
+    {"id": "summary-medium", "task": "summary", "phase": "high_level_design", "messages": 16},
+    {"id": "summary-long", "task": "summary", "phase": "deep_dive", "messages": 346}
+  ]
+}
