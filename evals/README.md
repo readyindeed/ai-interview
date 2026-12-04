@@ -21,6 +21,7 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `datasets/workflow/baseline/dev/cases.jsonl` | M01 workflow cases, one JSON object per line, validated by `evals/dataset.py` as `Case` |
 | `datasets/component/decision/dev/cases.jsonl` | 30 decision cases (M02 D15), validated as `DecisionCase`: 8 transition, 10 injection, 6 off-topic, 6 invalid output |
 | `datasets/component/decision/heldout/cases.jsonl` | 8 held-out decision cases. No committed experiment runs them, and prompts are never tuned against them; a test enforces the first part |
+| `datasets/workflow/context_retention/dev/cases.jsonl` | 3 synthetic long sessions with seeded critical facts (M03 D15), validated as `ContextRetentionCase`: the completed phases and their turns, the seeded facts (phase, turn, kind, text), and per phase a fake summary that keeps them (`$turn:<n>` stands for the n-th candidate message of the phase). REA-20 added them and uses them in `tests/integration/test_phase_summaries.py`; the runner and experiment come with M03-T07. No held-out cases yet |
 | `runners/baseline.py` | Runs an M01 case through the app's own services, `baseline.run_turn` and `create_gateway` |
 | `runners/decision.py` | Runs a decision case through one arm: a whole single-pass or decision-first turn, or one decision-first call alone (`component: decision` or `response`) |
 | `runners/reasoning.py` | The eval-only Baseten adapter that sends `reasoning_effort="none"` for a `reasoning_effort: none` arm. The app never imports it |

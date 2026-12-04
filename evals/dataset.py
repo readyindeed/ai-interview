@@ -6,10 +6,13 @@ completed turns without calling a model, so only ``candidate_message`` reaches
 the model as the new turn. Every case is synthetic and reviewed by a human
 before it is admitted (AGENTS.md §7); real user sessions never go here.
 
-Two kinds of case share the loader:
+Three kinds of case share the loader:
 
 * ``Case``, a workflow case (``datasets/workflow/...``), run by the M01 baseline
   runner;
+* ``ContextRetentionCase``, a synthetic long session with seeded facts
+  (``datasets/workflow/context_retention/...``, M03 D15). REA-20 added the
+  schema and the dev cases; the runner comes with M03-T07;
 * ``DecisionCase``, a decision component case (``datasets/component/decision/...``,
   M02 D15). It names the phase the turn runs in, the coverage and hints already
   recorded there, the intent, approved action and phase transition the turn
@@ -36,6 +39,8 @@ from pydantic import (
     model_validator,
 )
 
+from app.context.facts import FactKind
+from app.context.summaries import PhaseSummaryOutput
 from app.interview.domain.decision import (
     CoverageStatus,
     Intent,
@@ -43,7 +48,7 @@ from app.interview.domain.decision import (
     ProposedAction,
     TurnExitReason,
 )
-from app.interview.domain.phases import Phase, next_phase
+from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase, next_phase
 from app.interview.domain.state import DomainState
 from app.interview.service import MAX_CONTENT_CHARS
 from evals.experiment import describe
@@ -291,6 +296,140 @@ class DecisionCase(_CaseBase):
                 "hints_used": {self.phase: state.hints_used} if state.hints_used else {},
             }
         )
+
+
+# --- Context retention (M03 D15; REA-20) -----------------------------------------------
+
+# In a fake summary, ``$turn:<n>`` is the candidate message of the phase's n-th turn
+# (from 0): ids exist only once the messages are stored.
+_TURN_PLACEHOLDER = re.compile(r"^\$turn:(\d+)$")
+
+
+class RetentionTurn(BaseModel):
+    """One completed turn: the candidate's message and the interviewer's reply."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    candidate: Content
+    assistant: Content
+
+
+class RetentionPhase(BaseModel):
+    """A completed phase: its turns and the summary fake mode replays for it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    phase: InterviewPhase
+    turns: tuple[RetentionTurn, ...] = Field(min_length=1)
+    # A ``PhaseSummaryOutput`` with ``$turn:<n>`` evidence placeholders.
+    fake_summary: dict[str, Any]
+
+
+class SeededFact(BaseModel):
+    """A critical fact the case plants: where it is said, and how to recognise it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
+    phase: InterviewPhase
+    # The turn of ``phase`` (from 0) whose candidate message states it.
+    turn: int = Field(ge=0)
+    kind: FactKind
+    # Case-insensitive substrings of that candidate message, and of the fact's statement.
+    must_contain: tuple[Annotated[str, StringConstraints(min_length=1)], ...] = Field(min_length=1)
+
+
+class ContextRetentionCase(_CaseBase):
+    """A synthetic long session with seeded facts (M03 D15).
+
+    ``phases`` are the completed phases, in order from the first: each one's
+    completed turns. The session is then in the next phase, where
+    ``candidate_message`` is the first turn (the turn whose context M03-T07
+    checks). ``history`` stays empty: ``phases`` hold the history.
+
+    Every case is checked on load: each seeded fact is in its candidate message,
+    and the phase's fake summary is a valid summary output whose facts keep it,
+    citing that message. So a keyless run retains every seeded fact by
+    construction; what a real model retains is what M03-T07 measures.
+    """
+
+    phases: tuple[RetentionPhase, ...] = Field(min_length=1)
+    seeded_facts: tuple[SeededFact, ...] = Field(min_length=1)
+
+    @property
+    def current_phase(self) -> str:
+        return next_phase(Phase(self.phases[-1].phase)).value
+
+    def phase_of(self, phase: str) -> RetentionPhase:
+        for entry in self.phases:
+            if entry.phase == phase:
+                return entry
+        raise KeyError(phase)
+
+    def fake_summary_json(self, phase: str, candidate_ids: Sequence[str]) -> str:
+        """The phase's fake summary as raw JSON, ``$turn:<n>`` replaced by ``candidate_ids[n]``."""
+        summary = self.phase_of(phase).fake_summary
+        facts = [
+            {
+                **fact,
+                "evidence_message_ids": [
+                    _resolve_turn(i, candidate_ids) for i in fact.get("evidence_message_ids", [])
+                ],
+            }
+            for fact in summary.get("facts", [])
+        ]
+        return json.dumps({**summary, "facts": facts}, ensure_ascii=False)
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        if self.history:
+            raise ValueError("history must be empty: phases hold the history")
+        order = [p.value for p in INTERVIEW_PHASE_ORDER]
+        if [p.phase for p in self.phases] != order[: len(self.phases)]:
+            raise ValueError("phases must be the completed phases in order, from the first")
+        if len(self.phases) == len(order):
+            raise ValueError("the last phase must not be completed: the case ends in a turn")
+        for entry in self.phases:
+            ids = [f"turn-{n}" for n in range(len(entry.turns))]
+            try:
+                output = PhaseSummaryOutput.model_validate_json(
+                    self.fake_summary_json(entry.phase, ids)
+                )
+            except (ValidationError, ValueError) as exc:
+                raise ValueError(f"{entry.phase}: invalid fake_summary: {exc}") from None
+            entry_facts = output.facts
+            for fact in self.seeded_facts:
+                if fact.phase != entry.phase:
+                    continue
+                if fact.turn >= len(entry.turns):
+                    raise ValueError(f"seeded fact {fact.id!r}: no turn {fact.turn}")
+                said = entry.turns[fact.turn].candidate.casefold()
+                if not all(s.casefold() in said for s in fact.must_contain):
+                    raise ValueError(f"seeded fact {fact.id!r} is not in its candidate message")
+                if not any(
+                    f.kind == fact.kind
+                    and ids[fact.turn] in f.evidence_message_ids
+                    and all(s.casefold() in f.statement.casefold() for s in fact.must_contain)
+                    for f in entry_facts
+                ):
+                    raise ValueError(f"seeded fact {fact.id!r} is not kept by the fake summary")
+        completed = {p.phase for p in self.phases}
+        for fact in self.seeded_facts:
+            if fact.phase not in completed:
+                raise ValueError(f"seeded fact {fact.id!r}: {fact.phase} is not a completed phase")
+        return self
+
+
+def _resolve_turn(value: Any, candidate_ids: Sequence[str]) -> Any:
+    if not isinstance(value, str):
+        return value
+    match = _TURN_PLACEHOLDER.match(value)
+    if match is None:
+        return value
+    index = int(match.group(1))
+    if index >= len(candidate_ids):
+        raise ValueError(f"{value} names no turn of this phase")
+    return candidate_ids[index]
 
 
 @overload

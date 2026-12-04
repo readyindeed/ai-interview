@@ -94,6 +94,11 @@
       "sha256": "33235552513593fcfcd28ef9466a7c7c91182eff2b2a091afd1dc274644b42ab",
       "task": "shared",
       "task_version": 2
+    },
+    "summary/phase_summary.v1.md": {
+      "sha256": "3f8607c6402e478feb34336ef75afeb5c6b3cf4f85f97144c07c818618816e9c",
+      "task": "summary",
+      "task_version": 1
     }
   },
   "schema_version": 1,
@@ -113,6 +118,10 @@
     "shared": {
       "parts_sha256": "2b8027a7ce8b5d30bf91c903e453769c2ab11875e6963e82d1d0d91fb7740e58",
       "version": 2
+    },
+    "summary": {
+      "parts_sha256": "a7883ea072b60b866c6be8105c40c8c555643a2964fab3202641bd27c514d48e",
+      "version": 1
     }
   }
 }
