@@ -5,12 +5,17 @@
     assemble_context -> decide -> guard -> respond -> commit -> END
                                        \\-> fail (raises)
 
-* ``assemble_context``: the ``ContextAssembler`` port (full transcript in M02).
-* ``decide``: one structured call, task ``decision`` (profile Fast), parsed into
-  ``InterviewDecision``. The model **proposes**.
+* ``assemble_context``: the ``ContextAssembler`` port. Since M03 (REA-31) it
+  also makes the summary of a phase that just completed, before the decision
+  (``app.interview.workflow.packing``, D5).
+* ``decide``: the decision pack fitted to its budget (M03 D4, D8, D10), then one
+  structured call, task ``decision`` (profile Fast), parsed into
+  ``InterviewDecision``. The model **proposes**. The coverage evidence the guard
+  accepts is the candidate messages of that pack as sent (A5).
 * ``guard``: the deterministic guards (``app.interview.domain.guards``) turn the
   proposal into an ``ApprovedAction``. The backend **decides**.
-* ``respond``: one streamed call, task ``response`` (profile Balanced), with no
+* ``respond``: the response pack with the approved action, fitted to its
+  budget, then one streamed call, task ``response`` (profile Balanced), with no
   ``tools`` argument: it can only say what was approved.
 * ``commit``: hands the reply and the decision record (proposal, approved
   action, guard adjustments) to ``TurnDeps.commit``, which writes them and every
@@ -30,17 +35,24 @@ events (``turn_completed``, ``error``) and the post-commit events
 (``phase_changed``, ``session_state``) belong to the runner: it sends them only
 after the graph, and so the commit transaction, has returned (D11).
 
+**Telemetry (M03 D13).** Each call sends its ``context_meta``, which every
+attempt row stores. Each node logs ``turn_node_finished`` with its duration, so
+the latency a lazy summary adds to the first turn of a phase shows in the
+``assemble_context`` node, not hidden in the decision's.
+
 **Dependencies** come in as LangGraph's run context (``TurnDeps``): the gateway,
 the assembler, the event sequencer, the commit function. Nodes have no other way
 to reach the database or a provider, so tests can replace each edge.
 """
 
 import asyncio
+import functools
+import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any, Literal, TypedDict
+from typing import Any, Literal, Protocol, TypedDict
 
 import structlog
 from langgraph.config import get_stream_writer
@@ -54,7 +66,7 @@ from app.interview.domain.guards import GuardResult, guard
 from app.interview.events import EventSequencer, TurnEvent, UsageUpdated
 from app.interview.turn_commit import CommittedTurn
 from app.interview.workflow.context import ContextAssembler, TurnContext
-from app.interview.workflow.prompts import decision_prompt, response_prompt
+from app.interview.workflow.packing import log_ids, prepare_decision, prepare_response
 from app.llm.contracts import Correlation
 from app.llm.contracts import TextDelta as LlmTextDelta
 from app.llm.errors import LlmError
@@ -97,6 +109,8 @@ class TurnDeps:
     correlation: Correlation
     now: datetime
     outcome: TurnOutcome
+    # The turn attempt, for the context log lines (D13).
+    attempt: int = 1
 
 
 class TurnState(TypedDict, total=False):
@@ -119,20 +133,27 @@ async def _assemble_context(state: TurnState, runtime: Runtime[TurnDeps]) -> Tur
 async def _decide(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
     deps = runtime.context
     get_stream_writer()(deps.events.decision_started())
-    messages, prompt_ref = decision_prompt(state["context"])
-    request = deps.gateway.build_request(
-        task="decision",
-        messages=messages,
-        prompt_ref=prompt_ref,
-        correlation=deps.correlation,
-        max_output_tokens=DECISION_MAX_OUTPUT_TOKENS,
-    )
+    context = state["context"]
     try:
+        prepared = await prepare_decision(
+            deps.gateway, context, log_context=log_ids(deps.correlation, deps.attempt)
+        )
+        request = deps.gateway.build_request(
+            task="decision",
+            messages=prepared.messages,
+            prompt_ref=prepared.prompt_ref,
+            correlation=deps.correlation,
+            max_output_tokens=DECISION_MAX_OUTPUT_TOKENS,
+            context_meta=prepared.context_meta,
+        )
+        # M01 D16 stays the gateway's last safety net (A3).
         await deps.gateway.check_context_fit(request)
         decision = await deps.gateway.invoke_structured(request, InterviewDecision)
     except LlmError as error:
         return {"failure": error}
-    return {"decision": decision}
+    # A5: the guard accepts as evidence only what this decision saw.
+    seen = replace(context, evidence_message_ids=prepared.evidence_message_ids)
+    return {"decision": decision, "context": seen}
 
 
 async def _guard(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
@@ -164,13 +185,19 @@ async def _fail(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
 async def _respond(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
     deps = runtime.context
     write = get_stream_writer()
-    messages, prompt_ref = response_prompt(state["context"], state["guarded"].approved)
+    prepared = await prepare_response(
+        deps.gateway,
+        state["context"],
+        state["guarded"].approved,
+        log_context=log_ids(deps.correlation, deps.attempt),
+    )
     request = deps.gateway.build_request(
         task="response",
-        messages=messages,
-        prompt_ref=prompt_ref,
+        messages=prepared.messages,
+        prompt_ref=prepared.prompt_ref,
         correlation=deps.correlation,
         max_output_tokens=RESPONSE_MAX_OUTPUT_TOKENS,
+        context_meta=prepared.context_meta,
     )
     await deps.gateway.check_context_fit(request)
     write(deps.events.response_started())
@@ -200,14 +227,51 @@ async def _commit(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
     return {}
 
 
+class Node(Protocol):
+    """A node as LangGraph calls it: ``runtime`` by name, so not a plain ``Callable``."""
+
+    async def __call__(self, state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState: ...
+
+
+def _timed(name: str, node: Node) -> Node:
+    """``node``, logging ``turn_node_finished`` with its duration when it ends.
+
+    ``outcome`` is ``ok``, ``failed`` (the node handed a failure on, as ``decide``
+    does), ``error`` (it raised) or ``cancelled``. Ids and numbers only.
+    """
+
+    @functools.wraps(node)
+    async def timed(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
+        started = time.perf_counter()
+        outcome = "error"
+        try:
+            result = await node(state, runtime)
+            outcome = "failed" if "failure" in result else "ok"
+            return result
+        except asyncio.CancelledError:
+            outcome = "cancelled"
+            raise
+        finally:
+            deps = runtime.context
+            logger.info(
+                "turn_node_finished",
+                **log_ids(deps.correlation, deps.attempt),
+                node=name,
+                outcome=outcome,
+                duration_ms=round((time.perf_counter() - started) * 1000, 3),
+            )
+
+    return timed
+
+
 def build_turn_graph() -> StateGraph[TurnState, TurnDeps, TurnState, TurnState]:
     graph = StateGraph(TurnState, context_schema=TurnDeps)
-    graph.add_node("assemble_context", _assemble_context)
-    graph.add_node("decide", _decide)
-    graph.add_node("guard", _guard)
-    graph.add_node("respond", _respond)
-    graph.add_node("fail", _fail)
-    graph.add_node("commit", _commit)
+    graph.add_node("assemble_context", _timed("assemble_context", _assemble_context))
+    graph.add_node("decide", _timed("decide", _decide))
+    graph.add_node("guard", _timed("guard", _guard))
+    graph.add_node("respond", _timed("respond", _respond))
+    graph.add_node("fail", _timed("fail", _fail))
+    graph.add_node("commit", _timed("commit", _commit))
     graph.add_edge(START, "assemble_context")
     graph.add_edge("assemble_context", "decide")
     graph.add_edge("decide", "guard")

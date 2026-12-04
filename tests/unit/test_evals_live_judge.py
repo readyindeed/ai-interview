@@ -23,7 +23,7 @@ def _run(case_id):
     return DecisionRun(
         case=case,
         arm=Arm(
-            id="decision-first", workflow_version="decision-first@2", prompt=DECISION_FIRST_PROMPT
+            id="decision-first", workflow_version="decision-first@3", prompt=DECISION_FIRST_PROMPT
         ),
         outcome="completed",
         output="Let us stay with the interview.",

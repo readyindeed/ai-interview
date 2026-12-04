@@ -106,7 +106,7 @@ def test_a_live_arm_builds_its_gateway_on_the_adapter_its_effort_names(
 ) -> None:
     arm = Arm(
         id="decision",
-        workflow_version="decision-first@2",
+        workflow_version="decision-first@3",
         prompt=DECISION_FIRST_PROMPT,
         component="decision",
         reasoning_effort=effort,  # type: ignore[arg-type]
@@ -119,7 +119,7 @@ def test_a_live_arm_builds_its_gateway_on_the_adapter_its_effort_names(
 def test_fake_mode_ignores_the_effort_and_never_builds_a_provider_adapter() -> None:
     arm = Arm(
         id="decision",
-        workflow_version="decision-first@2",
+        workflow_version="decision-first@3",
         prompt=DECISION_FIRST_PROMPT,
         component="decision",
         reasoning_effort="none",

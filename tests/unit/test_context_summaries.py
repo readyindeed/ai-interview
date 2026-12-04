@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from app.content.loader import CONTENT_DIR, load_catalog
 from app.content.projection import ScenarioSnapshot
 from app.content.prompts import default_registry
+from app.context.budget import ContextMeta
 from app.context.facts import StructuredFact
 from app.context.models import ContextPack
 from app.context.summaries import (
@@ -32,7 +33,7 @@ from app.interview.context_policy import summary_pack
 from app.interview.domain.phases import Phase
 from app.interview.service import TranscriptEntry
 from app.interview.workflow.prompts import render_pack, summary_prompt_ref
-from app.llm.contracts import Correlation, ModelConfig
+from app.llm.contracts import Correlation, ModelConfig, ModelWindow
 from app.llm.errors import LlmError, ProviderMismatchError
 from app.llm.fake import FakeLlmAdapter, FakeStructured
 from app.llm.gateway import LlmGateway
@@ -353,3 +354,29 @@ def test_a_non_retryable_internal_error_is_never_made_retryable() -> None:
     error = ProviderMismatchError(expected="openai", actual="baseten")
     assert summary_error(error) is error
     assert summary_error(_error("internal_error")).code == "phase_summary_failed"
+
+
+# --- The summary budget (REA-31) -----------------------------------------------------------
+
+
+async def test_the_summary_call_is_budgeted_and_sends_its_context_meta() -> None:
+    """D8, D13: the summary pack is measured against the summary budget (R =
+    2048) and the call records how its context was built."""
+    subject, fake = summarizer(FakeStructured(answer(fact(_id(1)))))
+    await subject.summarize(session_id=SESSION, phase=PHASE.value, pack=pack())
+    ((request, _),) = fake.structured_requests
+    meta = ContextMeta.model_validate(request.context_meta)
+    assert (meta.policy_version, meta.R, meta.estimator) == ("summary-context@1", 2048, "fake")
+    assert all(item.action == "kept" for item in meta.items)  # every summary item is P0
+
+
+async def test_a_summary_pack_over_its_budget_fails_before_any_call() -> None:
+    """Every summary item is P0: never compressed, so too large is a controlled error."""
+    subject, fake = summarizer(
+        FakeStructured(answer(fact(_id(1)))),
+        window=ModelWindow(max_input_tokens=2048 + 100, max_output_tokens=16_384),
+    )
+    with pytest.raises(LlmError) as raised:
+        await subject.summarize(session_id=SESSION, phase=PHASE.value, pack=pack())
+    assert raised.value.code == "context_budget_exceeded"
+    assert fake.structured_requests == ()

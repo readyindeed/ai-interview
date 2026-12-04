@@ -21,10 +21,13 @@ the fake adapter's heuristic in fake mode. Text longer than
 ``THREAD_COUNT_CHARS`` is counted in ``asyncio.to_thread``, so a large input
 does not block the event loop.
 
-**The record (D13).** ``ContextMeta`` is what ``llm_calls.context_meta`` will
-hold (M03-T04 stores it). The keys follow D13 literally: ``W``, ``R`` and ``m``.
+**The record (D13).** ``ContextMeta`` is what ``llm_calls.context_meta``
+holds: the call sends it with its request and every attempt row stores it
+(REA-31). The keys follow D13 literally: ``W``, ``R`` and ``m``.
 ``schema_version`` is stored inside the document. Every item that was not
 ``kept`` appears with its action: nothing leaves a pack without a record (D10).
+``estimate_error_ratio`` is ``None`` when the call is sent; the recorder fills
+it per attempt, once the reported usage is known (``app.observability.llm_calls``).
 """
 
 import asyncio
@@ -74,6 +77,8 @@ class ContextMeta(BaseModel):
     estimator: TokenEstimator
     tokenizer_fallback: bool
     items: tuple[ContextMetaItem, ...]
+    # D13: estimated / reported input tokens of the attempt; null while unknown, never 0.
+    estimate_error_ratio: float | None = Field(default=None, gt=0)
 
 
 # --- The formula ---------------------------------------------------------------------

@@ -32,8 +32,16 @@ can never be cited as coverage evidence (A5).
 **The record.** ``FittedPack.meta`` (``ContextMeta``) lists every input item
 in pack order with its tokens and action, and the marker as a ``kept`` item
 right before the first elided message, where it sits in the sent pack.
-``context_compressed`` is logged when any action is not ``kept``: counts and
-numbers only, never content.
+``context_compressed`` is logged when any action is not ``kept``, and
+``context_assembled`` for every pack that fits: counts and numbers only, never
+content. The log keys avoid the word ``token`` (``estimated_input``,
+``fallback_encoding``): the M00 redaction masks every key that contains it.
+Both carry the caller's ``log_context`` (the session, turn and attempt ids,
+REA-31), so they can be matched with the call's ``llm_calls`` row.
+
+``fit_for_gateway`` is the whole step for one call of a session: the D8 budget
+of the session's model for the pack's task (``compute_budget``), the local
+count through the gateway (``GatewayTokenCounter``) and ``fit_pack``.
 
 Everything is deterministic: the same pack, budget and counter give the same
 result. The counter is the only I/O; the caller's ``render`` turns a pack into
@@ -41,17 +49,31 @@ the messages that are counted and sent (``app.interview.workflow.prompts.render_
 in the app: rendering uses LangChain, which ``context`` does not import).
 """
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from typing import cast
 
 import structlog
 
-from app.context.budget import Budget, ContextMeta, ContextMetaItem, ItemAction
-from app.context.limits import CONDENSED_SUMMARY_CHARS, KEEP_LAST_MESSAGES
+from app.context.budget import (
+    Budget,
+    ContextMeta,
+    ContextMetaItem,
+    GatewayTokenCounter,
+    ItemAction,
+    compute_budget,
+)
+from app.context.limits import (
+    CONDENSED_SUMMARY_CHARS,
+    KEEP_LAST_MESSAGES,
+    TASK_INPUT_CAPS,
+    BudgetTask,
+)
 from app.context.models import ContextItem, ContextPack, Priority
 from app.context.ports import TokenCounter, TokenEstimate
 from app.llm.contracts import ChatMessage
 from app.llm.errors import LlmError
+from app.llm.gateway import LlmGateway
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -137,11 +159,14 @@ async def fit_pack(
     model: str,
     counter: TokenCounter,
     render: Render,
+    log_context: Mapping[str, object] | None = None,
 ) -> FittedPack:
     """``pack`` within ``budget``, compressed in the D10 order; see the module docstring.
 
     Raises ``LlmError(context_budget_exceeded)`` when it cannot fit.
+    ``log_context`` is added to every log line (ids only, never content).
     """
+    ids = dict(log_context or {})
     if pack.task != budget.task:
         raise ValueError(f"a {pack.task!r} pack cannot use the {budget.task!r} budget")
 
@@ -183,10 +208,11 @@ async def fit_pack(
     if estimate.tokens > budget.input_budget:
         logger.warning(
             "context_budget_exceeded",
+            **ids,
             task=pack.task,
             policy_version=pack.policy_version,
             input_budget=budget.input_budget,
-            estimated_input_tokens=estimate.tokens,
+            estimated_input=estimate.tokens,
         )
         raise LlmError(
             "the essential context does not fit the model's input budget",
@@ -208,15 +234,63 @@ async def fit_pack(
         counts = list(actions.values())
         logger.info(
             "context_compressed",
+            **ids,
             task=pack.task,
             policy_version=pack.policy_version,
             input_budget=budget.input_budget,
-            estimated_input_tokens=estimate.tokens,
+            estimated_input=estimate.tokens,
             dropped=counts.count("dropped"),
             condensed=counts.count("condensed"),
             elided=counts.count("elided"),
         )
+    logger.info(
+        "context_assembled",
+        **ids,
+        task=pack.task,
+        policy_version=pack.policy_version,
+        W=budget.W,
+        R=budget.R,
+        m=budget.m,
+        input_budget=budget.input_budget,
+        estimated_input=estimate.tokens,
+        estimator=estimate.estimator,
+        fallback_encoding=estimate.tokenizer_fallback,
+        items=len(meta.items),
+        compressed=bool(actions),
+    )
     return FittedPack(pack=current, messages=messages, meta=meta)
+
+
+async def fit_for_gateway(
+    pack: ContextPack,
+    *,
+    gateway: LlmGateway,
+    render: Render,
+    log_context: Mapping[str, object] | None = None,
+) -> FittedPack:
+    """``pack`` fitted to the D8 budget of the session's model for its task.
+
+    Raises ``context_window_unknown`` when neither the model map nor the
+    setting knows the window, and ``context_budget_exceeded`` as ``fit_pack``.
+    """
+    if pack.task not in TASK_INPUT_CAPS:
+        raise ValueError(f"no context budget for task {pack.task!r}")
+    task = cast(BudgetTask, pack.task)
+    model = gateway.model_for(task)
+    budget = compute_budget(
+        task=task,
+        provider=gateway.session_provider,
+        window=gateway.model_window(model),
+        configured_max_input_tokens=gateway.configured_max_input_tokens,
+    )
+    return await fit_pack(
+        pack,
+        budget=budget,
+        model=model,
+        counter=GatewayTokenCounter(gateway),
+        render=render,
+        log_context=log_context,
+    )
 
 
 def _meta_items(

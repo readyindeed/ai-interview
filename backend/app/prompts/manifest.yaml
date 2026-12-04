@@ -10,23 +10,25 @@
 schema_version: 1
 tasks:
   shared:
-    version: 2
+    version: 3
     directory: shared
     parts:
-      - shared/rules.v2.md
+      - shared/rules.v3.md
+  # M03-T04 (REA-31): slots for earlier phases' facts and summaries.
   decision:
-    version: 2
+    version: 3
     directory: decision
     parts:
-      - shared/rules.v2.md
-      - decision/decision.v2.md
+      - shared/rules.v3.md
+      - decision/decision.v3.md
       - decision/phases/{phase}.v1.md
+  # M03-T04 (REA-31): slots for earlier phases' facts and summaries and the problem and response phase.
   response:
-    version: 2
+    version: 3
     directory: response
     parts:
-      - shared/rules.v2.md
-      - response/response.v2.md
+      - shared/rules.v3.md
+      - response/response.v3.md
       - response/phases/{phase}.v1.md
   # M03 D5: the summary of one completed phase (REA-20).
   summary:

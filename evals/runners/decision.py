@@ -15,15 +15,18 @@ what the case evaluates. Then the case's ``candidate_message`` starts a new turn
 **Arms** (``evals.experiment.Arm``):
 
 * ``baseline-single-pass@1``: ``app.interview.baseline.run_turn``, one call.
-* ``decision-first@2``: ``app.interview.workflow.runner.run_turn``, the whole
-  turn graph: decision, guard, response, commit.
-* ``component: decision``: the decision call alone (same prompt, request and
-  ``invoke_structured`` as the graph's ``decide`` node), then the guard. The
-  turn is then marked ``cancelled``: nothing is committed.
+* ``decision-first@3``: ``app.interview.workflow.runner.run_turn``, the whole
+  turn graph: context (with any phase summary), decision, guard, response,
+  commit.
+* ``component: decision``: the decision call alone (same assembler, budgeted
+  pack, request and ``invoke_structured`` as the graph's ``decide`` node,
+  ``app.interview.workflow.packing``), then the guard with the evidence of the
+  pack as sent (M03 A5). The turn is then marked ``cancelled``: nothing is
+  committed.
 * ``component: response``: the case's fake decision through the guard, then the
-  response call alone (same prompt and request as the graph's ``respond``
-  node). So both reasoning variants answer the same approved action and brief.
-  The turn is then marked ``cancelled``.
+  response call alone (same budgeted pack and request as the graph's
+  ``respond`` node). So both reasoning variants answer the same approved action
+  and brief. The turn is then marked ``cancelled``.
 
 **Fake mode** plays the case's ``fake_decision`` (its evidence placeholders
 replaced by the stored message ids) and one fixed synthetic reply
@@ -41,7 +44,7 @@ import time
 import uuid
 from collections.abc import AsyncGenerator, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Literal
 
@@ -64,9 +67,18 @@ from app.interview.models import InterviewSession, Turn
 from app.interview.service import BegunTurn, Sessionmaker
 from app.interview.turn_attempt import TurnAttempt
 from app.interview.workflow import runner as decision_first
-from app.interview.workflow.context import FullTranscriptAssembler, TurnContext
-from app.interview.workflow.prompts import decision_prompt, response_prompt
-from app.interview.workflow.turn_graph import MAX_OUTPUT_TOKENS, TurnOutcome
+from app.interview.workflow.context import TurnContext
+from app.interview.workflow.packing import (
+    SummarizedContextAssembler,
+    log_ids,
+    prepare_decision,
+    prepare_response,
+)
+from app.interview.workflow.turn_graph import (
+    DECISION_MAX_OUTPUT_TOKENS,
+    RESPONSE_MAX_OUTPUT_TOKENS,
+    TurnOutcome,
+)
 from app.llm.contracts import Correlation, ModelConfig
 from app.llm.contracts import TextDelta as LlmTextDelta
 from app.llm.errors import LlmError
@@ -452,8 +464,11 @@ def _approved_transition(approved: ApprovedAction) -> Transition | None:
     )
 
 
-async def _context(sessionmaker: Sessionmaker, begun: BegunTurn) -> TurnContext:
-    assembler = FullTranscriptAssembler(sessionmaker)
+async def _context(
+    sessionmaker: Sessionmaker, begun: BegunTurn, gateway: LlmGateway, correlation: Correlation
+) -> TurnContext:
+    """The graph's ``assemble_context`` step: the turn's inputs and any phase summary."""
+    assembler = SummarizedContextAssembler(sessionmaker, gateway, correlation)
     return await assembler.assemble(turn_id=begun.turn.id, now=datetime.now(UTC))
 
 
@@ -474,18 +489,22 @@ async def _decision_only(
 ) -> DecisionRun:
     """The graph's ``decide`` and ``guard`` steps, with no response and no commit."""
     attempt = TurnAttempt(sessionmaker, begun)
+    correlation = _correlation(begun, request_id)
     try:
-        context = await _context(sessionmaker, begun)
         gateway = factory(seeded.provider, seeded.model_config, attempt.record)
-        messages, prompt_ref = decision_prompt(context)
-        request = gateway.build_request(
-            task="decision",
-            messages=messages,
-            prompt_ref=prompt_ref,
-            correlation=_correlation(begun, request_id),
-            max_output_tokens=MAX_OUTPUT_TOKENS,
-        )
         try:
+            context = await _context(sessionmaker, begun, gateway, correlation)
+            prepared = await prepare_decision(
+                gateway, context, log_context=log_ids(correlation, attempt.attempt)
+            )
+            request = gateway.build_request(
+                task="decision",
+                messages=prepared.messages,
+                prompt_ref=prepared.prompt_ref,
+                correlation=correlation,
+                max_output_tokens=DECISION_MAX_OUTPUT_TOKENS,
+                context_meta=prepared.context_meta,
+            )
             await gateway.check_context_fit(request)
             decision = await gateway.invoke_structured(request, InterviewDecision)
         except LlmError as error:
@@ -495,7 +514,8 @@ async def _decision_only(
                 outcome=f"error:{error.code}",
                 calls=await read_calls(sessionmaker, begun.turn.id),
             )
-        result = guard(decision, context.guard_state(), context.snapshot)
+        seen = replace(context, evidence_message_ids=prepared.evidence_message_ids)
+        result = guard(decision, seen.guard_state(), seen.snapshot)
     finally:
         # Nothing of a component run is committed.
         await attempt.cancel()
@@ -523,21 +543,34 @@ async def _response_only(
 ) -> DecisionRun:
     """The graph's ``respond`` step for the case's fake decision, with no commit."""
     attempt = TurnAttempt(sessionmaker, begun)
+    correlation = _correlation(begun, request_id)
     parts: list[str] = []
     try:
-        context = await _context(sessionmaker, begun)
-        decision = InterviewDecision.model_validate_json(answer)
-        result = guard(decision, context.guard_state(), context.snapshot)
         gateway = factory(seeded.provider, seeded.model_config, attempt.record)
-        messages, prompt_ref = response_prompt(context, result.approved)
-        request = gateway.build_request(
-            task="response",
-            messages=messages,
-            prompt_ref=prompt_ref,
-            correlation=_correlation(begun, request_id),
-            max_output_tokens=MAX_OUTPUT_TOKENS,
-        )
         try:
+            context = await _context(sessionmaker, begun, gateway, correlation)
+            decision = InterviewDecision.model_validate_json(answer)
+            # The evidence the graph's guard gets: the decision pack as it would
+            # be sent (A5). Local only: no decision call is made.
+            seen = await prepare_decision(
+                gateway, context, log_context=log_ids(correlation, attempt.attempt)
+            )
+            context = replace(context, evidence_message_ids=seen.evidence_message_ids)
+            result = guard(decision, context.guard_state(), context.snapshot)
+            prepared = await prepare_response(
+                gateway,
+                context,
+                result.approved,
+                log_context=log_ids(correlation, attempt.attempt),
+            )
+            request = gateway.build_request(
+                task="response",
+                messages=prepared.messages,
+                prompt_ref=prepared.prompt_ref,
+                correlation=correlation,
+                max_output_tokens=RESPONSE_MAX_OUTPUT_TOKENS,
+                context_meta=prepared.context_meta,
+            )
             await gateway.check_context_fit(request)
             async with aclosing(gateway.stream(request)) as stream:
                 async for event in stream:

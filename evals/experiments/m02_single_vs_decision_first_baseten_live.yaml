@@ -18,5 +18,5 @@ arms:
     workflow_version: baseline-single-pass@1
     prompt: baseline_response@1
   - id: decision-first
-    workflow_version: decision-first@2
-    prompt: decision@2+response@2
+    workflow_version: decision-first@3
+    prompt: decision@3+response@3

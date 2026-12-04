@@ -339,6 +339,10 @@ updates in one decision the item is not recoverable from the adjustment alone.
   messages of completed turns and this turn's own candidate message count (approved 2026-12-02,
   REA-27): the decision's transcript holds exactly these (D6). This turn's message was stored in Tx1,
   before the decision. A message of a failed or cancelled turn is never evidence.
+  From M03-T04 (REA-31, M03 A5) the set is taken from the decision pack **as sent**: a current-phase
+  candidate message that the D10 P2 step replaced by the `[n earlier messages elided]` marker was
+  not seen, so it is refused as evidence (`invalid_evidence`). The marker is an interviewer-role
+  item, never a `<candidate_message>`.
 
 ### Order and rules
 
@@ -622,7 +626,9 @@ D6 and D7 are not repeated here. In short:
 - Pause, resume and finish refuse a running turn, so through the API the compare-and-set never
   loses in normal use. It is the last line of defence against a concurrent writer (D7); the
   integration test simulates one (approved 2026-12-02, REA-23).
-- `turns.workflow_version = decision-first@2` (`@1` before REA-45; `@2` adds the guard's step D rows 2 and 3).
+- `turns.workflow_version = decision-first@3` (`@1` before REA-45; `@2` adds the guard's step D rows
+  2 and 3; `@3`, REA-31, adds the M03 context: lazy phase summaries before the decision, budgeted
+  and compressed packs, `decision@3`/`response@3`, and evidence from the pack as sent).
 - The guarded record lives in memory until the commit (REA-45 review, 2026-12-02). The graph's
   `guard` node puts it in `TurnOutcome.decided` (`workflow/turn_graph.py`), and `commit` stores that
   same object. `run_turn(..., outcome=...)` lets the eval runner read the decision and the guard
@@ -697,7 +703,7 @@ immunity or cheating prevention.
 - **Prompt versions (M03 D2, A2; REA-18).** `backend/app/prompts/manifest.yaml` gives each task
   (`shared`, `decision`, `response`, `baseline_response`) an integer version and its ordered parts;
   `{phase}` in a part stands for one file per phase. A call records `prompt_id` = the task,
-  `prompt_version` = `<task>@<N>` (`decision@2`) and `prompt_sha256` = the digest of the joined
+  `prompt_version` = `<task>@<N>` (`decision@3`) and `prompt_sha256` = the digest of the joined
   template it used for that phase, before variables are filled. `lock.json` pins every file under
   the root, the retained v1 files included, with its sha256 and its task version, and each task's
   parts digest. A change still adds a new `.v<n>.md` file; then the manifest's parts and the version

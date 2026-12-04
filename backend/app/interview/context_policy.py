@@ -42,11 +42,18 @@ structured facts. They are rendered escaped and delimited, never as template
 text. Interviewer messages are model output too; they stay in their own
 ``assistant`` role, as in M02.
 
-**Not live yet.** M03-T04 switches the turn graph to these packs. Until then
-the turn renders with ``decision_prompt`` / ``response_prompt``: the decision
-pack drops prior-phase messages in favour of summaries that M03-T02 creates,
-and the response pack holds D4 inputs (problem, facts, summaries, response
-phase) that the M02 response template has no slot for yet.
+**Live since M03-T04 (REA-31).** Every turn call is built from these packs and
+fitted to its budget (``app.interview.workflow.packing``). The decision and
+response templates (``decision@3``, ``response@3``) have a slot for each value
+item. Rendered (``app.interview.workflow.prompts.render_pack``):
+
+* the structured facts of all earlier phases are one JSON list inside
+  ``<structured_facts>``; ``[]`` when there are none, so the slot is never empty;
+* each prior-phase summary is its own item (P3 compression condenses each one),
+  rendered as ``<phase_summary phase="...">`` in phase order; ``(none)`` before
+  the first summary;
+* the response phase is the phase's title, never its internal name, which the
+  response rules forbid to mention.
 """
 
 import json
@@ -59,10 +66,12 @@ from app.content.projection import ScenarioSnapshot
 from app.content.prompts import PromptSource, default_registry
 from app.context.facts import StructuredFact
 from app.context.models import ContextItem, ContextPack, Priority, Role
-from app.context.summaries import PhaseSummaryContent
 from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase, content_phase
 from app.interview.service import TranscriptEntry
+from app.interview.workflow.context import (
+    PriorPhaseSummary as PriorPhaseSummary,  # moved there (REA-31); re-exported
+)
 from app.interview.workflow.context import TurnContext
 
 type InputKind = Literal[
@@ -82,6 +91,9 @@ type InputKind = Literal[
     "hint_text",
     "response_phase",
 ]
+
+# The id of a prior-phase summary item is this prefix and the phase (``summary:deep_dive``).
+SUMMARY_ITEM_PREFIX = "summary:"
 
 # The kinds whose items are template text (prompt files), joined into the system message.
 TEMPLATE_SOURCES: frozenset[str] = frozenset(
@@ -200,14 +212,6 @@ def build_pack(policy: ContextPolicy, offers: Iterable[Offer]) -> ContextPack:
     return ContextPack(task=policy.task, policy_version=policy.version, items=tuple(items))
 
 
-@dataclass(frozen=True)
-class PriorPhaseSummary:
-    """The committed summary of a completed phase (``phase_summaries``, M03-T02)."""
-
-    phase: Phase
-    content: PhaseSummaryContent
-
-
 # --- Shared helpers (also used by the M02 prompts) ----------------------------------------
 
 
@@ -269,8 +273,7 @@ def _problem_offers(snapshot: ScenarioSnapshot) -> list[Offer]:
 
 
 def _facts_offers(facts: Sequence[StructuredFact]) -> list[Offer]:
-    if not facts:
-        return []
+    """One item, always: an empty JSON list when no earlier phase has a fact."""
     content = json.dumps(
         [fact.model_dump(mode="json") for fact in facts], ensure_ascii=False, sort_keys=True
     )
@@ -327,7 +330,7 @@ def _turn_offers(
         *(
             Offer(
                 "prior_phase_summaries",
-                f"summary:{summary.phase.value}",
+                f"{SUMMARY_ITEM_PREFIX}{summary.phase.value}",
                 "system",
                 summary.content.summary_text,
                 trusted=False,
@@ -349,7 +352,8 @@ def _turn_offers(
                 trusted=False,
             ),
             Offer("hint_text", "hint_text", "system", approved.hint_text or "(none)", True),
-            Offer("response_phase", "response_phase", "system", response_phase.value, True),
+            # A10: explicit, by title (the rules forbid internal phase names).
+            Offer("response_phase", "response_phase", "system", PHASE_TITLES[response_phase], True),
         ]
     offers += _message_offers(
         (e for e in context.transcript if e.phase != phase), "completed_phase_transcript"
@@ -418,10 +422,7 @@ def summary_pack(
         *_template_offers(default_registry().source("summary")),
         Offer("completed_phase_transcript", "phase_title", "system", PHASE_TITLES[phase], True),
         *_problem_offers(snapshot),
-        *(
-            _facts_offers(facts)
-            or [Offer("structured_facts", "structured_facts", "system", "[]", trusted=False)]
-        ),
+        *_facts_offers(facts),
         *_message_offers(messages, "completed_phase_transcript"),
     ]
     return build_pack(SUMMARY_POLICY, offers)

@@ -954,7 +954,7 @@ async def test_begin_turn_records_the_phase_and_the_workflow_version(
     turn = await _turn(sessionmaker, begun.turn.id)
     assert (turn.phase_at_start, turn.workflow_version) == (
         "problem_introduction",
-        "decision-first@2",
+        "decision-first@3",
     )
 
 
@@ -986,7 +986,7 @@ async def test_a_retry_runs_and_records_the_workflow_it_is_given(
         turn_id=begun.turn.id,
         workflow_version=service.DECISION_FIRST_WORKFLOW_VERSION,
     )
-    assert retried.turn.workflow_version == "decision-first@2"
+    assert retried.turn.workflow_version == "decision-first@3"
     assert retried.turn.phase_at_start == "problem_introduction"
 
 

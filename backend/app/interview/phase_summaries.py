@@ -38,7 +38,7 @@ from app.context.summaries import (
     stored_content,
     transcript_sha256,
 )
-from app.interview.context_policy import PriorPhaseSummary, summary_pack
+from app.interview.context_policy import summary_pack
 from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase
 from app.interview.models import InterviewSession, Message, PhaseTransition, Turn
 from app.interview.service import (
@@ -48,6 +48,7 @@ from app.interview.service import (
     TranscriptEntry,
     load_snapshot,
 )
+from app.interview.workflow.context import PriorPhaseSummary
 from app.interview.workflow.prompts import render_pack, summary_prompt_ref
 from app.llm.contracts import Correlation
 from app.llm.errors import ProviderMismatchError

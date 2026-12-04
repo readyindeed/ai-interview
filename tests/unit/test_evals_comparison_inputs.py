@@ -36,7 +36,7 @@ SINGLE = {
 }
 DECIDE = {
     "id": "decision-first",
-    "workflow_version": "decision-first@2",
+    "workflow_version": "decision-first@3",
     "prompt": DECISION_FIRST_PROMPT,
 }
 
@@ -62,7 +62,7 @@ def _write(path: Path, **overrides: Any) -> Path:
 
 def test_the_decision_first_prompt_names_both_task_versions() -> None:
     """M03 A2: the manifest's task versions; ``lock.json`` pins the files."""
-    assert DECISION_FIRST_PROMPT == "decision@2+response@2"
+    assert DECISION_FIRST_PROMPT == "decision@3+response@3"
 
 
 @pytest.mark.parametrize("path", sorted(EXPERIMENTS_DIR.glob("*.yaml")), ids=lambda p: p.name)
@@ -142,7 +142,7 @@ def test_the_m01_experiment_still_loads_as_a_single_workflow_run() -> None:
             "baseten",
         ),
         ({"cases": []}, "cases"),
-        ({"workflow_version": "decision-first@2"}, "workflow_version"),
+        ({"workflow_version": "decision-first@3"}, "workflow_version"),
         # REA-45: the guard changed in @2, so a file still naming @1 is refused.
         ({"arms": [{**DECIDE, "workflow_version": "decision-first@1"}]}, "decision-first@1"),
         # REA-119: pacing is a fixed wait between live runs, 0 to 60 seconds.
