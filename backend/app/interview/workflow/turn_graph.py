@@ -48,6 +48,7 @@ from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
+from app.context.limits import TASK_MAX_OUTPUT_TOKENS
 from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.domain.guards import GuardResult, guard
 from app.interview.events import EventSequencer, TurnEvent, UsageUpdated
@@ -61,8 +62,12 @@ from app.llm.gateway import LlmGateway
 
 logger = structlog.stdlib.get_logger(__name__)
 
-# D11: the same output budget as M01 for both calls.
-MAX_OUTPUT_TOKENS = 1024
+# M03 A7: the output limit each call sends is the output reserve of its context
+# budget; both read ``app.context.limits``. 1024 for both calls (M02 D11).
+DECISION_MAX_OUTPUT_TOKENS = TASK_MAX_OUTPUT_TOKENS["decision"]
+RESPONSE_MAX_OUTPUT_TOKENS = TASK_MAX_OUTPUT_TOKENS["response"]
+# The M02 name, still read by the eval harness and tests: the decision's limit.
+MAX_OUTPUT_TOKENS = DECISION_MAX_OUTPUT_TOKENS
 
 
 @dataclass
@@ -120,7 +125,7 @@ async def _decide(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         messages=messages,
         prompt_ref=prompt_ref,
         correlation=deps.correlation,
-        max_output_tokens=MAX_OUTPUT_TOKENS,
+        max_output_tokens=DECISION_MAX_OUTPUT_TOKENS,
     )
     try:
         await deps.gateway.check_context_fit(request)
@@ -165,7 +170,7 @@ async def _respond(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         messages=messages,
         prompt_ref=prompt_ref,
         correlation=deps.correlation,
-        max_output_tokens=MAX_OUTPUT_TOKENS,
+        max_output_tokens=RESPONSE_MAX_OUTPUT_TOKENS,
     )
     await deps.gateway.check_context_fit(request)
     write(deps.events.response_started())

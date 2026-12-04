@@ -66,6 +66,11 @@ class Settings(BaseSettings):
     # M01 D11: the model for all three profiles of a Baseten session. ``None``
     # (only possible in code) means not configured: session creation answers 409.
     baseten_model: str | None = Field(default=DEFAULT_BASETEN_MODEL, min_length=1)
+    # M03 D8: a model's input window when LiteLLM's local model map has none
+    # (``max_input_tokens``). Used only then; unset and unknown to the map gives
+    # ``context_window_unknown``.
+    openai_max_input_tokens: int | None = Field(default=None, ge=1)
+    baseten_max_input_tokens: int | None = Field(default=None, ge=1)
 
     def model_for(self, provider: str) -> str | None:
         """The configured model of a provider; ``None`` when it has none."""
@@ -74,6 +79,22 @@ class Settings(BaseSettings):
         if provider == "baseten":
             return self.baseten_model
         raise ValueError(f"unknown provider {provider!r}")
+
+    def max_input_tokens_for(self, provider: str) -> int | None:
+        """``APP_<PROVIDER>_MAX_INPUT_TOKENS`` of a provider; ``None`` when unset."""
+        if provider == "openai":
+            return self.openai_max_input_tokens
+        if provider == "baseten":
+            return self.baseten_max_input_tokens
+        raise ValueError(f"unknown provider {provider!r}")
+
+    @field_validator("openai_max_input_tokens", "baseten_max_input_tokens", mode="before")
+    @classmethod
+    def _blank_window_is_unset(cls, value: object) -> object:
+        # Compose passes an empty ``.env`` placeholder on as "".
+        if isinstance(value, str) and not value.strip():
+            return None
+        return value
 
     @field_validator("fake_script", mode="before")
     @classmethod

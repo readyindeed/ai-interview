@@ -20,6 +20,10 @@ A **structured call** (M02 D9) is not streamed: the adapter gets a
 ``StructuredOutput`` (a strict JSON schema) and returns one
 ``StructuredResult``, the raw text of the answer plus usage as the provider
 reported it. The gateway parses the text; adapters never do.
+
+**Context budget (M03 D8, D9).** ``TokenCount`` is a local estimate of the
+input tokens of rendered messages, never actual usage. ``ModelWindow`` is the
+model's input and output limits from a local table; ``None`` is unknown.
 """
 
 from datetime import datetime
@@ -41,6 +45,10 @@ type CapabilityStatus = Literal["verified", "unverified"]
 # M02 D9: whether a model can answer with a strict JSON schema, from a local table.
 # ``unknown`` is allowed with a logged warning; ``unsupported`` is refused before any call.
 type StructuredSupport = Literal["supported", "unsupported", "unknown"]
+# M03 D9: who estimated input tokens. ``litellm_local`` is LiteLLM's local
+# ``token_counter``; ``fake`` is the fake adapter's heuristic (fake mode never
+# loads LiteLLM), so a fake estimate cannot pass for a real one.
+type TokenEstimator = Literal["litellm_local", "fake"]
 
 
 class _Contract(BaseModel):
@@ -178,6 +186,29 @@ class StructuredResult(_Contract):
     model_reported: str | None = None
     finish_reason: FinishReason | None = None
     refused: bool = False
+
+
+# --- Context budget (M03 D8, D9) ---------------------------------------------
+
+
+class TokenCount(_Contract):
+    """The estimated input tokens of rendered messages, role overhead included.
+
+    Local only, never a provider count endpoint, and never stored as usage.
+    ``tokenizer_fallback`` is true when LiteLLM had no tokenizer for the model
+    and counted with its default tiktoken encoding.
+    """
+
+    tokens: int = Field(ge=0)
+    estimator: TokenEstimator
+    tokenizer_fallback: bool
+
+
+class ModelWindow(_Contract):
+    """A model's limits from a local table (LiteLLM's model map); ``None`` is unknown."""
+
+    max_input_tokens: int | None = Field(default=None, ge=1)
+    max_output_tokens: int | None = Field(default=None, ge=1)
 
 
 # --- Attempt metadata (persisted by M01-T06) -----------------------------------

@@ -43,6 +43,12 @@ for every session from that session's first call, and the demo answer once it
 runs out. The browser E2E uses it to show an error and a working Retry against
 the real API, without a test-only route. The book is shared by all adapters,
 because the app builds a new adapter for every turn attempt.
+
+**Token counts and model window (M03 D8, D9).** Fake mode never imports
+LiteLLM, so the fake has its own deterministic estimate: ``ceil(chars / 4)``
+plus ``FAKE_TOKENS_PER_MESSAGE`` per message, labelled ``estimator = "fake"``
+so it can never pass for a LiteLLM count. Its window is ``FAKE_MODEL_WINDOW``
+unless the test gives another (``ModelWindow()`` for an unknown one).
 """
 
 import asyncio
@@ -59,15 +65,18 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.llm.contracts import (
     AdapterStreamEvent,
+    ChatMessage,
     FinishReason,
     LlmRequest,
     ModelPricing,
+    ModelWindow,
     ProviderChunk,
     StreamEnd,
     StructuredOutput,
     StructuredResult,
     StructuredSupport,
     TextDelta,
+    TokenCount,
     Usage,
     UsageReport,
 )
@@ -76,6 +85,9 @@ from app.llm.errors import AdapterError, ErrorCode, LlmError, ProviderMismatchEr
 FAKE_ADAPTER_NAME = "fake"
 FAKE_PROVIDER = "fake"
 FAKE_PRICING_SOURCE = "fake-fixture"
+# M03 D8, D9: the fake's model window and token estimate (see the module docstring).
+FAKE_MODEL_WINDOW = ModelWindow(max_input_tokens=128_000, max_output_tokens=16_384)
+FAKE_TOKENS_PER_MESSAGE = 4
 
 # The demo answer, split into deltas so the UI sees a stream. Synthetic text.
 DEMO_DELTAS = (
@@ -203,6 +215,7 @@ class FakeLlmAdapter:
         pricing: ModelPricing | None = None,
         structured: Iterable[StructuredEntry] | None = None,
         structured_support: StructuredSupport = "supported",
+        window: ModelWindow = FAKE_MODEL_WINDOW,
     ) -> None:
         """Plays ``script`` (one entry per call, then ``AdapterError``) or ``book``
         (per session, then the demo answer). Exactly one of the two is given."""
@@ -218,6 +231,7 @@ class FakeLlmAdapter:
         self._script = entries
         self._book = book
         self._fits_context = fits_context
+        self._window = window
         self._pricing = pricing if book is None else book.pricing
         # None: every structured call gets the demo decision (a script that only
         # cares about the stream). A list is played strictly, then exhausted.
@@ -292,6 +306,15 @@ class FakeLlmAdapter:
     def pricing(self, model: str) -> ModelPricing | None:
         """Scripted prices for every model; unpriced (``None``) by default."""
         return self._pricing
+
+    def count_tokens(self, model: str, messages: list[ChatMessage]) -> TokenCount:
+        """A deterministic estimate without LiteLLM: ``ceil(chars / 4)`` + 4 per message."""
+        tokens = sum(-(-len(m.content) // 4) + FAKE_TOKENS_PER_MESSAGE for m in messages)
+        return TokenCount(tokens=tokens, estimator="fake", tokenizer_fallback=False)
+
+    def model_window(self, model: str) -> ModelWindow:
+        """The scripted window, the same for every model."""
+        return self._window
 
     async def stream(self, request: LlmRequest) -> AsyncGenerator[AdapterStreamEvent]:
         self._requests.append(request.model_copy(deep=True))

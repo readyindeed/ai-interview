@@ -33,20 +33,25 @@ from typing import Any
 from app.llm.adapters.litellm_common import (
     capability_status,
     complete_structured,
+    count_message_tokens,
     fits_context,
     model_pricing,
+    model_window,
     stream_completion,
     structured_output_support,
 )
 from app.llm.contracts import (
     AdapterStreamEvent,
     CapabilityStatus,
+    ChatMessage,
     LlmRequest,
     ModelPricing,
+    ModelWindow,
     StructuredOutput,
     StructuredResult,
     StructuredSupport,
     Task,
+    TokenCount,
 )
 from app.llm.errors import AdapterError, ProviderMismatchError
 
@@ -111,6 +116,12 @@ class BasetenAdapter:
 
     def pricing(self, model: str) -> ModelPricing | None:
         return model_pricing(self.litellm_model(model))
+
+    def count_tokens(self, model: str, messages: list[ChatMessage]) -> TokenCount:
+        return count_message_tokens(self.litellm_model(model), messages, provider=BASETEN_PROVIDER)
+
+    def model_window(self, model: str) -> ModelWindow:
+        return model_window(self.litellm_model(model))
 
     def _require_key(self) -> str:
         """The key for this call; refused before any call when missing or blank (L3)."""

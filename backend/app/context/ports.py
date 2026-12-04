@@ -2,21 +2,21 @@
 
 * ``TokenCounter`` estimates the input tokens of rendered messages, locally
   (D9): never a provider count endpoint, which would send interview data out.
-  The LiteLLM-backed implementation lives in ``app.llm.adapters.litellm_common``
-  (A3), the only module that may import LiteLLM.
+  The LiteLLM-backed count lives in ``app.llm.adapters.litellm_common`` (A3),
+  the only module that may import LiteLLM; ``app.context.budget.GatewayTokenCounter``
+  reaches it through the session's gateway (M03-T03).
 * ``Summarizer`` makes the summary of one completed phase from its summary pack
   (``SUMMARY_POLICY``), with the session's provider (D5). ``LlmSummarizer`` in
-  ``app.context.summaries`` implements it (M03-T02); the token counter comes
-  with M03-T03.
+  ``app.context.summaries`` implements it (M03-T02).
 """
 
 import uuid
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Protocol
 
 from app.context.models import ContextPack
 from app.context.summaries import SummaryResult
-from app.llm.contracts import ChatMessage
+from app.llm.contracts import ChatMessage, TokenEstimator
 
 
 @dataclass(frozen=True)
@@ -24,7 +24,8 @@ class TokenEstimate:
     """An estimate, never stored as actual usage (M01 rule)."""
 
     tokens: int
-    estimator: Literal["litellm_local"]
+    # ``fake`` only in fake mode, which never loads LiteLLM.
+    estimator: TokenEstimator
     # True when LiteLLM fell back to its default tiktoken encoding for the model.
     tokenizer_fallback: bool
 

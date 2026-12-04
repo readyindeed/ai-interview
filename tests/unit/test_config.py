@@ -286,3 +286,41 @@ def test_a_blank_fake_script_means_unset() -> None:
     # Compose passes an unset variable on as "".
     settings = Settings(database_url=SENTINEL_DATABASE_URL, fake_script="")  # type: ignore[arg-type]
     assert settings.fake_script is None
+
+
+# --- M03 D8: the optional window of a model the LiteLLM map does not know -----------
+
+
+def test_max_input_tokens_settings_default_to_unset(settings: Settings) -> None:
+    assert settings.max_input_tokens_for("openai") is None
+    assert settings.max_input_tokens_for("baseten") is None
+
+
+@pytest.mark.parametrize("value", ["", "   "])
+def test_blank_max_input_tokens_mean_unset(monkeypatch: pytest.MonkeyPatch, value: str) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.setenv("APP_OPENAI_MAX_INPUT_TOKENS", value)
+    monkeypatch.setenv("APP_BASETEN_MAX_INPUT_TOKENS", value)
+    settings = get_settings()
+    assert settings.openai_max_input_tokens is None
+    assert settings.baseten_max_input_tokens is None
+
+
+def test_max_input_tokens_are_read_per_provider(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("APP_DATABASE_URL", SENTINEL_DATABASE_URL)
+    monkeypatch.setenv("APP_OPENAI_MAX_INPUT_TOKENS", "128000")
+    monkeypatch.setenv("APP_BASETEN_MAX_INPUT_TOKENS", "64000")
+    settings = get_settings()
+    assert settings.max_input_tokens_for("openai") == 128_000
+    assert settings.max_input_tokens_for("baseten") == 64_000
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "many"])
+def test_an_invalid_max_input_tokens_stops_startup(value: str) -> None:
+    with pytest.raises(ValidationError):
+        Settings(database_url=SENTINEL_DATABASE_URL, baseten_max_input_tokens=value)  # type: ignore[arg-type]
+
+
+def test_max_input_tokens_for_an_unknown_provider_is_an_error(settings: Settings) -> None:
+    with pytest.raises(ValueError):
+        settings.max_input_tokens_for("mistral")
