@@ -217,6 +217,7 @@ async def _owned_stream(
         model_config=config.model_config,
         begun=begun,
         request_id=request_id if isinstance(request_id, str) else None,
+        debug_tracing=state.debug_tracing,
     )
     try:
         yield stream

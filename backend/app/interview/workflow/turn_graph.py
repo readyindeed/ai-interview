@@ -71,6 +71,7 @@ from app.llm.contracts import Correlation
 from app.llm.contracts import TextDelta as LlmTextDelta
 from app.llm.errors import LlmError
 from app.llm.gateway import LlmGateway
+from app.observability.debug_traces import DebugTraceWriter
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -111,6 +112,9 @@ class TurnDeps:
     outcome: TurnOutcome
     # The turn attempt, for the context log lines (D13).
     attempt: int = 1
+    # M03 D11: this attempt's debug trace writer, or ``None`` when tracing was
+    # off at its start. Nodes never read the toggle themselves.
+    trace: DebugTraceWriter | None = None
 
 
 class TurnState(TypedDict, total=False):
@@ -136,7 +140,10 @@ async def _decide(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
     context = state["context"]
     try:
         prepared = await prepare_decision(
-            deps.gateway, context, log_context=log_ids(deps.correlation, deps.attempt)
+            deps.gateway,
+            context,
+            log_context=log_ids(deps.correlation, deps.attempt),
+            trace=deps.trace,
         )
         request = deps.gateway.build_request(
             task="decision",
@@ -190,6 +197,7 @@ async def _respond(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         state["context"],
         state["guarded"].approved,
         log_context=log_ids(deps.correlation, deps.attempt),
+        trace=deps.trace,
     )
     request = deps.gateway.build_request(
         task="response",

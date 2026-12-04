@@ -112,7 +112,7 @@ def test_a_live_arm_builds_its_gateway_on_the_adapter_its_effort_names(
         reasoning_effort=effort,  # type: ignore[arg-type]
     )
     factory = _gateway_factory(_live_settings(), CredentialStore({}), arm, None)
-    gateway = factory("baseten", ModelConfig.single("some/model"), None)  # type: ignore[arg-type]
+    gateway = factory("baseten", ModelConfig.single("some/model"), None, None)  # type: ignore[arg-type]
     assert type(gateway._adapter) is adapter
 
 
@@ -128,5 +128,5 @@ def test_fake_mode_ignores_the_effort_and_never_builds_a_provider_adapter() -> N
         database_url="postgresql+asyncpg://u:p@127.0.0.1:1/db", llm_adapter="fake"
     )
     factory = _gateway_factory(settings, CredentialStore({}), arm, "{}")
-    gateway = factory("baseten", ModelConfig.single("some/model"), None)  # type: ignore[arg-type]
+    gateway = factory("baseten", ModelConfig.single("some/model"), None, None)  # type: ignore[arg-type]
     assert gateway.adapter_name == "fake"

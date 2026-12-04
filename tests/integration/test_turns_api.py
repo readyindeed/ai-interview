@@ -66,7 +66,9 @@ class ScriptedGateways:
     fits_context: bool | None = None
     adapters: list[FakeLlmAdapter] = field(default_factory=list)
 
-    def __call__(self, provider: str, model_config: ModelConfig, recorder: Any) -> LlmGateway:
+    def __call__(
+        self, provider: str, model_config: ModelConfig, recorder: Any, tracer: Any = None
+    ) -> LlmGateway:
         adapter = FakeLlmAdapter(
             provider, script=self.scripts.pop(0), fits_context=self.fits_context
         )
@@ -805,7 +807,9 @@ async def test_the_gateway_is_built_off_the_event_loop(
     built_on: list[int] = []
 
     class Recording(ScriptedGateways):
-        def __call__(self, provider: str, model_config: ModelConfig, recorder: Any) -> LlmGateway:
+        def __call__(
+            self, provider: str, model_config: ModelConfig, recorder: Any, tracer: Any = None
+        ) -> LlmGateway:
             built_on.append(threading.get_ident())
             return super().__call__(provider, model_config, recorder)
 

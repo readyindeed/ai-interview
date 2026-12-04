@@ -62,6 +62,7 @@ from app.context.models import ContextPack
 from app.llm.contracts import ChatMessage, Correlation, PromptRef
 from app.llm.errors import ErrorCode, LlmError
 from app.llm.gateway import LlmGateway
+from app.observability.debug_traces import DebugTraceWriter
 from app.persistence.base import Base
 
 logger = structlog.stdlib.get_logger(__name__)
@@ -175,8 +176,10 @@ class LlmSummarizer:
         render: Render,
         prompt_ref: PromptRef,
         correlation: Correlation,
+        trace: DebugTraceWriter | None = None,
     ) -> None:
         self._gateway = gateway
+        self._trace = trace
         self._render = render
         self._prompt_ref = prompt_ref
         self._correlation = correlation
@@ -197,6 +200,16 @@ class LlmSummarizer:
                 "phase": phase,
             },
         )
+        if self._trace is not None:
+            # M03 D11: the opt-in debug trace of this call's context and prompt.
+            await self._trace.prepared_call(
+                task=fitted.pack.task,
+                policy_version=fitted.pack.policy_version,
+                items=fitted.pack.items,
+                context_meta=fitted.meta.model_dump(mode="json"),
+                prompt_ref=self._prompt_ref,
+                messages=fitted.messages,
+            )
         request = self._gateway.build_request(
             task="summary",
             messages=fitted.messages,

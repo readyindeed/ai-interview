@@ -61,6 +61,36 @@ Every provider attempt (succeeded, failed, cancelled or retried) becomes one `ll
   "cached_input": ..., "reasoning": ..., "total": ...}`: a key containing `token` would be masked
   by the redaction pattern.
 
+## Debug traces (M03 D11, D12; REA-46)
+
+Opt-in records of what the metadata above leaves out on purpose: rendered prompts, request payloads,
+raw answers, context assembly and structured-output validation failures. They duplicate sensitive
+local interview content. `debug_traces.py` holds the toggle, redaction, size cap, writer and pruning.
+
+- **Toggle:** `DebugTracing` on `app.state`, in process memory, off at every start. A turn attempt
+  reads it **once**, when it starts (`workflow/runner.py`), and passes one `DebugTraceWriter` (or
+  `None`) to the gateway, the context assembler and the nodes. Switching it mid-turn changes only the
+  next attempt. Eval runs are never traced. Tracing adds no LLM call and changes no behavior.
+- **Kinds**, all with `session_id`, `turn_id` and a per-attempt `execution_id`:
+  `context_assembly` and `prompt_rendered` once per call (decision, response, summary);
+  `llm_request` and `llm_response` per provider attempt, with its `llm_call_id`; `validation_failure`
+  for a structured answer that failed its schema. `llm_calls.parent_execution_id` stays unset.
+- **Redaction** (`redaction_version` `1`), before anything is stored and never logged: authorization
+  keys dropped and `Authorization:`/`Bearer` values in text masked; `reasoning`/`thinking` keys and
+  `<think>`/`<thinking>`/`<reasoning>` blocks removed; then the log processor (`redact_value`):
+  sensitive key names, every loaded secret, `sk-` keys, URL passwords. Numbers and bools under a
+  sensitive key name stay (token counts must remain readable); strings there are masked. NUL and lone
+  surrogates are replaced, because JSONB cannot hold them.
+- **Size cap:** a payload over 256 KiB (compact UTF-8 JSON) is stored as `{"truncated_json": "..."}`,
+  the start of that JSON, with `truncated = true`; `payload_bytes` is the full redacted size.
+- **Failure:** a failed write logs `debug_trace_write_failed` (kind and error type) and the turn goes on.
+- **Retention:** rows older than 30 days are deleted once at startup (`debug_traces_pruned`, best
+  effort like the turn sweep; `debug_traces_prune_failed` when the database does not answer).
+- **Endpoints** (`debug_router.py`, M00 D6 errors, D7 CSRF on PUT and DELETE):
+  `GET`/`PUT /api/settings/debug-tracing` (`{enabled}`), `GET /api/debug-traces?session_id=&turn_id=&limit=`
+  (newest first, `limit` 1 to 200, default 50) and `DELETE /api/debug-traces[?session_id=]` (204,
+  touches only `debug_traces`).
+
 ## Not yet
 
-No debug tracing, prompt storage or inspector (M03/M07).
+No inspector (M07).

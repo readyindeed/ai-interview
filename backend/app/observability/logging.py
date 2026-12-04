@@ -158,22 +158,49 @@ def _mask_text(text: str) -> str:
     return _URL_PASSWORD_PATTERN.sub(r"\1***@", text)
 
 
-def _redact_value(value: Any) -> Any:
+def mask_text(text: str) -> str:
+    """Loaded secrets, ``sk-`` keys and URL passwords removed from ``text``."""
+    return _mask_text(text)
+
+
+def redact_value(value: Any, *, keep_scalars_under_sensitive_keys: bool = False) -> Any:
+    """``value`` with sensitive keys masked at any depth and every string masked.
+
+    The log processor uses the default. Debug traces (REA-46, decision S3) pass
+    ``keep_scalars_under_sensitive_keys=True``: a number, bool or ``None`` under
+    a key such as ``max_output_tokens`` cannot hold a secret, so it stays
+    readable; a string or container under such a key is still masked.
+    """
     if isinstance(value, str):
         return _mask_text(value)
     if value is None or isinstance(value, bool | int | float):
         return value
     if isinstance(value, Mapping):
         return {
-            key: REDACTED
+            key: _sensitive(item, keep_scalars_under_sensitive_keys)
             if isinstance(key, str) and SENSITIVE_KEY_PATTERN.search(key)
-            else _redact_value(item)
+            else redact_value(
+                item, keep_scalars_under_sensitive_keys=keep_scalars_under_sensitive_keys
+            )
             for key, item in value.items()
         }
     if isinstance(value, list | tuple | set | frozenset):
-        return [_redact_value(item) for item in value]
+        return [
+            redact_value(item, keep_scalars_under_sensitive_keys=keep_scalars_under_sensitive_keys)
+            for item in value
+        ]
     # Renderers would fall back to repr() anyway; doing it here lets the masks see it.
     return _mask_text(repr(value))
+
+
+def _sensitive(value: Any, keep_scalars: bool) -> Any:
+    if keep_scalars and (value is None or isinstance(value, bool | int | float)):
+        return value
+    return REDACTED
+
+
+def _redact_value(value: Any) -> Any:
+    return redact_value(value)
 
 
 def redact_secrets(_logger: WrappedLogger, _method_name: str, event_dict: EventDict) -> EventDict:

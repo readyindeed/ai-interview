@@ -14,7 +14,7 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 | `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord` | yes |
 | `errors.py` | `LlmError` with a D10 `code`, `retryable`, `user_action`, `transient`, `retry_after`; the code table `ERROR_TABLE`; `ProviderMismatchError`; `AdapterError` | yes |
 | `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `complete_structured(request, output)` and `structured_output_support(model)` (M02 D9), `fits_context(request)` (D16 pre-check; `None` = unknown window), `count_tokens(model, messages)` and `model_window(model)` (M03 D8, D9: local token estimate and `max_input_tokens`/`max_output_tokens`) | yes |
-| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records; `stream(request)` and `invoke_structured(request, schema)` share one attempt loop. `check_context_fit(request)` raises `context_too_large` before any call (D16). `count_input_tokens(model=..., messages=...)` and `model_window(model)` serve the M03 context budget for the session's models only (local, no attempt record). `GatewayFactory` is the type the app builds a gateway per turn attempt with. `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
+| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records; `stream(request)` and `invoke_structured(request, schema)` share one attempt loop. `check_context_fit(request)` raises `context_too_large` before any call (D16). `count_input_tokens(model=..., messages=...)` and `model_window(model)` serve the M03 context budget for the session's models only (local, no attempt record). `GatewayFactory` is the type the app builds a gateway per turn attempt with: `(provider, model_config, recorder, tracer)`, where `tracer` is `None` unless debug tracing was on when the attempt started (M03 D11). `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
 | `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
 | `usage.py` | `estimate_cost(usage, pricing)`: the D13 cost rule (REA-74) | no, used by the gateway |
 | `structured.py` | `strict_json_schema(model)`: a Pydantic model as a strict JSON schema, `$ref` inlined (M02 D9) | no, used by the gateway |
@@ -44,7 +44,13 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
    text nor new usage becomes `ProviderChunk`, which only the gateway sees.
 5. The gateway passes `TextDelta`, `UsageReport` and `StreamEnd` through and writes one `AttemptRecord`
    per attempt to its `recorder`. Callers iterate inside `contextlib.aclosing(...)`, so a cancelled
-   caller closes the provider stream at once.
+   caller closes the provider stream at once. `AttemptRecord.call_id` becomes the `llm_calls` row id.
+   With an optional `tracer` (M03 D11, REA-46), the same shielded task then hands it an
+   `AttemptTrace`: the request as sent, the answer text as far as it got, and for a structured answer
+   that failed its schema the validation errors (location, message and type, **never the input
+   values**: `str(ValidationError)` quotes them, shortened, which exact-match redaction cannot catch)
+   plus the raw answer. Without a tracer no answer text is kept. A failing tracer logs
+   `llm_attempt_trace_failed` (type only) and never fails the call.
 6. A refusal before any call (`LlmError.before_call`: a missing or blank key, or a request for another
    provider) is not a provider attempt, so it gets **no** `AttemptRecord` and no `llm_calls` row (D5,
    REA-113). It shows up in the turn's `error_code` and in an `llm_call_refused` log line with the

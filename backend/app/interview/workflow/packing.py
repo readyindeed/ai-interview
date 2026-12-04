@@ -30,6 +30,10 @@ is an ``assistant`` item, never candidate text.
 the gateway copies it into every attempt row. ``context_assembled`` and
 ``context_compressed`` are logged with the turn's ids (``log_ids``).
 
+**Debug traces (M03 D11, REA-46).** With tracing on, each prepared call writes
+``context_assembly`` and ``prompt_rendered`` through the attempt's writer,
+before the call is sent. Without one, nothing is written.
+
 **No session lock is held here.** The summary call and the budget step run
 between Tx1 and the commit, outside any transaction.
 """
@@ -39,7 +43,7 @@ from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
 
-from app.context.compression import fit_for_gateway
+from app.context.compression import FittedPack, fit_for_gateway
 from app.interview import service
 from app.interview.context_policy import decision_pack, response_pack, response_phase_for
 from app.interview.domain.decision import ApprovedAction
@@ -49,17 +53,24 @@ from app.interview.workflow.context import TurnContext, build_turn_context
 from app.interview.workflow.prompts import prompt_ref_for, render_pack
 from app.llm.contracts import ChatMessage, Correlation, PromptRef
 from app.llm.gateway import LlmGateway
+from app.observability.debug_traces import DebugTraceWriter
 
 
 class SummarizedContextAssembler:
     """The ``ContextAssembler`` of M03: the turn's inputs and the completed phases' summaries."""
 
     def __init__(
-        self, sessionmaker: Sessionmaker, gateway: LlmGateway, correlation: Correlation
+        self,
+        sessionmaker: Sessionmaker,
+        gateway: LlmGateway,
+        correlation: Correlation,
+        *,
+        trace: DebugTraceWriter | None = None,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._gateway = gateway
         self._correlation = correlation
+        self._trace = trace
 
     async def assemble(self, *, turn_id: uuid.UUID, now: datetime) -> TurnContext:
         inputs = await service.load_turn_inputs(self._sessionmaker, turn_id=turn_id)
@@ -69,6 +80,7 @@ class SummarizedContextAssembler:
             self._gateway,
             session_id=context.session_id,
             correlation=self._correlation,
+            trace=self._trace,
         )
         return replace(context, summaries=summaries)
 
@@ -95,8 +107,28 @@ def log_ids(correlation: Correlation, attempt: int) -> dict[str, object]:
     }
 
 
+async def trace_prepared(
+    trace: DebugTraceWriter | None, fitted: FittedPack, prompt_ref: PromptRef
+) -> None:
+    """``context_assembly`` and ``prompt_rendered`` for one call, when tracing is on."""
+    if trace is None:
+        return
+    await trace.prepared_call(
+        task=fitted.pack.task,
+        policy_version=fitted.pack.policy_version,
+        items=fitted.pack.items,
+        context_meta=fitted.meta.model_dump(mode="json"),
+        prompt_ref=prompt_ref,
+        messages=fitted.messages,
+    )
+
+
 async def prepare_decision(
-    gateway: LlmGateway, context: TurnContext, *, log_context: dict[str, object]
+    gateway: LlmGateway,
+    context: TurnContext,
+    *,
+    log_context: dict[str, object],
+    trace: DebugTraceWriter | None = None,
 ) -> PreparedCall:
     """The decision call of ``context``: its pack fitted to the budget and rendered.
 
@@ -111,9 +143,11 @@ async def prepare_decision(
     evidence = frozenset(
         item.id for item in fitted.pack.items if item.role == "user" and item.id in current_ids
     )
+    prompt_ref = prompt_ref_for("decision", context.phase)
+    await trace_prepared(trace, fitted, prompt_ref)
     return PreparedCall(
         messages=fitted.messages,
-        prompt_ref=prompt_ref_for("decision", context.phase),
+        prompt_ref=prompt_ref,
         context_meta=fitted.meta.model_dump(mode="json"),
         evidence_message_ids=evidence,
     )
@@ -125,6 +159,7 @@ async def prepare_response(
     approved: ApprovedAction,
     *,
     log_context: dict[str, object],
+    trace: DebugTraceWriter | None = None,
 ) -> PreparedCall:
     """The response call for ``approved``: its pack fitted to the budget and rendered."""
     rules_phase, _ = response_phase_for(context.phase, approved)
@@ -132,9 +167,11 @@ async def prepare_response(
     fitted = await fit_for_gateway(
         pack, gateway=gateway, render=render_pack, log_context=log_context
     )
+    prompt_ref = prompt_ref_for("response", rules_phase)
+    await trace_prepared(trace, fitted, prompt_ref)
     return PreparedCall(
         messages=fitted.messages,
-        prompt_ref=prompt_ref_for("response", rules_phase),
+        prompt_ref=prompt_ref,
         context_meta=fitted.meta.model_dump(mode="json"),
         evidence_message_ids=frozenset(),
     )

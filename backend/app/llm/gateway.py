@@ -39,6 +39,15 @@ One gateway serves one interview session and its one selected provider and
   (``LlmError.before_call``: no key, wrong provider) is not a provider attempt
   (D5): it gets no record, only an ``llm_call_refused`` log line (REA-113).
 
+**Debug traces (M03 D11, REA-46).** An optional ``tracer`` gets an
+``AttemptTrace`` for every recorded attempt: the request as sent, the answer
+text as far as it got and, for a structured answer that failed its schema, the
+validation error and the raw answer. It runs after the recorder, in the same
+shielded task, so the trace can name the attempt's ``llm_calls`` row
+(``call_id``). Without a tracer no answer text is kept. A failing tracer is
+logged (``llm_attempt_trace_failed``, type only) and never fails the call. It
+changes nothing about the call itself: no extra request, no other retry.
+
 The adapter's stream is always closed (``aclosing``), also on cancellation and
 when the caller stops reading early. ``CancelledError`` is never swallowed.
 
@@ -64,9 +73,10 @@ import contextlib
 import functools
 import random
 import time
+import uuid
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
 from contextlib import aclosing
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -79,10 +89,12 @@ from app.llm.contracts import (
     AdapterStreamEvent,
     AttemptRecord,
     AttemptStatus,
+    AttemptTrace,
     CallParams,
     CapabilityStatus,
     ChatMessage,
     Correlation,
+    FinishReason,
     LlmRequest,
     LlmStreamEvent,
     ModelConfig,
@@ -95,6 +107,7 @@ from app.llm.contracts import (
     Task,
     TextDelta,
     TokenCount,
+    TraceValidationFailure,
     Usage,
     UsageReport,
 )
@@ -125,10 +138,15 @@ DEFAULT_MAX_OUTPUT_TOKENS = 1024  # D11
 SUPPORTED_PROVIDERS = ("openai", "baseten")  # D11; M07 adds anthropic and gemini
 
 type AttemptRecorder = Callable[[AttemptRecord], Awaitable[None]]
+# M03 D11: receives each recorded attempt's request and answer for a debug trace.
+type AttemptTracer = Callable[[AttemptTrace], Awaitable[None]]
 type KeyProvider = Callable[[], str | None]
 # Builds the gateway of one turn attempt for a session's provider and frozen
-# ``ModelConfig``. The app's default wraps ``create_gateway``; tests pass their own.
-type GatewayFactory = Callable[[str, ModelConfig, AttemptRecorder], LlmGateway]
+# ``ModelConfig``, with its recorder and its tracer (``None`` when debug tracing
+# is off). The app's default wraps ``create_gateway``; tests pass their own.
+type GatewayFactory = Callable[
+    [str, ModelConfig, AttemptRecorder, AttemptTracer | None], LlmGateway
+]
 
 
 @dataclass(frozen=True)
@@ -160,6 +178,11 @@ class _Attempt:
     ttft_ms: float | None = None
     usage: Usage | None = None
     model_reported: str | None = None
+    # For the tracer only (REA-46): kept only when the gateway has one.
+    call_id: uuid.UUID = field(default_factory=uuid.uuid4)
+    text_parts: list[str] = field(default_factory=list)
+    finish_reason: FinishReason | None = None
+    validation_failure: TraceValidationFailure | None = None
 
 
 class LlmGateway:
@@ -170,6 +193,7 @@ class LlmGateway:
         *,
         model_config: ModelConfig,
         recorder: AttemptRecorder | None = None,
+        tracer: AttemptTracer | None = None,
         retry_policy: RetryPolicy = DEFAULT_RETRY_POLICY,
         timeouts: Timeouts = DEFAULT_TIMEOUTS,
         sleep: Callable[[float], Awaitable[None]] = asyncio.sleep,
@@ -183,6 +207,7 @@ class LlmGateway:
         self._adapter = adapter
         self._model_config = model_config
         self._recorder = recorder
+        self._tracer = tracer
         self._retry_policy = retry_policy
         self._timeouts = timeouts
         self._sleep = sleep
@@ -438,13 +463,17 @@ class LlmGateway:
                 attempt.answered = True
                 if isinstance(event, ProviderChunk):
                     continue  # it only reset the chunk timeouts; never passed on
-                if isinstance(event, TextDelta) and not attempt.text_seen:
-                    attempt.text_seen = True
-                    attempt.ttft_ms = (self._clock() - attempt.started_clock) * 1000
+                if isinstance(event, TextDelta):
+                    if not attempt.text_seen:
+                        attempt.text_seen = True
+                        attempt.ttft_ms = (self._clock() - attempt.started_clock) * 1000
+                    if self._tracer is not None:
+                        attempt.text_parts.append(event.text)
                 elif isinstance(event, UsageReport):
                     attempt.usage = event.usage
                 elif isinstance(event, StreamEnd):
                     attempt.model_reported = event.model_reported
+                    attempt.finish_reason = event.finish_reason
                     _check_stream_end(event)
                 yield event
 
@@ -460,6 +489,9 @@ class LlmGateway:
         attempt.answered = True
         attempt.usage = result.usage
         attempt.model_reported = result.model_reported
+        attempt.finish_reason = result.finish_reason
+        if self._tracer is not None:
+            attempt.text_parts.append(result.content)
         # REA-122: why an answer cannot be used, checked in this order. The
         # model's output is never quoted in any of them: it may echo the conversation.
         if result.refused:
@@ -469,7 +501,14 @@ class LlmGateway:
             raise LlmError("the provider filtered the answer", code="content_policy")
         try:
             parsed = schema.model_validate_json(result.content)
-        except ValidationError:
+        except ValidationError as exc:
+            if self._tracer is not None:
+                # Only for the redacted debug trace: the text quotes the answer.
+                attempt.validation_failure = TraceValidationFailure(
+                    schema_name=schema.__name__,
+                    error=_validation_summary(exc),
+                    content=result.content,
+                )
             if result.finish_reason == "length":
                 raise LlmError(
                     "the model's structured answer was cut off at the output limit",
@@ -531,11 +570,12 @@ class LlmGateway:
         )
 
     async def _record(self, request: LlmRequest, params: CallParams, attempt: _Attempt) -> None:
-        if self._recorder is None:
+        if self._recorder is None and self._tracer is None:
             return
         pricing = self._pricing(request.model)
         cost = estimate_cost(attempt.usage, pricing)
         record = AttemptRecord(
+            call_id=attempt.call_id,
             attempt=attempt.number,
             status=attempt.status,
             error_code=attempt.error_code,
@@ -562,11 +602,47 @@ class LlmGateway:
         # runs as its own task. If the caller is cancelled again while waiting, the
         # write goes on alone, so its failure is logged by the done callback, not
         # here: ``shield`` would otherwise swallow it unseen.
-        task = asyncio.ensure_future(self._recorder(record))
+        task = asyncio.ensure_future(self._persist(record, request, attempt))
         _pending_records.add(task)
         task.add_done_callback(functools.partial(_record_done, attempt=attempt.number))
         with contextlib.suppress(Exception):  # logged by ``_record_done``
             await asyncio.shield(task)
+
+    async def _persist(self, record: AttemptRecord, request: LlmRequest, attempt: _Attempt) -> None:
+        """The record, then the trace (it names the record's row). A recorder
+        failure still propagates (``_record_done`` logs it) after the trace."""
+        recorded = False
+        try:
+            if self._recorder is not None:
+                await self._recorder(record)
+                recorded = True
+        finally:
+            if self._tracer is not None:
+                await self._trace(request, attempt, recorded=recorded)
+
+    async def _trace(self, request: LlmRequest, attempt: _Attempt, *, recorded: bool) -> None:
+        if self._tracer is None:
+            return
+        trace = AttemptTrace(
+            call_id=attempt.call_id,
+            recorded=recorded,
+            request=request,
+            attempt=attempt.number,
+            status=attempt.status,
+            error_code=attempt.error_code,
+            response_text="".join(attempt.text_parts) if attempt.text_parts else None,
+            finish_reason=attempt.finish_reason,
+            usage=attempt.usage,
+            model_reported=attempt.model_reported,
+            validation_failure=attempt.validation_failure,
+        )
+        try:
+            await self._tracer(trace)
+        except Exception as exc:
+            # The type only: the text could quote the traced content.
+            logger.warning(
+                "llm_attempt_trace_failed", attempt=attempt.number, error_type=type(exc).__name__
+            )
 
 
 # Errors that keep their own code after text has reached the caller, instead of
@@ -575,6 +651,21 @@ class LlmGateway:
 _KEPT_AFTER_TEXT: frozenset[ErrorCode] = frozenset(
     {"provider_timeout", "response_truncated", "content_policy"}
 )
+
+
+def _validation_summary(exc: ValidationError) -> str:
+    """One ``loc: message (type)`` line per error, **without the input values**.
+
+    ``str(exc)`` quotes each input, shortened in the middle for long ones; a
+    secret shortened that way no longer matches its exact value, so the trace
+    redaction could miss the rest of it (found on REA-46). The raw answer is
+    traced whole, next to this, where the exact match does apply.
+    """
+    lines = []
+    for error in exc.errors(include_url=False, include_context=False, include_input=False):
+        location = ".".join(str(part) for part in error["loc"]) or "<root>"
+        lines.append(f"{location}: {error['msg']} ({error['type']})")
+    return "\n".join(lines)
 
 
 def _check_stream_end(end: StreamEnd) -> None:
@@ -656,6 +747,7 @@ def create_gateway(
     key_provider: KeyProvider,
     recorder: AttemptRecorder | None = None,
     fake_script: Iterable[ScriptEntry] | FakeScriptBook | None = None,
+    tracer: AttemptTracer | None = None,
 ) -> LlmGateway:
     """The gateway for one session.
 
@@ -680,6 +772,7 @@ def create_gateway(
         adapter,
         model_config=model_config,
         recorder=recorder,
+        tracer=tracer,
         configured_max_input_tokens=settings.max_input_tokens_for(provider),
     )
 

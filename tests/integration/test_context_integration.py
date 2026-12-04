@@ -163,7 +163,9 @@ class Driver:
             "openai", script=list(streams), structured=list(structured), window=window
         )
 
-        def factory(provider: str, config: ModelConfig, recorder: Any) -> LlmGateway:
+        def factory(
+            provider: str, config: ModelConfig, recorder: Any, tracer: Any = None
+        ) -> LlmGateway:
             assert adapter is not None
             return LlmGateway(provider, adapter, model_config=config, recorder=recorder)
 

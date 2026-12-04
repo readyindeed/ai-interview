@@ -54,7 +54,9 @@ class Adapters:
     queue: list[FakeLlmAdapter]
     used: list[FakeLlmAdapter] = field(default_factory=list)
 
-    def __call__(self, provider: str, model_config: ModelConfig, recorder: Any) -> LlmGateway:
+    def __call__(
+        self, provider: str, model_config: ModelConfig, recorder: Any, tracer: Any = None
+    ) -> LlmGateway:
         adapter = self.queue.pop(0)
         self.used.append(adapter)
         return LlmGateway(provider, adapter, model_config=model_config, recorder=recorder)

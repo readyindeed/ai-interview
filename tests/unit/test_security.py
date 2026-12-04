@@ -472,6 +472,8 @@ APPROVED_MUTATIONS = {
     ("POST", "/api/sessions/{session_id}/pause"),  # M02 D12, REA-17
     ("POST", "/api/sessions/{session_id}/resume"),  # M02 D12, REA-17
     ("POST", "/api/sessions/{session_id}/finish"),  # M02 D12, REA-17
+    ("PUT", "/api/settings/debug-tracing"),  # M03 D12, REA-46
+    ("DELETE", "/api/debug-traces"),  # M03 D12, REA-46
 }
 
 

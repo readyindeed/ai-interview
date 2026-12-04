@@ -118,7 +118,9 @@ class FixtureGateways:
     fixtures: list[StreamFixture]
     adapters: list[FakeLlmAdapter] = field(default_factory=list)
 
-    def __call__(self, provider: str, model_config: ModelConfig, recorder: Any) -> LlmGateway:
+    def __call__(
+        self, provider: str, model_config: ModelConfig, recorder: Any, tracer: Any = None
+    ) -> LlmGateway:
         fixture = self.fixtures.pop(0)
         adapter = FakeLlmAdapter(
             provider,
@@ -453,7 +455,9 @@ class KeyDeletedGateways:
     app: FastAPI | None = None
     built: int = 0
 
-    def __call__(self, provider: str, model_config: ModelConfig, recorder: Any) -> LlmGateway:
+    def __call__(
+        self, provider: str, model_config: ModelConfig, recorder: Any, tracer: Any = None
+    ) -> LlmGateway:
         from app.llm.adapters.openai import OpenAIAdapter
 
         self.built += 1

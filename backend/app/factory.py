@@ -7,6 +7,7 @@ never reads the process environment.
 import asyncio
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 
 import structlog
@@ -24,12 +25,15 @@ from app.interview.service import sweep_running_turns
 from app.llm.contracts import ModelConfig
 from app.llm.gateway import (
     AttemptRecorder,
+    AttemptTracer,
     GatewayFactory,
     LlmGateway,
     ScriptBook,
     create_gateway,
     load_fake_script,
 )
+from app.observability import debug_router
+from app.observability.debug_traces import DebugTracing, prune_debug_traces
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.observability.middleware import RequestIdMiddleware
 from app.persistence.database import build_engine, build_sessionmaker, safe_url
@@ -65,6 +69,21 @@ async def _sweep_stale_turns(sessionmaker: async_sessionmaker[AsyncSession]) -> 
         logger.warning("startup_sweep_failed", error_type=type(exc).__name__)
         return
     logger.info("startup_sweep_done", failed_turns=swept)
+
+
+async def _prune_debug_traces(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    """M03 D11: debug traces older than 30 days go, once per startup.
+
+    Best effort, like the sweep, with the same budget: a database that is down
+    leaves the rows for the next startup and does not hold this one up.
+    """
+    try:
+        async with asyncio.timeout(STARTUP_SWEEP_TIMEOUT_SECONDS):
+            deleted = await prune_debug_traces(sessionmaker, now=datetime.now(UTC))
+    except Exception as exc:
+        logger.warning("debug_traces_prune_failed", error_type=type(exc).__name__)
+        return
+    logger.info("debug_traces_pruned", deleted=deleted)
 
 
 @asynccontextmanager
@@ -121,6 +140,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.engine = engine
     app.state.sessionmaker = build_sessionmaker(engine)
     await _sweep_stale_turns(app.state.sessionmaker)
+    await _prune_debug_traces(app.state.sessionmaker)
     uses_database_readiness = app.state.readiness_check is None
     if uses_database_readiness:
         app.state.readiness_check = DatabaseReadiness(engine, read_script_head())
@@ -151,7 +171,12 @@ def default_gateway_factory(
     has loaded it (REA-86); without one, every turn gets the demo answer.
     """
 
-    def build(provider: str, model_config: ModelConfig, recorder: AttemptRecorder) -> LlmGateway:
+    def build(
+        provider: str,
+        model_config: ModelConfig,
+        recorder: AttemptRecorder,
+        tracer: AttemptTracer | None,
+    ) -> LlmGateway:
         return create_gateway(
             settings=settings,
             provider=provider,
@@ -159,6 +184,7 @@ def default_gateway_factory(
             key_provider=credentials.key_provider(provider),
             recorder=recorder,
             fake_script=fake_book(),
+            tracer=tracer,
         )
 
     return build
@@ -202,6 +228,9 @@ def create_app(
         {"openai": settings.openai_api_key, "baseten": settings.baseten_api_key}
     )
 
+    # M03 D11: off at every start, never persisted; turns read it once each.
+    app.state.debug_tracing = DebugTracing()
+
     app.state.fake_script_book = None  # set by the lifespan when APP_FAKE_SCRIPT is given
     app.state.gateway_factory = gateway_factory or default_gateway_factory(
         settings, app.state.credentials, lambda: app.state.fake_script_book
@@ -213,6 +242,7 @@ def create_app(
     app.include_router(scenarios.router, prefix=API_PREFIX)
     app.include_router(settings_router.router, prefix=API_PREFIX)
     app.include_router(interview_router.router, prefix=API_PREFIX)
+    app.include_router(debug_router.router, prefix=API_PREFIX)
     if settings.static_dir is not None:
         install_frontend(app, settings.static_dir)
     # Each add_middleware call wraps the ones before it, so the last one added is
