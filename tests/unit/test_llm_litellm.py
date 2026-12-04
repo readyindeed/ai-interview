@@ -27,6 +27,7 @@ from typing import Any
 
 import httpx
 import pytest
+import structlog
 
 from app.config import DEFAULT_BASETEN_MODEL
 from app.llm.adapters import litellm_common
@@ -61,6 +62,7 @@ from tests.fake_openai import (
     completion_body,
     error_reply,
     finish_chunk,
+    output_limit_reply,
     text_chunk,
     usage_chunk,
 )
@@ -1030,6 +1032,167 @@ async def test_loopback_guard_litellm_invents_zero_usage_for_a_structured_call()
         )
     assert (response.usage.prompt_tokens, response.usage.completion_tokens) == (0, 0)
     assert result.usage is None
+
+
+# --- REA-123: LiteLLM's made-up answer for GPT-5's output-limit 400 -------------------
+
+
+async def test_loopback_guard_litellm_makes_up_an_answer_for_the_output_limit_400() -> None:
+    """Guard: litellm 1.111.0 (``build_output_token_limit_response``) does not
+    raise this 400. A non-streamed call gets a 200 with ``finish_reason=length``,
+    empty content, its local prompt count as ``prompt_tokens`` and 0 output
+    tokens; a streamed call gets one ``length`` chunk without usage. If an
+    upgrade stops doing this, this fails and the adapter's rule can be revisited."""
+    messages = [m.model_dump() for m in _request().messages]
+    with FakeOpenAI(output_limit_reply(), output_limit_reply()) as server:
+        response = await litellm.acompletion(
+            model=OPENAI.litellm_model,
+            messages=messages,
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+            stream=False,
+            num_retries=0,
+            max_retries=0,
+        )
+        stream = await litellm.acompletion(
+            model=OPENAI.litellm_model,
+            messages=messages,
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+            stream=True,
+            stream_options={"include_usage": True},
+            num_retries=0,
+            max_retries=0,
+        )
+        finishes = [choice.finish_reason async for chunk in stream for choice in chunk.choices]
+    assert len(server.requests) == 2
+    (choice,) = response.choices
+    assert (choice.finish_reason, choice.message.content) == ("length", "")
+    local_count = litellm.token_counter(model=OPENAI.litellm_model, messages=messages)
+    assert (response.usage.prompt_tokens, response.usage.completion_tokens) == (local_count, 0)
+    assert "length" in finishes
+    assert stream.chunks and all(_get_usage(c) is None for c in stream.chunks)
+
+
+def _get_usage(chunk: Any) -> Any:
+    return chunk.get("usage") if isinstance(chunk, dict) else getattr(chunk, "usage", None)
+
+
+async def test_the_output_limit_400_gives_a_structured_result_with_unknown_usage_and_model(
+    provider: ProviderCase,
+) -> None:
+    """D13: LiteLLM's prompt count is an estimate and its model name is the one
+    requested, so neither is reported. The gateway then fails the attempt with
+    ``decision_truncated`` (empty content at ``length``)."""
+    request = _decision_request(provider)
+    with (
+        FakeOpenAI(output_limit_reply()) as server,
+        structlog.testing.capture_logs() as logs,
+    ):
+        result = await complete_structured(
+            model=provider.litellm_model,
+            request=request,
+            output=STRUCTURED,
+            api_key=FAKE_KEY,
+            api_base=server.api_base,
+            options=provider.adapter().call_options(request),
+        )
+    assert len(server.requests) == 1
+    assert result == StructuredResult(
+        content="", usage=None, model_reported=None, finish_reason="length"
+    )
+    assert [log for log in logs if log["event"] == "llm_output_limit_synthesized"] == [
+        {
+            "event": "llm_output_limit_synthesized",
+            "log_level": "warning",
+            "model": provider.litellm_model,
+            "stream": False,
+        }
+    ]
+
+
+async def test_the_output_limit_400_gives_a_stream_with_unknown_usage_and_model(
+    provider: ProviderCase,
+) -> None:
+    """The gateway then fails the attempt with ``response_truncated``."""
+    with (
+        FakeOpenAI(output_limit_reply()) as server,
+        structlog.testing.capture_logs() as logs,
+    ):
+        events = await _loopback(server, provider)
+    assert len(server.requests) == 1
+    assert not any(isinstance(e, UsageReport | TextDelta) for e in events)
+    assert events[-1] == StreamEnd(finish_reason="length", model_reported=None)
+    assert [log for log in logs if log["event"] == "llm_output_limit_synthesized"] == [
+        {
+            "event": "llm_output_limit_synthesized",
+            "log_level": "warning",
+            "model": provider.litellm_model,
+            "stream": True,
+        }
+    ]
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        (
+            {"prompt_tokens": 7, "completion_tokens": 0, "total_tokens": 7},
+            None,
+        ),
+        (
+            {"prompt_tokens": 7, "completion_tokens": 1, "total_tokens": 8},
+            Usage(input_tokens=7, output_tokens=1, total_tokens=8),
+        ),
+    ],
+    ids=["no_output_token", "one_output_token"],
+)
+async def test_a_length_answer_with_no_output_token_is_not_a_measurement(
+    monkeypatch: pytest.MonkeyPatch, usage: dict[str, int], expected: Usage | None
+) -> None:
+    """REA-123: a provider that stops at the output limit has produced at least
+    one output token and says so. ``length`` with 0 output tokens is LiteLLM's
+    stand-in, whatever the prompt count says."""
+    _install(
+        monkeypatch,
+        FakeCompletion("", usage, PROVIDER_MODEL, finish_reason="length"),  # type: ignore[arg-type]
+    )
+    result = await OPENAI.adapter().complete_structured(_decision_request(OPENAI), STRUCTURED)
+    assert result.usage == expected
+    assert result.model_reported == (None if expected is None else PROVIDER_MODEL)
+
+
+async def test_zero_output_tokens_at_stop_keep_the_reported_usage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only ``length`` with 0 output tokens is the made-up answer."""
+    usage = {"prompt_tokens": 7, "completion_tokens": 0, "total_tokens": 7}
+    _install(monkeypatch, FakeCompletion("", usage, PROVIDER_MODEL))  # type: ignore[arg-type]
+    result = await OPENAI.adapter().complete_structured(_decision_request(OPENAI), STRUCTURED)
+    assert result.usage == Usage(input_tokens=7, output_tokens=0, total_tokens=7)
+    assert result.model_reported == PROVIDER_MODEL
+
+
+@pytest.mark.parametrize(
+    ("chunks", "model"),
+    [
+        ([_chunk(finish="length")], None),
+        ([_chunk("x", finish="length")], PROVIDER_MODEL),
+        ([_chunk(finish="length"), _chunk(usage=USAGE)], PROVIDER_MODEL),
+        ([_chunk(finish="stop")], PROVIDER_MODEL),
+    ],
+    ids=["length_alone", "length_after_text", "length_with_usage", "stop_without_text"],
+)
+async def test_a_stream_that_is_only_a_length_end_has_no_reported_model(
+    monkeypatch: pytest.MonkeyPatch, chunks: list[Any], model: str | None
+) -> None:
+    """A real provider stream at the limit sends text or usage (``include_usage``).
+    A lone ``length`` end with neither is LiteLLM's stand-in for the 400."""
+    _install(monkeypatch, FakeLiteLLMStream(chunks))
+    events = await _collect(OpenAIAdapter(key_provider=lambda: FAKE_KEY).stream(_request()))
+    end = events[-1]
+    assert isinstance(end, StreamEnd)
+    assert end.model_reported == model
 
 
 async def test_loopback_structured_errors_make_exactly_one_http_attempt(

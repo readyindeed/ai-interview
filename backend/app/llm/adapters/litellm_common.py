@@ -30,6 +30,14 @@ and the model from ``_provider_response_model``. Both are internal attributes of
 litellm 1.111.0, guarded by tests; if one is missing the value is reported as
 unknown, never invented.
 
+**The output-limit 400 (REA-123).** LiteLLM also replaces GPT-5's 400 "could not
+finish the message because max_tokens or model output limit was reached" with
+a made-up ``length`` answer: for a non-streamed call with its local prompt count
+as usage, for a stream as one chunk without usage, both with the requested
+model name. A real answer at ``length`` always has at least one output token, so
+``length`` with 0 output tokens, or a lone ``length`` end of a stream, is
+reported with unknown usage and model (``llm_output_limit_synthesized`` log).
+
 Exceptions are mapped to D10 codes with fixed messages. The provider's error
 text is never copied: it can echo request content.
 """
@@ -284,6 +292,7 @@ async def stream_completion(
             **dict(options or {}),
         )
         finish: str | None = None
+        text_seen = False
         usage = _ProviderUsage(stream)
         async for chunk in stream:
             emitted = False
@@ -295,15 +304,22 @@ async def stream_completion(
                 text = _get(_get(choice, "delta"), "content")
                 if text:
                     yield TextDelta(text=text)
-                    emitted = True
+                    emitted = text_seen = True
                 finish = _get(choice, "finish_reason") or finish
             if not emitted:
                 yield ProviderChunk()
         if usage.update() and usage.latest is not None:  # a usage-only chunk at the very end
             yield UsageReport(usage=usage.latest)
+        model_reported = provider_model(stream)
+        # REA-123: a real stream that stops at the limit sends text or usage
+        # (``include_usage``). A lone ``length`` end is LiteLLM's stand-in for
+        # the provider's output-limit 400; its model name is the requested one.
+        if finish == "length" and not text_seen and usage.latest is None:
+            _log_output_limit_synthesized(model, stream=True)
+            model_reported = None
         yield StreamEnd(
             finish_reason=_FINISH_REASONS.get(finish or "", "other"),
-            model_reported=provider_model(stream),
+            model_reported=model_reported,
         )
     except asyncio.CancelledError:
         raise
@@ -336,7 +352,8 @@ async def complete_structured(
     **Usage as the provider reported it (D13).** For a non-streamed response
     LiteLLM 1.111.0 puts ``0/0/0`` usage in place of usage the provider did not
     send (a loopback guard test pins this). A request always has input, so an
-    all-zero count is not a measurement and is reported as unknown. The model
+    all-zero count is not a measurement and is reported as unknown. Neither is
+    ``length`` with 0 output tokens (REA-123, see the module docstring). The model
     name the provider answered with is in ``_hidden_params``, an internal
     attribute (guarded the same way); without it the model is unknown.
     """
@@ -373,13 +390,29 @@ async def complete_structured(
     # response (a loopback test pins both). The refusal text is never kept.
     refusal = _get(message, "refusal")
     finish = _get(choice, "finish_reason")
+    usage = _reported_usage(_get(response, "usage"))
+    model_reported = _hidden_model(response)
+    # REA-123: a provider that stops at the output limit has produced at least
+    # one output token and reports it. ``length`` with 0 output tokens is
+    # LiteLLM's stand-in for the provider's output-limit 400: its prompt count
+    # is a local estimate and its model name the requested one.
+    if finish == "length" and usage is not None and usage.output_tokens == 0:
+        _log_output_limit_synthesized(model, stream=False)
+        usage = model_reported = None
     return StructuredResult(
         content=content if isinstance(content, str) else "",
-        usage=_reported_usage(_get(response, "usage")),
-        model_reported=_hidden_model(response),
+        usage=usage,
+        model_reported=model_reported,
         finish_reason=_FINISH_REASONS.get(finish, "other") if isinstance(finish, str) else None,
         refused=isinstance(refusal, str) and bool(refusal.strip()),
     )
+
+
+def _log_output_limit_synthesized(model: str, *, stream: bool) -> None:
+    """REA-123: the cause, which the error code (``*_truncated``) does not name:
+    the provider rejected the call because not one visible token fit the output
+    limit (reasoning can use it all). No content: the model name and the path."""
+    logger.warning("llm_output_limit_synthesized", model=model, stream=stream)
 
 
 def _reported_usage(raw: Any) -> Usage | None:

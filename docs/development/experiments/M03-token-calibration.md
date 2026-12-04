@@ -198,6 +198,7 @@ Keys came from the local `.env` and were never printed or stored. The results fi
   - Run 2 accounts for $0.0262 of that, which leaves at most about $0.009 (if $0.03 is $0.035 rounded) for
     run 1.
   - So these 400s were not billed at the full prompt price.
+- Follow-up: REA-123 makes the app record such a call with unknown usage, cost and model (M03 A13).
 
 ### Total cost
 

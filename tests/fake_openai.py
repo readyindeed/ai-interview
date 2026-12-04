@@ -95,6 +95,30 @@ def error_reply(status: int, code: str, headers: dict[str, str] | None = None) -
     )
 
 
+# REA-123: the sentence GPT-5.x sends with a 400 when the output budget cannot
+# fit one visible token (seen in the REA-36 run). LiteLLM 1.111.0 matches it
+# (``is_output_token_limit_error``) and replaces the 400 with a made-up answer.
+OUTPUT_LIMIT_MESSAGE = (
+    "Could not finish the message because max_tokens or model output limit was reached. "
+    "Please try again with higher max_tokens."
+)
+
+
+def output_limit_reply() -> Reply:
+    """OpenAI's 400 for an output budget that cannot fit one visible token."""
+    return Reply(
+        status=400,
+        body={
+            "error": {
+                "message": OUTPUT_LIMIT_MESSAGE,
+                "type": "invalid_request_error",
+                "param": None,
+                "code": None,
+            }
+        },
+    )
+
+
 class FakeOpenAI:
     def __init__(self, *replies: Reply) -> None:
         self._replies = list(replies)
