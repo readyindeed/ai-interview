@@ -3,7 +3,7 @@
 id: m01-baseline-fake
 description: Keyless regression run of the single-pass baseline over the dev cases.
 workflow_version: baseline-single-pass@1
-prompt: baseline/interviewer@1
+prompt: baseline_response@1
 provider: baseten
 model: deepseek-ai/DeepSeek-V4.1-Flash-1017
 dataset: evals/datasets/workflow/baseline/dev/cases.jsonl

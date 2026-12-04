@@ -53,7 +53,7 @@ from tests.unit.test_llm_litellm import (
 )
 
 MODEL = DEFAULT_BASETEN_MODEL
-PROMPT = PromptRef(prompt_id="baseline/interviewer", prompt_version="1")
+PROMPT = PromptRef(prompt_id="baseline/interviewer", prompt_version="1", prompt_sha256="0" * 64)
 
 
 def _baseten_request() -> LlmRequest:

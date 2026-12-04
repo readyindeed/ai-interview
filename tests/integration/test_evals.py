@@ -111,7 +111,7 @@ async def test_the_cli_runs_keyless_under_the_outbound_guard(
     assert data["experiment"]["dataset"] == "evals/datasets/workflow/baseline/dev/cases.jsonl"
     versions = data["versions"]
     assert versions["workflow_version"] == "baseline-single-pass@1"
-    assert versions["prompt"] == "baseline/interviewer@1"
+    assert versions["prompt"] == "baseline_response@1"
     assert versions["scenarios"]["url-shortener"]["version"] >= 1
     assert versions["dataset"]["case_count"] == 10
     assert len(versions["dataset"]["sha256"]) == 64

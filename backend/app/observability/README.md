@@ -34,12 +34,14 @@ Logs go to stdout only; there are no log files and no external sinks. With Docke
 ## LLM call metadata (M01, REA-74)
 
 Every provider attempt (succeeded, failed, cancelled or retried) becomes one `llm_calls` row
-(migration `0003_llm_calls`, mapping in `models.py`). `llm_calls.py` holds the recorder:
+(migration `0003_llm_calls`; `0005_context` adds `prompt_sha256` and `context_meta`; mapping in
+`models.py`). `llm_calls.py` holds the recorder:
 
 - `record_llm_call(sessionmaker, record)` writes the gateway's `AttemptRecord` in **its own
   transaction**, so the row survives a failed or cancelled turn, then logs `llm_call_finished`.
 - The row holds ids (`session_id`, `turn_id`, `request_id`, `parent_execution_id`), versions
-  (`prompt_id`, `prompt_version`, provider, adapter, requested and reported model), `params`
+  (`prompt_id`, `prompt_version`, `prompt_sha256` from migration `0005_context`, provider, adapter,
+  requested and reported model), `params`
   (only `max_output_tokens`, `stream` and the timeouts), usage, cost and timings. Never messages,
   prompt text or keys.
 - Usage is what the provider reported; `NULL` is unknown, never 0. `estimated_cost_usd` is `NULL`

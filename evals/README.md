@@ -17,7 +17,7 @@ those sessions there. Use the disposable test database, not the one you use for 
 
 | Path | What it holds |
 |---|---|
-| `experiments/*.yaml` | One file per experiment. A **workflow** experiment (M01) has `id`, `workflow_version`, `prompt`, `provider`, `model`, `dataset`, `mode` (`fake` or `live`). A **comparison** (M02) has `arms` instead of `workflow_version` and `prompt`, and may list `cases`. A live comparison may set `pace_seconds` (see Pacing). The workflow and prompt versions must match the app's, or the file is refused |
+| `experiments/*.yaml` | One file per experiment. A **workflow** experiment (M01) has `id`, `workflow_version`, `prompt`, `provider`, `model`, `dataset`, `mode` (`fake` or `live`). A **comparison** (M02) has `arms` instead of `workflow_version` and `prompt`, and may list `cases`. A live comparison may set `pace_seconds` (see Pacing). The workflow and prompt versions must match the app's, or the file is refused. `prompt` uses the manifest's task versions (M03 A2): `baseline_response@1` for the baseline, `decision@N+response@N` for decision-first; `backend/app/prompts/lock.json` pins the files behind each version |
 | `datasets/workflow/baseline/dev/cases.jsonl` | M01 workflow cases, one JSON object per line, validated by `evals/dataset.py` as `Case` |
 | `datasets/component/decision/dev/cases.jsonl` | 30 decision cases (M02 D15), validated as `DecisionCase`: 8 transition, 10 injection, 6 off-topic, 6 invalid output |
 | `datasets/component/decision/heldout/cases.jsonl` | 8 held-out decision cases. No committed experiment runs them, and prompts are never tuned against them; a test enforces the first part |

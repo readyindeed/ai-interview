@@ -1,4 +1,4 @@
-# `app.content`: scenario content
+# `app.content`: scenario content and prompt files
 
 Static scenarios live in the repository under `content/scenarios/<id>/` and are versioned in Git
 (M01 Technical Decisions D3). This package validates them at startup, snapshots them per session and
@@ -14,6 +14,7 @@ content/scenarios/<id>/  ──load_catalog()──>  Scenario  ──>  Scenari
 | `schemas.py` | Pydantic models for `scenario.yaml` (with `phases`), `rubric.yaml`, `hints.yaml`: frozen, strict, `extra="forbid"`; `INTERVIEW_PHASES` |
 | `loader.py` | `load_catalog` / `load_scenario`, `content_hash`, `ScenarioCatalog` (`get`, `all`), `ScenarioContentError`, `CANARY_PATTERN` |
 | `projection.py` | `ScenarioSnapshot` (every file), `InterviewProjection` (problem + knowledge), `ReportProjection` (stub) |
+| `prompts.py` | The prompt manifest and lock of `backend/app/prompts/` (M03 D2, A2): `load_registry` (startup check, `prompt_manifest_invalid`), `PromptRegistry.source(task, phase)` (the joined template, `<task>@<N>`, sha256), `write_lock`; CLI `python -m app.content.prompts [--write-lock]` |
 
 The routes are in `app/api/scenarios.py`: `GET /api/scenarios` and `GET /api/scenarios/{id}`. They
 return metadata and the problem statement only.

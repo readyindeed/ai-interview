@@ -127,7 +127,9 @@ def _request(provider: str = "openai", model: str = "gpt-5.4-mini") -> LlmReques
         task="baseline_response",
         profile="balanced",
         max_output_tokens=64,
-        prompt_ref=PromptRef(prompt_id="baseline/interviewer", prompt_version="1"),
+        prompt_ref=PromptRef(
+            prompt_id="baseline/interviewer", prompt_version="1", prompt_sha256="0" * 64
+        ),
     )
 
 
@@ -669,7 +671,9 @@ def _gateway_request(gateway: LlmGateway) -> LlmRequest:
     return gateway.build_request(
         task="baseline_response",
         messages=[ChatMessage(role="user", content="hello")],
-        prompt_ref=PromptRef(prompt_id="baseline/interviewer", prompt_version="1"),
+        prompt_ref=PromptRef(
+            prompt_id="baseline/interviewer", prompt_version="1", prompt_sha256="0" * 64
+        ),
     )
 
 

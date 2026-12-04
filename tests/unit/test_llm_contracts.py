@@ -21,7 +21,7 @@ from app.llm.contracts import (
 )
 from app.llm.errors import ERROR_TABLE, AdapterError, LlmError, ProviderMismatchError
 
-PROMPT = PromptRef(prompt_id="baseline/interviewer", prompt_version="1")
+PROMPT = PromptRef(prompt_id="baseline/interviewer", prompt_version="1", prompt_sha256="0" * 64)
 
 
 def _request(**overrides: object) -> LlmRequest:
@@ -42,6 +42,16 @@ def test_request_has_the_d9_fields_and_defaults() -> None:
     request = _request()
     assert request.correlation == Correlation()
     assert request.prompt_ref.prompt_id == "baseline/interviewer"
+
+
+@pytest.mark.parametrize("digest", [None, "", "0" * 63, "g" * 64, "A" * 64])
+def test_a_prompt_ref_needs_a_full_lowercase_sha256(digest: str | None) -> None:
+    """M03 D2 (REA-18): every call names the exact bytes of its template."""
+    fields = {"prompt_id": "decision", "prompt_version": "decision@2"}
+    if digest is not None:
+        fields["prompt_sha256"] = digest
+    with pytest.raises(ValidationError):
+        PromptRef(**fields)
 
 
 def test_request_is_frozen() -> None:
@@ -112,7 +122,12 @@ def test_every_d10_code_has_retryable_and_user_action() -> None:
     assert ERROR_TABLE["decision_truncated"] == (True, "retry")
     assert ERROR_TABLE["decision_refused"] == (False, "edit_input")
     assert ERROR_TABLE["response_truncated"] == (True, "retry")
-    assert len(ERROR_TABLE) == 18
+    # M03 D14 (REA-18): context assembly and phase summaries.
+    assert ERROR_TABLE["context_budget_exceeded"] == (False, "edit_input")
+    assert ERROR_TABLE["context_window_unknown"] == (False, "none")
+    assert ERROR_TABLE["phase_summary_failed"] == (True, "retry")
+    assert ERROR_TABLE["phase_summary_invalid"] == (True, "retry")
+    assert len(ERROR_TABLE) == 22
 
 
 def test_error_takes_retryable_and_user_action_from_the_table() -> None:

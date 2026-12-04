@@ -1,4 +1,4 @@
-"""Execution metadata tables (M01 D5, migration ``0003_llm_calls``).
+"""Execution metadata tables (M01 D5, migrations ``0003_llm_calls`` and ``0005_context``).
 
 The migration is the source of truth for constraints and indexes; this mapping
 mirrors it for the ORM. Nothing here holds prompt text, message content or
@@ -35,6 +35,10 @@ class LlmCall(Base):
     model_reported: Mapped[str | None] = mapped_column(Text)
     prompt_id: Mapped[str] = mapped_column(Text)
     prompt_version: Mapped[str] = mapped_column(Text)
+    # M03 D7: null on rows written before ``0005_context``.
+    prompt_sha256: Mapped[str | None] = mapped_column(Text)
+    # M03 D13: how the call's context was built; written from M03-T04 on.
+    context_meta: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     params: Mapped[dict[str, Any]] = mapped_column(JSONB)
     attempt: Mapped[int] = mapped_column(Integer)
     status: Mapped[str] = mapped_column(Text)

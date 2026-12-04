@@ -167,6 +167,7 @@ Backend commands, run from the repository root:
 | Apply migrations (the app never migrates itself) | `APP_DATABASE_URL=<url> uv run alembic upgrade head` |
 | Run the API locally | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log` |
 | Migration round trip on a throwaway database (upgrade, no-op upgrade, downgrade base, upgrade, current = head) | `APP_DATABASE_URL=<url> scripts/check-migrations.sh` |
+| Check the prompt manifest and lock; after a prompt change, bump the task versions and rewrite the lock (refuses a missing bump) | `uv run python -m app.content.prompts` / `uv run python -m app.content.prompts --write-lock` |
 | Check that every spike lockfile is current (spikes depend on the app; fix with `uv lock` in the spike) | `scripts/check-spike-locks.sh` |
 | Local equivalent of the CI backend, migration and frontend jobs (starts/stops the test database itself) | `scripts/ci-local.sh` |
 | Keyless eval run (fake mode, migrated database; writes `evals/results/`) | `APP_DATABASE_URL=<url> uv run python -m evals run evals/experiments/m01_baseline.yaml` |

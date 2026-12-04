@@ -46,7 +46,9 @@ def _request(provider: str = "openai") -> LlmRequest:
         task="baseline_response",
         profile="balanced",
         max_output_tokens=64,
-        prompt_ref=PromptRef(prompt_id="baseline/interviewer", prompt_version="1"),
+        prompt_ref=PromptRef(
+            prompt_id="baseline/interviewer", prompt_version="1", prompt_sha256="0" * 64
+        ),
     )
 
 

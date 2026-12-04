@@ -32,7 +32,7 @@ OPENAI_SMOKE = EXPERIMENTS_DIR / "m02_openai_decision_schema_smoke_live.yaml"
 SINGLE = {
     "id": "single-pass",
     "workflow_version": "baseline-single-pass@1",
-    "prompt": "baseline/interviewer@1",
+    "prompt": "baseline_response@1",
 }
 DECIDE = {
     "id": "decision-first",
@@ -60,8 +60,15 @@ def _write(path: Path, **overrides: Any) -> Path:
     return path
 
 
-def test_the_decision_first_prompt_names_every_file_version() -> None:
-    assert DECISION_FIRST_PROMPT == "decision@2+response@2+rules@2+phase@1"
+def test_the_decision_first_prompt_names_both_task_versions() -> None:
+    """M03 A2: the manifest's task versions; ``lock.json`` pins the files."""
+    assert DECISION_FIRST_PROMPT == "decision@2+response@2"
+
+
+@pytest.mark.parametrize("path", sorted(EXPERIMENTS_DIR.glob("*.yaml")), ids=lambda p: p.name)
+def test_every_experiment_file_loads_with_the_current_versions(path: Path) -> None:
+    """REA-18: the M01 and M02 experiments follow the new prompt version format."""
+    load_experiment(path)
 
 
 def test_the_m02_comparison_is_keyless_and_runs_both_workflows_on_the_dev_cases() -> None:
@@ -69,7 +76,7 @@ def test_the_m02_comparison_is_keyless_and_runs_both_workflows_on_the_dev_cases(
     assert experiment.mode == "fake"
     assert experiment.dataset_path == DECISION_DEV
     assert [(a.id, a.workflow_version, a.prompt, a.component) for a in experiment.arms] == [
-        ("single-pass", baseline.WORKFLOW_VERSION, "baseline/interviewer@1", None),
+        ("single-pass", baseline.WORKFLOW_VERSION, "baseline_response@1", None),
         ("decision-first", DECISION_FIRST, DECISION_FIRST_PROMPT, None),
     ]
     assert experiment.cases is None
@@ -126,7 +133,7 @@ def test_the_m01_experiment_still_loads_as_a_single_workflow_run() -> None:
         ({"arms": [SINGLE, {**DECIDE, "id": "single-pass"}]}, "unique"),
         ({"arms": [{**DECIDE, "workflow_version": "decision-first@9"}]}, "decision-first@9"),
         ({"arms": [{**DECIDE, "prompt": "decision@1"}]}, "decision@1"),
-        ({"arms": [{**SINGLE, "prompt": DECISION_FIRST_PROMPT}]}, "baseline/interviewer@1"),
+        ({"arms": [{**SINGLE, "prompt": DECISION_FIRST_PROMPT}]}, "baseline_response@1"),
         ({"arms": [{**SINGLE, "component": "decision"}]}, "component"),
         ({"arms": [{**DECIDE, "component": "judge"}]}, "component"),
         ({"arms": [{**DECIDE, "reasoning_effort": "high"}]}, "reasoning_effort"),

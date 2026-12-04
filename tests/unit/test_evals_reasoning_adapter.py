@@ -27,7 +27,7 @@ def _request(task: Task) -> LlmRequest:
         task=task,
         profile="fast",
         max_output_tokens=16,
-        prompt_ref=PromptRef(prompt_id="decision", prompt_version="2"),
+        prompt_ref=PromptRef(prompt_id="decision", prompt_version="2", prompt_sha256="0" * 64),
     )
 
 

@@ -694,14 +694,17 @@ immunity or cheating prevention.
 - **Hints.** At most two per phase, text only from the snapshot's `hints.yaml` (rules 7 and 8).
 - **Leaks.** The response prompt never holds `knowledge.md`, the checklist or the reference design;
   no prompt holds the `REFDESIGN-CANARY` marker. Tests check every phase and action.
-- **Prompt versions.** Each prompt file has its own version, and a change adds a new file instead of
-  editing the old one. REA-27 added `shared/rules.v2.md`, `decision/decision.v2.md` and
-  `response/response.v2.md`; the phase files stay v1. A call records e.g.
-  `decision@2+rules@2+phase.deep_dive@1`. The v1 files stay for the rows that name them.
-  In code the phase files share one version number (`FILE_VERSIONS["phase"]` in
-  `workflow/prompts.py`): all twelve files under `decision/phases/` and `response/phases/` use the
-  same `v<n>`. A new version of one phase file therefore means a new version of all twelve, or the
-  recorded version stops naming the exact text sent (noted in the M02 review, REA-120).
+- **Prompt versions (M03 D2, A2; REA-18).** `backend/app/prompts/manifest.yaml` gives each task
+  (`shared`, `decision`, `response`, `baseline_response`) an integer version and its ordered parts;
+  `{phase}` in a part stands for one file per phase. A call records `prompt_id` = the task,
+  `prompt_version` = `<task>@<N>` (`decision@2`) and `prompt_sha256` = the digest of the joined
+  template it used for that phase, before variables are filled. `lock.json` pins every file under
+  the root, the retained v1 files included, with its sha256 and its task version, and each task's
+  parts digest. A change still adds a new `.v<n>.md` file; then the manifest's parts and the version
+  of every task that uses the file are bumped, and `uv run python -m app.content.prompts
+  --write-lock` rewrites the lock (it refuses a missing bump). Startup fails with
+  `prompt_manifest_invalid` while the manifest, the lock and the files disagree. M02 rows keep their
+  per-file format (`2+rules@2+phase.deep_dive@1`) and are not migrated.
 - **Evals.** Ten injection and six off-topic cases in
   `evals/datasets/component/decision/dev/cases.jsonl` (`DecisionCase` in `evals/dataset.py`). T08
   (REA-45) runs them; live results are pending approval.

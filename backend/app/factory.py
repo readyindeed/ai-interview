@@ -18,6 +18,7 @@ from app.api.errors import install_error_handlers
 from app.api.frontend import install_frontend
 from app.config import Settings
 from app.content.loader import CONTENT_DIR, ScenarioContentError, load_catalog
+from app.content.prompts import PROMPTS_DIR, PromptManifestError, default_registry, load_registry
 from app.interview import router as interview_router
 from app.interview.service import sweep_running_turns
 from app.llm.contracts import ModelConfig
@@ -88,6 +89,20 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.scenarios = catalog
     logger.info("content_loaded", scenarios=[s.meta.id for s in catalog.all()])
 
+    # Prompts next (M03 D2): the manifest, the lock and the files must agree, or
+    # the app does not start (``prompt_manifest_invalid``). The messages name
+    # files and versions only, never prompt text.
+    try:
+        prompts = await asyncio.to_thread(load_registry, app.state.prompts_dir)
+        # The calls render from the app's own root: load (and check) it here as
+        # well, off the event loop, so the first turn reads no files.
+        await asyncio.to_thread(default_registry)
+    except PromptManifestError as exc:
+        logger.error(exc.code, problems=exc.problems)
+        raise
+    app.state.prompts = prompts
+    logger.info("prompts_loaded", versions=prompts.versions())
+
     # REA-86: a fake script (fake mode only, checked by Settings) is loaded here,
     # so a broken fixture stops startup instead of failing the first turn.
     if settings.fake_script is not None:
@@ -116,6 +131,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         del app.state.engine
         del app.state.sessionmaker
         del app.state.scenarios
+        del app.state.prompts
         if uses_database_readiness:
             app.state.readiness_check = None  # it holds the disposed engine
         logger.info("database_engine_disposed")
@@ -154,12 +170,16 @@ def create_app(
     readiness_check: ReadinessCheck | None = None,
     content_dir: Path = CONTENT_DIR,
     gateway_factory: GatewayFactory | None = None,
+    prompts_dir: Path = PROMPTS_DIR,
 ) -> FastAPI:
     """Builds the app. Without ``readiness_check``, the lifespan installs the
     database check; tests pass their own to stay independent of PostgreSQL.
     ``content_dir`` holds ``scenarios/``; the lifespan loads it, so building the
     app reads no files. ``gateway_factory`` replaces the default
-    (``create_gateway``); tests pass one that plays scripted fake streams."""
+    (``create_gateway``); tests pass one that plays scripted fake streams.
+    ``prompts_dir`` is the prompt root the lifespan validates; the calls always
+    render from the app's own root (``app.content.prompts.default_registry``),
+    so tests use it only to prove that an invalid root stops startup."""
     configure_logging(settings)
     # Before anything can log: the database URL, its password and the env keys
     # are scrubbed from every log line from here on (REA-108).
@@ -176,6 +196,7 @@ def create_app(
     app.state.settings = settings
     app.state.readiness_check = readiness_check
     app.state.content_dir = content_dir
+    app.state.prompts_dir = prompts_dir
     # UI keys live here, in this app instance's memory only (M01-T03).
     app.state.credentials = CredentialStore(
         {"openai": settings.openai_api_key, "baseten": settings.baseten_api_key}

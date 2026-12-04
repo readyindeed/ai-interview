@@ -1,0 +1,36 @@
+# Prompt manifest (M03 D2, A2). Each task: its version, the directory it owns
+# and the parts a call joins, in order. `{phase}` stands for one file per
+# interview phase. `llm_calls.prompt_version` records `<task>@<version>`.
+#
+# After changing a prompt: add a new `.v<N>.md` file (never edit an old one),
+# point the parts at it, bump the version of every task that uses it, then run
+#   uv run python -m app.content.prompts --write-lock
+# Startup fails with `prompt_manifest_invalid` while this file, lock.json and
+# the files disagree.
+schema_version: 1
+tasks:
+  shared:
+    version: 2
+    directory: shared
+    parts:
+      - shared/rules.v2.md
+  decision:
+    version: 2
+    directory: decision
+    parts:
+      - shared/rules.v2.md
+      - decision/decision.v2.md
+      - decision/phases/{phase}.v1.md
+  response:
+    version: 2
+    directory: response
+    parts:
+      - shared/rules.v2.md
+      - response/response.v2.md
+      - response/phases/{phase}.v1.md
+  # The M01 single-pass baseline; the M02 single-pass eval arm still runs it.
+  baseline_response:
+    version: 1
+    directory: baseline
+    parts:
+      - baseline/interviewer.v1.md
