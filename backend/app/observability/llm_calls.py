@@ -74,7 +74,8 @@ def _row(record: AttemptRecord) -> LlmCall:
     usage = record.usage
     correlation = record.correlation
     return LlmCall(
-        id=uuid.uuid4(),
+        # The gateway's id for the attempt, so its debug traces can name this row (REA-46).
+        id=record.call_id,
         session_id=correlation.session_id,
         turn_id=correlation.turn_id,
         parent_execution_id=correlation.parent_execution_id,

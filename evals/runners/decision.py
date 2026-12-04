@@ -84,6 +84,7 @@ from app.llm.contracts import TextDelta as LlmTextDelta
 from app.llm.errors import LlmError
 from app.llm.gateway import (
     AttemptRecorder,
+    AttemptTracer,
     GatewayFactory,
     LlmGateway,
     ScriptBook,
@@ -245,7 +246,13 @@ def _gateway_factory(
         decisions = [decision_answer] if decision_answer is not None else []
         book = load_fake_script(REPLY_FIXTURE, decisions=decisions)
 
-    def factory(provider: str, model_config: ModelConfig, recorder: AttemptRecorder) -> LlmGateway:
+    def factory(
+        provider: str,
+        model_config: ModelConfig,
+        recorder: AttemptRecorder,
+        tracer: AttemptTracer | None,
+    ) -> LlmGateway:
+        # Eval runs are never debug-traced: the runner passes no toggle.
         key_provider = credentials.key_provider(provider)
         if book is None and arm.reasoning_effort == "none":
             from evals.runners.reasoning import no_reasoning_gateway
@@ -491,7 +498,7 @@ async def _decision_only(
     attempt = TurnAttempt(sessionmaker, begun)
     correlation = _correlation(begun, request_id)
     try:
-        gateway = factory(seeded.provider, seeded.model_config, attempt.record)
+        gateway = factory(seeded.provider, seeded.model_config, attempt.record, None)
         try:
             context = await _context(sessionmaker, begun, gateway, correlation)
             prepared = await prepare_decision(
@@ -546,7 +553,7 @@ async def _response_only(
     correlation = _correlation(begun, request_id)
     parts: list[str] = []
     try:
-        gateway = factory(seeded.provider, seeded.model_config, attempt.record)
+        gateway = factory(seeded.provider, seeded.model_config, attempt.record, None)
         try:
             context = await _context(sessionmaker, begun, gateway, correlation)
             decision = InterviewDecision.model_validate_json(answer)

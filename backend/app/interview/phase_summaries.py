@@ -53,6 +53,7 @@ from app.interview.workflow.prompts import render_pack, summary_prompt_ref
 from app.llm.contracts import Correlation
 from app.llm.errors import ProviderMismatchError
 from app.llm.gateway import LlmGateway
+from app.observability.debug_traces import DebugTraceWriter
 from app.observability.models import LlmCall
 
 logger = structlog.stdlib.get_logger(__name__)
@@ -71,11 +72,13 @@ async def ensure_phase_summaries(
     *,
     session_id: uuid.UUID,
     correlation: Correlation | None = None,
+    trace: DebugTraceWriter | None = None,
 ) -> tuple[PriorPhaseSummary, ...]:
     """The summaries of every completed phase, in phase order, made where missing.
 
     Raises the summary call's ``LlmError`` (A6 codes) and stores nothing for
     that phase; summaries made before it in the same run stay stored.
+    ``trace`` is the turn attempt's debug trace writer, ``None`` when off (D11).
     """
     correlation = correlation or Correlation(session_id=session_id)
     if correlation.session_id != session_id:
@@ -90,7 +93,7 @@ async def ensure_phase_summaries(
     snapshot = await load_snapshot(sessionmaker, session_id)
     prompt_ref = summary_prompt_ref()
     summarizer = LlmSummarizer(
-        gateway, render=render_pack, prompt_ref=prompt_ref, correlation=correlation
+        gateway, render=render_pack, prompt_ref=prompt_ref, correlation=correlation, trace=trace
     )
     summaries = dict(plan.stored)
     for phase in plan.completed:

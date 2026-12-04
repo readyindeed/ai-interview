@@ -1,8 +1,9 @@
 """Execution metadata tables (M01 D5, migrations ``0003_llm_calls`` and ``0005_context``).
 
 The migration is the source of truth for constraints and indexes; this mapping
-mirrors it for the ORM. Nothing here holds prompt text, message content or
-credentials.
+mirrors it for the ORM. ``llm_calls`` holds no prompt text, message content or
+credentials. ``debug_traces`` (M03 D11) is the exception for content: opt-in,
+redacted before it is written, and deletable apart from domain data.
 """
 
 import uuid
@@ -10,7 +11,7 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import DateTime, Float, ForeignKey, Integer, Numeric, Text
+from sqlalchemy import Boolean, DateTime, Float, ForeignKey, Integer, Numeric, Text, func
 from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -54,3 +55,24 @@ class LlmCall(Base):
     latency_ms: Mapped[float | None] = mapped_column(Float)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     finished_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class DebugTrace(Base):
+    """One redacted debug record (M03 D7, D11); written only while tracing is on."""
+
+    __tablename__ = "debug_traces"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("interview_sessions.id", ondelete="CASCADE")
+    )
+    turn_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("turns.id"))
+    report_job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
+    llm_call_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("llm_calls.id"))
+    execution_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True))
+    kind: Mapped[str] = mapped_column(Text)
+    payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    payload_bytes: Mapped[int] = mapped_column(Integer)
+    truncated: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    redaction_version: Mapped[str] = mapped_column(Text)

@@ -143,7 +143,8 @@ async def run_turn(
         history = await service.load_history(sessionmaker, turn_id=turn.id)
         # In a thread: the first LiteLLM-mode build imports LiteLLM (over a second),
         # which would stall every other request on the event loop (REA-111).
-        gateway = await asyncio.to_thread(gateway_factory, provider, model_config, record)
+        # The M01 baseline (eval-only since M02) is never debug-traced.
+        gateway = await asyncio.to_thread(gateway_factory, provider, model_config, record, None)
         request = gateway.build_request(
             task=TASK,
             messages=build_messages(InterviewProjection.from_snapshot(snapshot), history),

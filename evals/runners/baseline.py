@@ -41,6 +41,7 @@ from app.interview.service import Sessionmaker
 from app.llm.contracts import ChatMessage, ModelConfig
 from app.llm.gateway import (
     AttemptRecorder,
+    AttemptTracer,
     GatewayFactory,
     LlmGateway,
     create_gateway,
@@ -116,7 +117,13 @@ def _gateway_factory(
         else None
     )
 
-    def factory(provider: str, model_config: ModelConfig, recorder: AttemptRecorder) -> LlmGateway:
+    def factory(
+        provider: str,
+        model_config: ModelConfig,
+        recorder: AttemptRecorder,
+        tracer: AttemptTracer | None,
+    ) -> LlmGateway:
+        # Eval runs are never debug-traced: the runner passes no toggle.
         return create_gateway(
             settings=settings,
             provider=provider,

@@ -31,12 +31,17 @@ gateway does not read it: it only copies it into every ``AttemptRecord`` of the
 call, so each ``llm_calls`` row stores it. It is a plain JSON object here
 because ``app.llm`` does not import ``app.context``. It holds ids, priorities,
 numbers and versions, never prompt text.
+
+**Debug traces (M03 D11, REA-46).** ``AttemptTrace`` is the one shape here that
+holds prompt and answer text. The gateway hands it only to an opt-in tracer
+(``app.observability.debug_traces``), which redacts it before it is stored. It
+never goes into ``AttemptRecord``, ``llm_calls`` or a log line.
 """
 
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Literal
-from uuid import UUID
+from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -257,9 +262,12 @@ class CallParams(_Contract):
 class AttemptRecord(_Contract):
     """One provider attempt, as the gateway saw it. Retries are separate records.
 
-    It never holds prompt text, answer text or credentials (D5).
+    It never holds prompt text, answer text or credentials (D5). ``call_id``
+    becomes the ``llm_calls`` row id, so a debug trace of the same attempt can
+    point at that row (REA-46).
     """
 
+    call_id: UUID = Field(default_factory=uuid4)
     attempt: int = Field(ge=1)
     status: AttemptStatus
     error_code: str | None = None
@@ -282,3 +290,39 @@ class AttemptRecord(_Contract):
     latency_ms: float
     started_at: datetime
     finished_at: datetime
+
+
+class TraceValidationFailure(_Contract):
+    """Why a structured answer did not match its schema, for a debug trace only.
+
+    ``error`` lists each validation error's location, message and type, without
+    the input values; ``content`` is the raw answer, which can quote the
+    conversation, so it never reaches a log line.
+    """
+
+    schema_name: str
+    error: str
+    content: str
+
+
+class AttemptTrace(_Contract):
+    """What one attempt sent and received, for the opt-in debug traces (M03 D11).
+
+    ``call_id`` is the attempt's ``AttemptRecord.call_id``; ``recorded`` says
+    whether that ``llm_calls`` row was written, so the trace only points at a
+    row that exists. ``response_text`` is the streamed text or the structured
+    call's raw answer, as far as it got; ``None`` when nothing came. Never
+    hidden reasoning: adapters only pass on the answer's ``content``.
+    """
+
+    call_id: UUID
+    recorded: bool
+    request: LlmRequest
+    attempt: int = Field(ge=1)
+    status: AttemptStatus
+    error_code: str | None = None
+    response_text: str | None = None
+    finish_reason: FinishReason | None = None
+    usage: Usage | None = None
+    model_reported: str | None = None
+    validation_failure: TraceValidationFailure | None = None

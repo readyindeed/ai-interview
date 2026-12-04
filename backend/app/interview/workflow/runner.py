@@ -30,6 +30,7 @@ that a rollback could still undo.
 """
 
 import asyncio
+import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
 from datetime import UTC, datetime
@@ -48,6 +49,7 @@ from app.interview.workflow.turn_graph import TurnDeps, TurnOutcome, run_graph
 from app.llm.contracts import Correlation, ModelConfig
 from app.llm.errors import LlmError
 from app.llm.gateway import GatewayFactory
+from app.observability.debug_traces import DebugTraceWriter, DebugTracing
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -69,6 +71,7 @@ async def run_turn(
     assembler: ContextAssembler | None = None,
     clock: Callable[[], datetime] = _utc_now,
     outcome: TurnOutcome | None = None,
+    debug_tracing: DebugTracing | None = None,
 ) -> AsyncGenerator[TurnEvent]:
     """Runs one attempt of a turn that Tx1 already stored as ``running``.
 
@@ -77,11 +80,27 @@ async def run_turn(
     inputs and the completed phases' summaries (``SummarizedContextAssembler``).
     ``outcome`` lets a caller (the eval runner) read the guarded decision after
     the turn, also when it failed; the API passes none.
+
+    ``debug_tracing`` (M03 D11) is read **once**, here, before anything else:
+    when it is on, this attempt gets one ``DebugTraceWriter`` that the gateway,
+    the assembler and the nodes share; when it is off, or ``None`` (the eval
+    runners), nothing is traced. Switching it later affects the next attempt.
     """
     bookkeeping = TurnAttempt(sessionmaker, begun)
     turn = bookkeeping.turn
     events = bookkeeping.events
     outcome = outcome if outcome is not None else TurnOutcome()
+    trace = (
+        DebugTraceWriter(
+            sessionmaker,
+            session_id=turn.session_id,
+            turn_id=turn.id,
+            # Per attempt, for the traces only (decision S1 on REA-46).
+            execution_id=uuid.uuid4(),
+        )
+        if debug_tracing is not None and debug_tracing.enabled
+        else None
+    )
 
     async def commit(reply: str, record: TurnDecisionRecord) -> CommittedTurn:
         # Compared against the version Tx1 saw (D7); the commit time is read now,
@@ -101,14 +120,19 @@ async def run_turn(
         yield events.turn_started(session_id=turn.session_id, attempt=bookkeeping.attempt)
         # In a thread: the first LiteLLM-mode build imports LiteLLM (REA-111).
         gateway = await asyncio.to_thread(
-            gateway_factory, provider, model_config, bookkeeping.record
+            gateway_factory,
+            provider,
+            model_config,
+            bookkeeping.record,
+            trace.llm_attempt if trace is not None else None,
         )
         correlation = Correlation(
             session_id=turn.session_id, turn_id=turn.id, request_id=request_id
         )
         deps = TurnDeps(
             gateway=gateway,
-            assembler=assembler or SummarizedContextAssembler(sessionmaker, gateway, correlation),
+            assembler=assembler
+            or SummarizedContextAssembler(sessionmaker, gateway, correlation, trace=trace),
             events=events,
             usage_events=bookkeeping.usage_events,
             commit=commit,
@@ -116,6 +140,7 @@ async def run_turn(
             now=clock(),
             outcome=outcome,
             attempt=bookkeeping.attempt,
+            trace=trace,
         )
         async with aclosing(run_graph(deps)) as graph_events:
             async for event in graph_events:
