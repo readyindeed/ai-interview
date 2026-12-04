@@ -1,19 +1,50 @@
-"""How a call's context was built, for ``llm_calls.context_meta`` (M03 D8, D13).
+"""The input budget of a call, and how its context was built (M03 D8, D9, D13).
 
-The budget step (M03-T03) fills ``ContextMeta``; the turn graph (M03-T04)
-stores it on each call's row. The keys follow D13 literally: ``W`` is the
-model's input window, ``R`` the output reserve, ``m`` the safety margin.
-``schema_version`` is stored inside the document.
+**The formula (D8).** ``input_budget = min(task_cap, floor((W - R) * (1 - m)))``:
 
-Every item that was not ``kept`` appears with its action: nothing leaves a pack
-without a record (D10).
+* ``W``, the model's input window: ``max_input_tokens`` from LiteLLM's local
+  model map; else the setting ``APP_<PROVIDER>_MAX_INPUT_TOKENS``; else the
+  call fails with ``context_window_unknown`` (not retryable). A setting never
+  overrides a window the map knows.
+* ``R``, the output reserve: min(the ``max_output_tokens`` the call sends, the
+  model's ``max_output_tokens``). When the model's limit is unknown, ``R`` is
+  the call's limit (A7: both come from ``app.context.limits``).
+* ``m``, the safety margin of the provider (``SAFETY_MARGIN_PERCENT``).
+
+A window no larger than the reserve leaves an input budget of 0, so every pack
+then fails with ``context_budget_exceeded`` (``app.context.compression``).
+
+**Counting (D9).** ``GatewayTokenCounter`` is the ``TokenCounter`` port over
+the session's gateway: LiteLLM's local ``token_counter`` (in
+``app.llm.adapters.litellm_common``, the only module that imports LiteLLM), or
+the fake adapter's heuristic in fake mode. Text longer than
+``THREAD_COUNT_CHARS`` is counted in ``asyncio.to_thread``, so a large input
+does not block the event loop.
+
+**The record (D13).** ``ContextMeta`` is what ``llm_calls.context_meta`` will
+hold (M03-T04 stores it). The keys follow D13 literally: ``W``, ``R`` and ``m``.
+``schema_version`` is stored inside the document. Every item that was not
+``kept`` appears with its action: nothing leaves a pack without a record (D10).
 """
 
+import asyncio
+from dataclasses import dataclass
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from app.context.limits import (
+    SAFETY_MARGIN_PERCENT,
+    TASK_INPUT_CAPS,
+    TASK_MAX_OUTPUT_TOKENS,
+    THREAD_COUNT_CHARS,
+    BudgetTask,
+)
 from app.context.models import Priority
+from app.context.ports import TokenEstimate
+from app.llm.contracts import ChatMessage, ModelWindow, TokenEstimator
+from app.llm.errors import LlmError
+from app.llm.gateway import LlmGateway
 
 type ItemAction = Literal["kept", "condensed", "elided", "dropped"]
 
@@ -23,6 +54,8 @@ class ContextMetaItem(BaseModel):
 
     item_id: str = Field(min_length=1)
     priority: Priority
+    # Kept and condensed items: the tokens of the text sent. Dropped and elided
+    # items: the tokens of the text removed.
     tokens: int = Field(ge=0)
     action: ItemAction
 
@@ -37,6 +70,78 @@ class ContextMeta(BaseModel):
     m: float = Field(ge=0, lt=1)
     input_budget: int = Field(ge=0)
     estimated_input_tokens: int = Field(ge=0)
-    estimator: Literal["litellm_local"]
+    # ``fake`` only in fake mode, which never loads LiteLLM (approved for REA-24).
+    estimator: TokenEstimator
     tokenizer_fallback: bool
     items: tuple[ContextMetaItem, ...]
+
+
+# --- The formula ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Budget:
+    """The D8 numbers of one call."""
+
+    task: BudgetTask
+    provider: str
+    W: int
+    R: int
+    m: float
+    input_budget: int
+
+
+def compute_budget(
+    *,
+    task: BudgetTask,
+    provider: str,
+    window: ModelWindow,
+    configured_max_input_tokens: int | None,
+) -> Budget:
+    """The D8 budget of ``task`` on a model with ``window``; see the module docstring.
+
+    An unknown task or provider is a programming error (``ValueError``).
+    """
+    if task not in TASK_INPUT_CAPS:
+        raise ValueError(f"no context budget for task {task!r}")
+    if provider not in SAFETY_MARGIN_PERCENT:
+        raise ValueError(f"no safety margin for provider {provider!r}")
+    w = window.max_input_tokens or configured_max_input_tokens
+    if w is None:
+        raise LlmError("the model's input window is unknown", code="context_window_unknown")
+    task_output = TASK_MAX_OUTPUT_TOKENS[task]
+    r = min(task_output, window.max_output_tokens or task_output)
+    percent = SAFETY_MARGIN_PERCENT[provider]
+    # floor((W - R) * (1 - m)) in integers: m is a whole percentage.
+    formula = (w - r) * (100 - percent) // 100
+    return Budget(
+        task=task,
+        provider=provider,
+        W=w,
+        R=r,
+        m=percent / 100,
+        input_budget=max(0, min(TASK_INPUT_CAPS[task], formula)),
+    )
+
+
+# --- Counting --------------------------------------------------------------------------
+
+
+class GatewayTokenCounter:
+    """The ``TokenCounter`` port over the session's gateway (D9, A3)."""
+
+    def __init__(self, gateway: LlmGateway) -> None:
+        self._gateway = gateway
+
+    async def count(self, *, model: str, messages: list[ChatMessage]) -> TokenEstimate:
+        if sum(len(message.content) for message in messages) > THREAD_COUNT_CHARS:
+            count = await asyncio.to_thread(
+                self._gateway.count_input_tokens, model=model, messages=messages
+            )
+        else:
+            count = self._gateway.count_input_tokens(model=model, messages=messages)
+        return TokenEstimate(
+            tokens=count.tokens,
+            estimator=count.estimator,
+            tokenizer_fallback=count.tokenizer_fallback,
+        )

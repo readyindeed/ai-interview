@@ -49,7 +49,10 @@ retries, records and pre-call refusals follow one set of rules.
 
 **Context fit (D16).** ``check_context_fit`` asks the adapter whether the
 request fits the model window before any call; it raises ``context_too_large``
-when it does not. Callers run it before ``stream``.
+when it does not. Callers run it before ``stream``. It stays the last safety
+net: the M03 context budget (``app.context.budget``) is the primary check, and
+reads ``count_input_tokens`` and ``model_window`` (M03 D8, D9, A3) for one of
+the session's models. Both are local: no provider call, no attempt record.
 
 ``create_gateway`` builds the gateway for a session from the settings:
 ``APP_LLM_ADAPTER=fake`` serves the provider with ``FakeLlmAdapter`` (D15),
@@ -84,12 +87,14 @@ from app.llm.contracts import (
     LlmStreamEvent,
     ModelConfig,
     ModelPricing,
+    ModelWindow,
     PromptRef,
     ProviderChunk,
     StreamEnd,
     StructuredOutput,
     Task,
     TextDelta,
+    TokenCount,
     Usage,
     UsageReport,
 )
@@ -224,6 +229,30 @@ class LlmGateway:
                 code="internal_error",
                 retryable=False,
             )
+
+    def _check_session_model(self, model: str) -> None:
+        config = self._model_config
+        if model not in (config.fast, config.balanced, config.quality):
+            raise LlmError(
+                "the model is not one of the session's models",
+                code="internal_error",
+                retryable=False,
+            )
+
+    def count_input_tokens(self, *, model: str, messages: list[ChatMessage]) -> TokenCount:
+        """The local estimate of ``messages``' input tokens for one of the session's models.
+
+        Synchronous and CPU-bound (it may load a tokenizer the first time);
+        ``app.context.budget.GatewayTokenCounter`` runs a large input in a thread.
+        Never a provider count endpoint (M03 D9).
+        """
+        self._check_session_model(model)
+        return self._adapter.count_tokens(model, messages)
+
+    def model_window(self, model: str) -> ModelWindow:
+        """One of the session's models' limits from the adapter's local table (M03 D8)."""
+        self._check_session_model(model)
+        return self._adapter.model_window(model)
 
     async def check_context_fit(self, request: LlmRequest) -> None:
         """Raises ``context_too_large`` when the adapter knows the request cannot fit.

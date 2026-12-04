@@ -9,11 +9,14 @@ from typing import Protocol
 
 from app.llm.contracts import (
     AdapterStreamEvent,
+    ChatMessage,
     LlmRequest,
     ModelPricing,
+    ModelWindow,
     StructuredOutput,
     StructuredResult,
     StructuredSupport,
+    TokenCount,
 )
 
 
@@ -76,4 +79,17 @@ class LlmAdapter(Protocol):
 
         Local only, no network. An unpriced model is never treated as free.
         """
+        ...
+
+    def count_tokens(self, model: str, messages: list[ChatMessage]) -> TokenCount:
+        """The estimated input tokens of ``messages`` for ``model`` (M03 D9).
+
+        Local only: never a provider count endpoint, which would send interview
+        data out. Synchronous and CPU-bound; the caller decides whether it runs
+        in a thread (``app.context.budget.GatewayTokenCounter``).
+        """
+        ...
+
+    def model_window(self, model: str) -> ModelWindow:
+        """``model``'s input and output limits from a local table (M03 D8); no network."""
         ...

@@ -53,6 +53,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.context.facts import FactOutput, StructuredFact, validate_facts
+from app.context.limits import TASK_MAX_OUTPUT_TOKENS
 from app.context.models import ContextPack
 from app.llm.contracts import ChatMessage, Correlation, PromptRef
 from app.llm.errors import ErrorCode, LlmError
@@ -67,7 +68,7 @@ type Render = Callable[[ContextPack], list[ChatMessage]]
 MAX_SUMMARY_CHARS = 1500
 MAX_FACTS = 20
 # A7: the summary call's output limit, and the output reserve of its budget (M03-T03).
-SUMMARY_MAX_OUTPUT_TOKENS = 2048
+SUMMARY_MAX_OUTPUT_TOKENS = TASK_MAX_OUTPUT_TOKENS["summary"]
 
 # A6: the retryable gateway failures that become ``phase_summary_failed``.
 _FAILED_FROM: frozenset[ErrorCode] = frozenset(

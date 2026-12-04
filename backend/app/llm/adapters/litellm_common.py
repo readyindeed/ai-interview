@@ -51,6 +51,7 @@ ensure_offline_env()
 
 import litellm  # noqa: E402  # only after the offline environment is set
 from litellm import exceptions as errors  # noqa: E402
+from litellm.utils import select_tokenizer  # noqa: E402
 
 from app.observability.logging import route_library_loggers  # noqa: E402
 
@@ -72,15 +73,18 @@ litellm.suppress_debug_info = True
 from app.llm.contracts import (  # noqa: E402
     AdapterStreamEvent,
     CapabilityStatus,
+    ChatMessage,
     FinishReason,
     LlmRequest,
     ModelPricing,
+    ModelWindow,
     ProviderChunk,
     StreamEnd,
     StructuredOutput,
     StructuredResult,
     StructuredSupport,
     TextDelta,
+    TokenCount,
     Usage,
     UsageReport,
 )
@@ -462,6 +466,63 @@ def fits_context(model: str, request: LlmRequest) -> bool | None:
             "the local token count for the context check failed", code="internal_error"
         ) from None
     return int(estimate) + request.max_output_tokens <= window
+
+
+# M03 D9: the only provider whose models LiteLLM counts with their own tiktoken
+# encoding by design. For any other provider tiktoken is LiteLLM's fallback.
+_TIKTOKEN_NATIVE_PROVIDERS = frozenset({"openai"})
+
+
+def count_message_tokens(model: str, messages: list[ChatMessage], *, provider: str) -> TokenCount:
+    """The local estimate of ``messages``' input tokens for ``model`` (M03 D9).
+
+    ``litellm.token_counter`` on the rendered messages, so role overhead is
+    counted. Never ``litellm.acount_tokens`` or a provider count endpoint: they
+    send interview data over the network. Offline mode keeps the tokenizer
+    local: LiteLLM uses only the tokenizers its wheel bundles and the verified
+    tiktoken cache (``app.llm.offline``), never a download.
+
+    ``tokenizer_fallback`` is true when LiteLLM picked its tiktoken encoding for
+    a model of another provider than OpenAI: it has no tokenizer for that model
+    (or could not load it), so the count is approximate. It is recorded, not an
+    error. ``select_tokenizer`` is the choice ``token_counter`` itself makes.
+
+    A failing count raises ``internal_error`` with the error type only in the
+    log: the message could quote request content.
+    """
+    try:
+        tokens = litellm.token_counter(
+            model=model, messages=[message.model_dump() for message in messages]
+        )
+        tokenizer = select_tokenizer(model)["type"]
+    except Exception as exc:
+        logger.error("token_count_failed", error_type=type(exc).__name__)
+        raise AdapterError("the local token count failed", code="internal_error") from None
+    fallback = tokenizer == "openai_tokenizer" and provider not in _TIKTOKEN_NATIVE_PROVIDERS
+    return TokenCount(tokens=int(tokens), estimator="litellm_local", tokenizer_fallback=fallback)
+
+
+def _limit(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return None
+    return value
+
+
+def model_window(model: str) -> ModelWindow:
+    """``max_input_tokens`` and ``max_output_tokens`` from LiteLLM's local model map (M03 D8).
+
+    No network. A model the map does not know, or a missing or unusable value,
+    is unknown (``None``), never a guessed default: the budget then falls back
+    to ``APP_<PROVIDER>_MAX_INPUT_TOKENS`` or fails with ``context_window_unknown``.
+    """
+    try:
+        info = litellm.get_model_info(model)
+    except Exception:
+        return ModelWindow()
+    return ModelWindow(
+        max_input_tokens=_limit(info.get("max_input_tokens")),
+        max_output_tokens=_limit(info.get("max_output_tokens")),
+    )
 
 
 def _price(value: Any) -> Decimal | None:
