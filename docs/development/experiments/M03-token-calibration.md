@@ -190,9 +190,14 @@ Keys came from the local `.env` and were never printed or stored. The results fi
     `output_tokens = 0`, the undated model name;
   - response: no usage.
 - None of it is a measurement, and it is not used above.
-- Cost: **unknown**. LiteLLM's source says the provider bills the prompt it processed even with this 400.
-  At LiteLLM's local price, that would be about $0.050 for the 66,773 estimated input tokens. This is an
-  estimate, not a measurement.
+- Cost: **at most about $0.009**, probably close to zero.
+  - LiteLLM's source says the provider bills the prompt it processed even with this 400. At LiteLLM's local
+    price, a fully billed prompt would be about $0.050 for the 66,773 estimated input tokens.
+  - The OpenAI usage dashboard shows **$0.03** for 2026-12-04, read by the developer and rounded to cents.
+    It assumes no other OpenAI use that day.
+  - Run 2 accounts for $0.0262 of that, which leaves at most about $0.009 (if $0.03 is $0.035 rounded) for
+    run 1.
+  - So these 400s were not billed at the full prompt price.
 
 ### Total cost
 
@@ -200,8 +205,8 @@ Keys came from the local `.env` and were never printed or stored. The results fi
 |---|---|---|
 | Baseten, run 1 | 9 | $0.0189 (measured usage × local price) |
 | OpenAI, run 2 | 9 | $0.0262 (measured usage × local price) |
-| OpenAI, run 1 | 9 | unknown; about $0.050 if the prompt was billed (estimate) |
-| **Total** | 27 | $0.0451 known, plus run 1's unknown part |
+| OpenAI, run 1 | 9 | at most about $0.009 (dashboard day total minus run 2) |
+| **Total** | 27 | about $0.049: OpenAI $0.03 (dashboard, day total) + Baseten $0.0189 |
 
 ## Recommendation (needs approval to change D8)
 
