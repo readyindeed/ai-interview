@@ -149,8 +149,9 @@ produced at least one output token and reports it (with `include_usage` also in 
 provider usage, is not a measurement. The gateway then fails the attempt with the existing code,
 `decision_truncated` or `response_truncated` (retryable): the answer did stop at the output limit.
 The adapter logs `llm_output_limit_synthesized` (model, `stream`, no content) to name the cause.
-Usage and cost are unknown, never the local count: the REA-36 run showed these 400s were not
-billed at the full prompt price. A loopback guard test fails if a LiteLLM upgrade changes this.
+Usage and cost are unknown, never the local count. In the one REA-36 run these 400s were not
+billed at the full prompt price (a cents-rounded dashboard reading), so the local count would
+overstate them. A loopback guard test fails if a LiteLLM upgrade changes this.
 
 ## Usage and model, as the provider reported them (D13)
 

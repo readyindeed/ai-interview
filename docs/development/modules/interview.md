@@ -1,4 +1,4 @@
-# Interview module specification (M02)
+# Interview module specification (M02, with the M03 context)
 
 **Status: approved by the developer on 2026-11-30 (REA-16).** Every proposal and open question below
 was decided the same day (§13). T02 (REA-17) may start from this document. A later change to it
@@ -15,6 +15,11 @@ Anything that was **not** in the decisions document is marked **Pn** or **Qn** a
 [§13](#13-proposals-and-open-questions) with its decision. All of them were decided on 2026-11-30 and
 recorded in the decisions document.
 
+M03 (context management) changed what each call sees, not the contracts above. Where M03 touches
+this module, this document says so and points to the
+[M03 Technical Decisions](https://linear.app/ready-indeed/document/m03-technical-decisions-6df067bdd48b)
+(cited as M03 Dn / An) and to the [context module specification](context.md).
+
 Names follow M01 where they overlap: `client_turn_id`, `state_version`, and the turn statuses
 `running | completed | failed | cancelled`. There is no `pending`, `succeeded` or `canceled`.
 
@@ -30,6 +35,10 @@ Names follow M01 where they overlap: `client_turn_id`, `state_version`, and the 
 | Per-turn graph, prompts | `backend/app/interview/workflow/`, `backend/app/prompts/` (T03) |
 | Commit, concurrency, events | `backend/app/interview/` (T04) |
 | Checklists, limits, phase hints in content | `backend/app/content/schemas.py`, `content/scenarios/<id>/` (**done in REA-16**, §5) |
+| Information policies (what each call sees) | `backend/app/interview/context_policy.py` (M03-T01, REA-18) |
+| Lazy phase summaries: trigger and input selection | `backend/app/interview/phase_summaries.py` (M03-T02, REA-20) |
+| Decision and response packs, budgets, evidence ids | `backend/app/interview/workflow/packing.py` (M03-T04, REA-31) |
+| Context mechanisms (packs, budget, compression, summaries, facts) | `backend/app/context/`, see [context.md](context.md) (M03) |
 
 `interview/domain/` is pure Python and Pydantic: no LangGraph, LangChain, LiteLLM, database or
 clock. Time is passed in as an argument.
@@ -497,7 +506,7 @@ the M01 `TurnEvent` union. M01 events are unchanged except `turn_completed`.
 | `decision_started` | `{}` | before the decision call |
 | `response_started` | `{}` | before the first `message_delta` |
 | `message_delta` | `text` (M01) | while the response streams |
-| `usage_updated` | `call`, `session_totals` (M01, T06: sums of known values plus `incomplete`) | after the calls (P11) |
+| `usage_updated` | `call`, `session_totals` (M01, T06: sums of known values plus `incomplete`) | after the calls (P11); from M03 also for the phase summary call |
 | `phase_changed` | `from`, `to`, `exit_reason`, `unmet_count` | after commit, only when the phase changed |
 | `session_state` | `SessionStateView` | after commit, every completed turn |
 | `turn_completed` | `assistant_message_id`, **`state_version`** | terminal, success |
@@ -520,8 +529,9 @@ turn_started → decision_started? → response_started? → message_delta* → 
 - `phase_changed` and `session_state` come only after the commit transaction has returned, and never
   on a failed or cancelled turn.
 - `usage_updated` (P11, approved 2026-11-30; D11 does not place it): usage of every call in the turn
-  (decision and response) is sent after the response stream ends, or before `error`, as in M01. On a
-  decision failure that is before `response_started` would have come.
+  (decision and response, and from M03 the phase summary call) is sent after the response stream
+  ends, or before `error`, as in M01. On a decision failure that is before `response_started` would
+  have come.
 - The decision, the assessment note, the response brief and the prompts are never streamed.
 - New error codes in `error.code`: `decision_invalid` (retryable), `model_capability_missing` (not
   retryable, D9) and `state_conflict` (retryable, D7). REA-122 (approved 2026-12-03) adds
@@ -531,6 +541,16 @@ turn_started → decision_started? → response_started? → message_delta* → 
   after `stream_interrupted`, the part of the reply the user saw is not stored; Retry is by hand. `state_conflict` has `user_action = retry`
   (approved 2026-12-02, REA-23): if the session really was paused or finished meanwhile, the retry
   answers 409 `session_paused` or `session_completed`.
+- M03 adds four codes (M03 D14, A6; `ERROR_TABLE` in `backend/app/llm/errors.py`):
+  `context_budget_exceeded` (not retryable, `edit_input`): the essential context does not fit the
+  call's budget even after compression; `context_window_unknown` (not retryable, `none`): neither
+  LiteLLM's model map nor `APP_<PROVIDER>_MAX_INPUT_TOKENS` gives the model's window;
+  `phase_summary_failed` (retryable): a retryable provider or transport failure of the summary call;
+  `phase_summary_invalid` (retryable): the summary did not match its schema. Every other gateway code
+  of a summary call passes through unchanged, so `decision_refused`, `content_policy` and
+  `decision_truncated` can also come from the summary (approved for REA-20). In all of them the
+  candidate input is kept for retry and nothing of the turn is committed. REA-127 tracks the case
+  where `context_budget_exceeded` comes from earlier-phase data that no input edit can shrink.
 - `EventSequencer` enforces the order (REA-23): `phase_changed`, `session_state` and `turn_completed`
   are refused until the runner marks the commit, `error` is refused after it, and no event follows
   a terminal event.
@@ -634,6 +654,23 @@ D6 and D7 are not repeated here. In short:
   same object. `run_turn(..., outcome=...)` lets the eval runner read the decision and the guard
   result of a turn that failed later; the API passes no `outcome`, so a failed turn still stores
   nothing (D6).
+- Turn order with the M03 context (M03 D5, REA-31; `workflow/packing.py`):
+  1. Tx1 stores the candidate message (`service.begin_turn`).
+  2. `assemble_context` reads the turn's inputs and runs `ensure_phase_summaries`. It makes the
+     summary of every completed phase that has none, in phase order: normally one call, on the first
+     turn of a new phase, and no call otherwise. No transaction is open during the call. Each summary
+     row is written in its own transaction and is reused by a retried turn. This runs before
+     `decision_started`, so a summary failure ends the stream with `turn_started → usage_updated* → error`.
+  3. `decide` sends `decision_started`, then builds the decision pack (`DECISION_POLICY`), fits it to
+     the decision budget and makes the decision call. The guard's valid evidence ids are the
+     `<candidate_message>` ids of that pack as sent (M03 A5).
+  4. `respond` builds the response pack (`RESPONSE_POLICY`) with the approved action, fits it and
+     streams the reply. The response pack is fitted after the decision call, so a response budget
+     failure comes after the decision was paid for.
+  5. `commit` as above. Summary rows are not part of the commit: they stay even if the turn fails
+     later.
+  Packs hold only current-phase messages, plus earlier phases as summaries and facts. REA-125 tracks
+  the advancing turn's reply, which opens the new phase but carries the old phase's tag.
 
 ## 13. Proposals and open questions
 
