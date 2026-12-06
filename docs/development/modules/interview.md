@@ -623,6 +623,12 @@ session codes, `turn_in_progress` when any turn of the session runs, `turn_alrea
 the turn is completed, and `turn_not_retryable` when it is not the session's latest failed or
 cancelled turn.
 
+M04 (REA-68, D10) adds `canvas_out_of_sync` (409, with the draft's `ETag`) for a new turn whose
+optional `canvas_version` is not the canvas draft's version. It comes last: the session codes, the
+duplicate codes of the same `client_turn_id` (`idempotency_conflict` first), another running turn,
+then `canvas_out_of_sync`. A retry has no canvas check: it reuses the turn's frozen revision
+(canvas module spec §8).
+
 Resuming a session that is not paused answers 409 `state_conflict` (Q7/P13, approved 2026-11-30; D12
 has no code for it). The client's view is stale, and the fix is the same: refetch the state.
 

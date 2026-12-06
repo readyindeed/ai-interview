@@ -8,6 +8,7 @@ import pytest
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.canvas.evidence import CanvasEvidenceError, CanvasEvidenceRef, validate_canvas_evidence
 from app.canvas.repository import (
     EMPTY_GRAPH,
     EMPTY_LAYOUT,
@@ -169,3 +170,31 @@ async def test_concurrent_freezes_of_one_session_make_one_revision(
     results = await asyncio.gather(*(_freeze(sessionmaker, session_id) for _ in range(3)))
     assert len({r.revision_id for r in results}) == 1
     assert sorted(r.reused for r in results) == [False, True, True]
+
+
+async def test_evidence_is_validated_against_the_stored_revision_of_the_session(
+    sessionmaker: Sessionmaker, session_id: uuid.UUID
+) -> None:
+    """D13 over the database: ``get_revision`` filters by session (REA-68)."""
+    await _save(sessionmaker, session_id, GRAPH, {"nodes": {}, "edges": {}})
+    frozen = await _freeze(sessionmaker, session_id)
+    other_session = uuid.uuid4()
+    async with sessionmaker() as db, db.begin():
+        await db.execute(text(SESSION_INSERT), {"id": other_session})
+
+    def ref(**ids: object) -> CanvasEvidenceRef:
+        return CanvasEvidenceRef.model_validate(
+            {"kind": "canvas_revision", "revision_id": str(frozen.revision_id), **ids}
+        )
+
+    async with sessionmaker() as db:
+        revision = await validate_canvas_evidence(db, session_id, ref(node_ids=["n1"]))
+        assert revision.id == frozen.revision_id
+        for owner, reference, code in [
+            (other_session, ref(), "revision_not_in_session"),
+            (session_id, ref(node_ids=["n2"]), "unknown_node_id"),
+            (session_id, ref(edge_ids=["e1"]), "unknown_edge_id"),
+        ]:
+            with pytest.raises(CanvasEvidenceError) as caught:
+                await validate_canvas_evidence(db, owner, reference)
+            assert caught.value.code == code
