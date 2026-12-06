@@ -69,7 +69,11 @@ The decision and response policies are at `@2` since REA-125 (M03 A15, below).
 
 Rules:
 
-* **No reference design.** It is never an input. Canary tests check every policy and phase.
+* **No reference design.** It is never an input. Canary tests check every policy and phase. Since
+  M03 A17 (REA-129) the turn workflow, the policies and the guards hold a `TurnProjection`
+  (`app.content.projection`) instead of the full `ScenarioSnapshot`: it has no rubric and no
+  reference design, so mypy refuses code that reaches them. `tests/unit/test_turn_projection.py`
+  keeps the full snapshot out of those types and modules.
 * **Current-phase messages** are the messages of completed turns whose `phase_at_start` is the current
   phase, plus this turn's candidate message (P0). They start with the **reply that opened the phase**
   (M03 A15, REA-125): the advancing turn's reply asks the new phase's opening question, but its turn

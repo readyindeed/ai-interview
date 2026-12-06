@@ -29,6 +29,7 @@ import structlog
 from pydantic import ValidationError
 from sqlalchemy import case, func, select
 
+from app.content.projection import TurnProjection
 from app.context.summaries import (
     LlmSummarizer,
     PhaseSummaryContent,
@@ -90,7 +91,8 @@ async def ensure_phase_summaries(
     if not missing:
         return tuple(plan.stored[phase] for phase in plan.completed)
 
-    snapshot = await load_snapshot(sessionmaker, session_id)
+    # The summary sees the turn's view, never the reference design (M03 A17).
+    scenario = TurnProjection.from_snapshot(await load_snapshot(sessionmaker, session_id))
     prompt_ref = summary_prompt_ref()
     summarizer = LlmSummarizer(
         gateway, render=render_pack, prompt_ref=prompt_ref, correlation=correlation, trace=trace
@@ -106,7 +108,7 @@ async def ensure_phase_summaries(
             continue
         earlier = [summaries[p] for p in plan.completed if p in summaries and _before(p, phase)]
         pack = summary_pack(
-            snapshot=snapshot,
+            scenario=scenario,
             phase=phase,
             messages=messages,
             facts=[fact for summary in earlier for fact in summary.content.facts],

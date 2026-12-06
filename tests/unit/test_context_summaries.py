@@ -17,7 +17,7 @@ import structlog
 from pydantic import ValidationError
 
 from app.content.loader import CONTENT_DIR, load_catalog
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import ScenarioSnapshot, TurnProjection
 from app.content.prompts import default_registry
 from app.context.budget import ContextMeta
 from app.context.facts import StructuredFact
@@ -41,6 +41,8 @@ from app.llm.structured import strict_json_schema
 from tests.content_fixtures import SCENARIO_ID
 
 SNAPSHOT = ScenarioSnapshot.from_scenario(load_catalog(CONTENT_DIR).get(SCENARIO_ID))  # type: ignore[arg-type]
+# The turn's view (M03 A17): what the packs get. SNAPSHOT stays for leak checks.
+SCENARIO = TurnProjection.from_snapshot(SNAPSHOT)
 MODELS = ModelConfig(fast="fast-model", balanced="balanced-model", quality="quality-model")
 SESSION = uuid.UUID(int=99)
 TURN = uuid.UUID(int=98)
@@ -65,7 +67,7 @@ EARLIER_FACT = StructuredFact(
 
 
 def pack(facts: tuple[StructuredFact, ...] = (EARLIER_FACT,)) -> ContextPack:
-    return summary_pack(snapshot=SNAPSHOT, phase=PHASE, messages=MESSAGES, facts=facts)
+    return summary_pack(scenario=SCENARIO, phase=PHASE, messages=MESSAGES, facts=facts)
 
 
 def answer(*facts: dict[str, Any], text: str = "The candidate sized the system.") -> str:

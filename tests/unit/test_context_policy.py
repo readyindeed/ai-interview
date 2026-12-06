@@ -12,7 +12,7 @@ from datetime import UTC, datetime
 import pytest
 
 from app.content.loader import CANARY_PATTERN, CONTENT_DIR, load_catalog
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import ScenarioSnapshot, TurnProjection
 from app.content.prompts import default_registry
 from app.context.facts import StructuredFact
 from app.context.models import ContextItem, ContextPack, Priority
@@ -42,6 +42,8 @@ from tests.content_fixtures import SCENARIO_ID
 
 NOW = datetime(2026, 12, 4, 12, 0, tzinfo=UTC)
 SNAPSHOT = ScenarioSnapshot.from_scenario(load_catalog(CONTENT_DIR).get(SCENARIO_ID))  # type: ignore[arg-type]
+# The turn's view (M03 A17): what the packs get. SNAPSHOT stays for leak checks.
+SCENARIO = TurnProjection.from_snapshot(SNAPSHOT)
 PHASES = list(INTERVIEW_PHASE_ORDER)
 
 # --- D4, written out ------------------------------------------------------------------
@@ -124,7 +126,7 @@ def turn_context(phase: Phase, transcript: list[TranscriptEntry] | None = None) 
         session_id=uuid.uuid4(),
         turn_id=uuid.uuid4(),
         candidate_message_id=transcript[-1].message_id,
-        snapshot=SNAPSHOT,
+        scenario=SCENARIO,
         current_phase=phase.value,
         phase_turn_count=1,
         phase_active_ms=0,
@@ -195,7 +197,7 @@ def packs_of(phase: Phase) -> dict[str, ContextPack]:
     }
     if previous is not None:
         packs["summary"] = summary_pack(
-            snapshot=SNAPSHOT,
+            scenario=SCENARIO,
             phase=previous,
             messages=[e for e in ctx.transcript if e.phase == previous.value],
             facts=[f for s in summaries[:-1] for f in s.content.facts],
@@ -426,7 +428,7 @@ def _all_packs() -> list[tuple[str, ContextPack]]:
             (
                 f"summary/{phase}",
                 summary_pack(
-                    snapshot=SNAPSHOT,
+                    scenario=SCENARIO,
                     phase=phase,
                     messages=ctx.phase_messages(),
                     facts=[f for s in summaries for f in s.content.facts],

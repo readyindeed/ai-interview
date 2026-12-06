@@ -68,7 +68,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import TurnProjection
 from app.content.prompts import PromptSource, default_registry
 from app.context.facts import StructuredFact
 from app.context.models import ContextItem, ContextPack, Priority, Role
@@ -235,7 +235,7 @@ def response_phase_for(current: Phase, approved: ApprovedAction) -> tuple[Phase,
 
 
 def checklist_text(context: TurnContext) -> str:
-    config = context.snapshot.scenario.phases.for_phase(content_phase(context.phase))
+    config = context.scenario.phases.for_phase(content_phase(context.phase))
     lines = []
     for item in config.checklist:
         need = "required" if item.required else "optional"
@@ -271,10 +271,10 @@ def _template_offers(source: PromptSource) -> list[Offer]:
     return offers
 
 
-def _problem_offers(snapshot: ScenarioSnapshot) -> list[Offer]:
+def _problem_offers(scenario: TurnProjection) -> list[Offer]:
     return [
-        Offer("problem", "scenario_title", "system", snapshot.scenario.title, trusted=True),
-        Offer("problem", "problem", "system", snapshot.problem_markdown.strip(), trusted=True),
+        Offer("problem", "scenario_title", "system", scenario.title, trusted=True),
+        Offer("problem", "problem", "system", scenario.problem_markdown.strip(), trusted=True),
     ]
 
 
@@ -316,9 +316,9 @@ def _turn_offers(
     phase = context.phase
     ordered = sorted(summaries, key=lambda s: INTERVIEW_PHASE_ORDER.index(s.phase))
     offers = [
-        *_problem_offers(context.snapshot),
+        *_problem_offers(context.scenario),
         Offer(
-            "knowledge", "knowledge", "system", context.snapshot.knowledge_markdown.strip(), True
+            "knowledge", "knowledge", "system", context.scenario.knowledge_markdown.strip(), True
         ),
         Offer("phase_progress", "phase_title", "system", PHASE_TITLES[phase], True),
         Offer("phase_progress", "turn_number", "system", str(context.phase_turn_count + 1), True),
@@ -413,7 +413,7 @@ def response_pack(
 
 def summary_pack(
     *,
-    snapshot: ScenarioSnapshot,
+    scenario: TurnProjection,
     phase: Phase,
     messages: Sequence[TranscriptEntry],
     facts: Sequence[StructuredFact] = (),
@@ -430,7 +430,7 @@ def summary_pack(
     offers = [
         *_template_offers(default_registry().source("summary")),
         Offer("completed_phase_transcript", "phase_title", "system", PHASE_TITLES[phase], True),
-        *_problem_offers(snapshot),
+        *_problem_offers(scenario),
         *_facts_offers(facts),
         *_message_offers(messages, "completed_phase_transcript"),
     ]

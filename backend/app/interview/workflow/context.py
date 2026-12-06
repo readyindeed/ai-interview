@@ -18,7 +18,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Protocol
 
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import TurnProjection
 from app.context.summaries import PhaseSummaryContent
 from app.interview.domain.guards import GuardState
 from app.interview.domain.phases import Phase, PhaseLimits, phase_limits
@@ -39,7 +39,8 @@ class TurnContext:
     session_id: uuid.UUID
     turn_id: uuid.UUID
     candidate_message_id: uuid.UUID
-    snapshot: ScenarioSnapshot
+    # The scenario as the turn may see it: no rubric, no reference design (M03 A17).
+    scenario: TurnProjection
     phase: Phase
     phase_turn_count: int
     limits: PhaseLimits
@@ -88,13 +89,13 @@ def build_turn_context(inputs: TurnInputs, *, now: datetime) -> TurnContext:
     """``inputs`` as a ``TurnContext``. Raises ``ValueError`` for a completed
     session, which takes no turns (it has no phase limits)."""
     phase = Phase(inputs.current_phase)
-    limits = phase_limits(inputs.snapshot.scenario.phases, phase)
+    limits = phase_limits(inputs.scenario.phases, phase)
     elapsed_s = active_ms(inputs.phase_active_ms, inputs.active_since, now) // 1000
     return TurnContext(
         session_id=inputs.session_id,
         turn_id=inputs.turn_id,
         candidate_message_id=inputs.candidate_message_id,
-        snapshot=inputs.snapshot,
+        scenario=inputs.scenario,
         phase=phase,
         phase_turn_count=inputs.phase_turn_count,
         limits=limits,

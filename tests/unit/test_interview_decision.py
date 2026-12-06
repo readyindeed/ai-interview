@@ -15,7 +15,7 @@ from app.interview.domain.decision import (
 from app.interview.domain.guards import GuardState, guard
 from app.interview.domain.phases import Phase
 from app.interview.domain.state import DomainState
-from tests.interview_domain_fixtures import decision, snapshot, update
+from tests.interview_domain_fixtures import decision, turn_scenario, update
 
 FIELDS = {
     "intent",
@@ -152,7 +152,7 @@ def test_approved_action_fields() -> None:
 def test_the_turn_decision_record_round_trips_through_json() -> None:
     """``turns.decision`` (D6, REA-23): stored as JSON, read back as the same
     record, the phase strings becoming ``Phase`` values again."""
-    snap = snapshot()
+    snap = turn_scenario()
     proposed = decision(intent="move_on_request", proposed_action="advance_phase")
     state = GuardState(
         current_phase=Phase.PROBLEM_INTRODUCTION,
