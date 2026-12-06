@@ -1,0 +1,211 @@
+# Context module specification (M03, as built)
+
+**Status: describes the code on `main` after M03 (REA-18, REA-20, REA-24, REA-31, REA-36, REA-123,
+REA-124).** Written in the M03 milestone-end review (REA-128) from the merged code and the approved
+decisions. It adds no new decision.
+
+The rules come from the
+[M03 Technical Decisions](https://linear.app/ready-indeed/document/m03-technical-decisions-6df067bdd48b),
+cited as D1–D15 and A1–A14. Decisions approved on the issues are recorded there too, in the section
+"Recorded after the M03 review". If this document and the decisions document disagree, the decisions
+document wins, and the difference is a bug in this document. The module docstrings carry the details;
+this page is the map.
+
+## 1. Where things live
+
+| Concern | Module |
+|---|---|
+| `ContextItem`, `ContextPack`, `Priority` (P0–P5) | `backend/app/context/models.py` |
+| `TokenCounter`, `Summarizer` ports | `backend/app/context/ports.py` |
+| All budget numbers (D8, D10, A7, A14) | `backend/app/context/limits.py` |
+| Budget formula, `ContextMeta`, `GatewayTokenCounter` | `backend/app/context/budget.py` |
+| Compression order, `fit_pack`, `fit_for_gateway` | `backend/app/context/compression.py` |
+| Summary call, stored row, idempotent insert | `backend/app/context/summaries.py` |
+| Fact validation | `backend/app/context/facts.py` |
+| The one escaping helper for untrusted text (A1) | `backend/app/context/untrusted.py` |
+| LiteLLM token count (A3) | `backend/app/llm/adapters/litellm_common.py` |
+| Policies: `DECISION_POLICY`, `RESPONSE_POLICY`, `SUMMARY_POLICY` | `backend/app/interview/context_policy.py` |
+| Summary trigger and input selection | `backend/app/interview/phase_summaries.py` |
+| Decision and response packs in a turn | `backend/app/interview/workflow/packing.py` |
+| Rendering a pack into chat messages (LangChain) | `backend/app/interview/workflow/prompts.py` (`render_pack`) |
+| Prompt manifest and lock | `backend/app/prompts/manifest.yaml`, `lock.json`; code in `backend/app/content/prompts.py` |
+
+Boundaries, each enforced by a test:
+
+* `context` never imports `interview` (`tests/unit/test_context_boundary.py`).
+* Only `app.llm.adapters.litellm_common` imports LiteLLM (`tests/unit/test_llm_boundary.py`).
+* LangChain stays in `app.interview.workflow` and `app.llm`. That is why the summary call gets
+  `render_pack` passed in.
+
+`context` provides mechanisms; the interview workflow owns the policies (D1). The report policy (M06)
+will live in `reports/`.
+
+## 2. Packs and policies (D4, D10, A1, A8)
+
+A `ContextPack` is everything one call may see: an ordered tuple of `ContextItem`. Each item has:
+
+* `priority`: how essential it is (D10);
+* `role`: `system`, `user` or `assistant`;
+* `trusted`: whether it is the app's own text or data the model must not follow;
+* `source`: the D4 input it came from.
+
+Nothing outside the pack reaches the model.
+
+A policy is the list of inputs a task takes, each with its priority. It also has a version
+(`decision-context@1`, `response-context@1`, `summary-context@1`), which `context_meta` records.
+
+| Input | Decision | Response | Summary |
+|---|---|---|---|
+| Shared rules, task and phase instructions | P0 | P0 | P0 |
+| Coverage checklist, phase progress | P0 | | |
+| `knowledge.md` (whole file, A8) | P1 | | |
+| Problem statement | P0 | P0 | P0 |
+| Structured facts of earlier phases | P0 | P0 | P0 |
+| Earlier-phase summaries | P3 | P3 | |
+| Current-phase messages | P2 | P2 | |
+| Raw transcript of the phase being summarized | | | P0 |
+| Approved action, response brief, hint text, response phase (A10) | | P0 | |
+
+Rules:
+
+* **No reference design.** It is never an input. Canary tests check every policy and phase.
+* **Current-phase messages** are the messages of completed turns whose `phase_at_start` is the current
+  phase, plus this turn's candidate message (P0). REA-125 tracks the opening question of a new phase,
+  which carries the previous phase's tag and is therefore missing.
+* **Untrusted inputs.** Candidate messages, the response brief, summaries and facts are untrusted.
+  They are escaped by `escape_untrusted_text` and placed in delimiting elements: `<candidate_message
+  id="…">`, `<response_brief>`, `<phase_summary phase="…">` and `<structured_facts>`. The summary
+  prompt is the exception: `summary@1` puts earlier facts under a heading, escaped but without an
+  element (REA-128, minor finding).
+* **One session only.** Every query is filtered by `session_id`; there is no cross-session memory.
+
+## 3. Budget (D8, D9, A3, A7, A14)
+
+```
+input_budget = min(task_cap, floor((W − R) × (1 − m)))
+```
+
+| Value | Source |
+|---|---|
+| `W` | `max_input_tokens` from LiteLLM's local model map; else `APP_<PROVIDER>_MAX_INPUT_TOKENS`; else `context_window_unknown`. A setting never overrides a known window. |
+| `R` | min(the `max_output_tokens` the call sends, the model's `max_output_tokens`). Decision 1024, response 1024, summary 2048 (`TASK_MAX_OUTPUT_TOKENS`). The call and the budget read the same constant (A7). |
+| `m` | `openai` 15%, `baseten` 20%, `anthropic` 20%, `gemini` 20% (`SAFETY_MARGIN_PERCENT`, A14). Whole percentages, so the arithmetic is integer. |
+| task cap | decision 24,000, response 12,000, summary 32,000 (`TASK_INPUT_CAPS`). Confirming them is still open (REA-127). |
+
+For today's default models the task caps bind long before the margin. The margins come from the
+REA-36 calibration (`docs/development/experiments/M03-token-calibration.md`).
+
+**Counting.**
+
+* Counting is local only: LiteLLM's `token_counter`, never a provider count endpoint (D9).
+* Text over 50,000 characters is counted in `asyncio.to_thread`.
+* Fake mode never loads LiteLLM. It estimates `ceil(chars / 4)` + 4 per message, records
+  `estimator = "fake"`, and assumes a 128,000 / 16,384 window (approved for REA-24).
+* `tokenizer_fallback` is recorded. For `openai` it is always `false`, although LiteLLM counts
+  `gpt-5.4-mini` with its default `cl100k_base`. This differs from the D9 wording; see REA-128.
+
+The M01 pre-call check (`context_too_large`) stays as the gateway's last safety net (A3). The summary
+call does not run it.
+
+## 4. Compression (D10, A5)
+
+`fit_pack` measures the rendered pack. While the pack is over budget, it takes the next step and
+measures again:
+
+1. **P5** (hints not in use): drop all.
+2. **P4** (other phases' knowledge): drop all. It is empty in practice (A8); fixtures test it.
+3. **P3** (earlier-phase summaries): cut each to its first 300 characters. The facts are a separate P0
+   item and are not lost.
+4. **P2** (current-phase messages): keep the last 8 verbatim. The count includes the current candidate
+   message. Older P2 messages are replaced by one `[n earlier messages elided]` marker.
+
+How the steps behave:
+
+* Each step handles a whole priority level and is skipped when it has nothing to do. The pack stops
+  at the first fit (approved for REA-24).
+* P0 and P1 are never compressed, and a P0 message is never elided.
+* Condensed summaries are never dropped.
+* If the pack still does not fit after step 4, the call fails with `context_budget_exceeded`.
+* The marker is a trusted `assistant` item, never a `<candidate_message>`. So an elided message is not
+  valid coverage evidence for that turn (A5).
+
+Every summary pack item is P0. A summary pack is therefore sent whole or fails.
+
+## 5. Phase summaries and facts (D5, D6, D7, A4, A6, A9)
+
+* **When.** Lazily, at the start of the first turn after a committed phase transition, before the
+  decision call (`interview/phase_summaries.py`). Every completed phase without a summary gets one,
+  in phase order.
+* **Input.** The messages of the phase's completed turns, plus the problem, the rules and the earlier
+  phases' facts. Failed and cancelled turns are excluded (A4). Never an earlier summary.
+* **Call.** Task `summary`, profile Fast, the session's provider, structured output. A missing
+  capability is a controlled error, never a silent downgrade. The prompt is `summary@1` =
+  `shared/rules.v2.md` + `summary/phase_summary.v1.md`.
+* **Output.** `{schema_version: 1, summary_text ≤ 1500 chars, facts[≤ 20]}`.
+  * Each fact has a `kind`, a `statement` of at most 300 characters, a `value` (number, string or null;
+    approved for REA-20) and `evidence_message_ids`.
+  * Evidence must be candidate messages the call saw. Other ids are removed. A fact left with none is
+    dropped and counted (`facts_dropped`).
+  * Facts are context, never report evidence.
+* **Storage.** One `phase_summaries` row per `(session_id, phase)`, in its own transaction, with no
+  transaction open during the call. The insert is idempotent, and a retried turn reuses the row. The
+  original messages are only read.
+* **Errors (A6, approved for REA-20).**
+  * `decision_invalid` becomes `phase_summary_invalid`.
+  * Retryable provider and transport codes become `phase_summary_failed`.
+  * Every other code passes through unchanged, including `decision_refused`, `content_policy`,
+    `decision_truncated` and the non-retryable key and quota codes.
+  * The gateway's own code stays in `llm_calls`.
+  * There is no repair call and no fallback.
+* **Fake mode.** A script book or the demo adapter plays a fixed demo summary with no facts. Strict
+  scripts play summaries in order (approved for REA-31).
+
+## 6. Prompts and versions (D2, A2)
+
+* Every file under `backend/app/prompts/` is in `lock.json`: its sha256 (`\r\n` normalised) and the
+  task version it belongs to.
+* `manifest.yaml` maps each task to an integer version and its ordered parts. Current versions:
+  `shared@3`, `decision@3`, `response@3`, `summary@1`, `baseline_response@1`.
+* A changed file without a version bump fails the check. An invalid manifest stops startup with
+  `prompt_manifest_invalid`.
+* Commands: `uv run python -m app.content.prompts` checks; add `--write-lock` after a bump.
+* Every `llm_calls` row records `prompt_id`, `prompt_version` (`<task>@<N>`) and `prompt_sha256`. The
+  digest covers the joined, stripped template the call used, before variables are filled, so it
+  differs per phase (approved for REA-18).
+* The eval judge's prompt (`evals/judges/`) stays outside this root.
+* The workflow version is `decision-first@3`.
+
+## 7. Telemetry (D13, A13)
+
+* **`context_meta`.** Every summary, decision and response `llm_calls` row stores it. It holds
+  `policy_version`, `W`, `R`, `m`, `input_budget`, `estimated_input_tokens`, `estimator`,
+  `tokenizer_fallback`, and per item `{item_id, priority, tokens, action}`.
+  * The item tokens are counted on raw content, so they do not add up to the total.
+  * `estimate_error_ratio` is filled once actual usage is known, else null.
+  * When LiteLLM made up the usage of a GPT-5 output-limit 400, usage, cost and model are unknown, and
+    the ratio is null (A13).
+* **Log events.** `context_assembled`, `context_compressed`, `phase_summary_created` (`facts_kept`,
+  `facts_dropped`) and `turn_node_finished` (node timings). They carry counts only, never content.
+  Their keys avoid the word `token` (`estimated_input`, `fallback_encoding`), because the M00
+  redaction masks such keys.
+* **Correlation.** Calls carry the session, turn, request and attempt ids. The `execution_id` exists
+  only on debug traces (REA-46).
+
+## 8. Error codes (D14)
+
+| Code | Retryable | User action | When |
+|---|---|---|---|
+| `context_budget_exceeded` | no | `edit_input` | Essential context does not fit after compression |
+| `context_window_unknown` | no | `none` | No window from LiteLLM or settings |
+| `phase_summary_failed` | yes | `retry` | Retryable provider or transport failure of the summary call |
+| `phase_summary_invalid` | yes | `retry` | Summary output failed its schema |
+
+`prompt_manifest_invalid` is a startup failure, not a turn error. REA-127 tracks the case where
+`context_budget_exceeded` comes from earlier-phase data, which `edit_input` cannot fix.
+
+## 9. Related
+
+* Opt-in debug traces (D11, D12, REA-46/REA-50) live in `backend/app/observability/debug_traces.py`.
+  They record `context_assembly` among other kinds, change no behaviour and add no calls.
+* Open follow-ups from the M03 review: REA-125 (opening question of a new phase), REA-126 (full-history
+  baseline for the retention experiment) and REA-127 (caps vs never-compressed context).

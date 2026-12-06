@@ -4,7 +4,8 @@ Task: [REA-36 · M03-T08](https://linear.app/ready-indeed/issue/REA-36/m03-t08-s
 Decisions: M03 Technical Decisions D8, D9, D13 and amendment A12. Run on 2026-12-04.
 
 **Status: recommendation only.** The spike recommends safety margins. Changing `SAFETY_MARGIN_PERCENT` in
-`backend/app/context/limits.py` needs human approval (D8). No app code changed in this task.
+`backend/app/context/limits.py` needs human approval (D8). No app code changed in this task; the
+follow-ups REA-123 and REA-124 changed it later.
 
 **Decision (2026-12-04, [REA-124](https://linear.app/ready-indeed/issue/REA-124), M03 A14):** option B.
 `openai` goes to 15%; `baseten` stays 20% until a GLM measurement or real-session data exists;
@@ -29,8 +30,9 @@ Decisions: M03 Technical Decisions D8, D9, D13 and amendment A12. Run on 2026-12
     see. That adds a roughly fixed 220–425 tokens.
   - On OpenAI, the structured undercount also grows with pack size: −5.2% for the long summary pack.
 - **Recommended margins**, from packs at least half their budget (rule below):
-  - `openai`: **15%**. Current 10%. Required 5.2%.
-  - `baseten`: **5%**. Current 20%. Required 0%; the estimate never undercounted near budget.
+  - `openai`: **15%**. Current 10% at the time. Required 5.2%. Applied in A14.
+  - `baseten`: **5%**. Current 20%. Required 0%; the estimate never undercounted near budget. Not applied:
+    A14 keeps 20%.
 
   The evidence is thin: 3 near-budget packs per model, synthetic data, one run each.
 - **The margin does not bind for either default model today.** The task caps (24k / 12k / 32k) are far
@@ -42,7 +44,7 @@ Decisions: M03 Technical Decisions D8, D9, D13 and amendment A12. Run on 2026-12
   `prompt_tokens` and `completion_tokens=0`. The first run therefore measured nothing for OpenAI.
   - The spike now refuses such usage (`usage_note = "litellm_synthetic"`).
   - OpenAI was measured again with the app's own output limits.
-  - The app has the same problem: [REA-123](https://linear.app/ready-indeed/issue/REA-123).
+  - The app had the same problem: [REA-123](https://linear.app/ready-indeed/issue/REA-123), fixed by M03 A13.
 
 ## Method
 
@@ -201,7 +203,8 @@ Keys came from the local `.env` and were never printed or stored. The results fi
     It assumes no other OpenAI use that day.
   - Run 2 accounts for $0.0262 of that, which leaves at most about $0.009 (if $0.03 is $0.035 rounded) for
     run 1.
-  - So these 400s were not billed at the full prompt price.
+  - So, at least in this one run, these 400s were not billed at the full prompt price. The reading is
+    rounded to cents, so this is an observation, not a rule.
 - Follow-up: REA-123 makes the app record such a call with unknown usage, cost and model (M03 A13).
 
 ### Total cost
@@ -214,6 +217,9 @@ Keys came from the local `.env` and were never printed or stored. The results fi
 | **Total** | 27 | about $0.049: OpenAI $0.03 (dashboard, day total) + Baseten $0.0189 |
 
 ## Recommendation (needs approval to change D8)
+
+Decided in M03 A14 (REA-124, option B): `openai` 15%, `baseten` stays 20%. "Current" below is the value
+before that decision.
 
 | Provider | Current `m` | Required (near budget) | Recommended | Evidence |
 |---|---|---|---|---|
@@ -237,8 +243,8 @@ Caveats:
 
 ## Open issues
 
-- [REA-123](https://linear.app/ready-indeed/issue/REA-123): LiteLLM's made-up usage for GPT-5 output-limit
-  400s is stored by the app as actual usage (D13).
+- Resolved: [REA-123](https://linear.app/ready-indeed/issue/REA-123). The app stored LiteLLM's made-up usage
+  for GPT-5 output-limit 400s as actual usage. Since M03 A13 it records usage, cost and model as unknown.
 - **The app's `tokenizer_fallback` is false for OpenAI**, while LiteLLM counts `gpt-5.4-mini` with its
   default `cl100k_base` encoding. This document calls that a fallback, following the D9 wording. Whether
   the app's flag should change is a separate decision.
