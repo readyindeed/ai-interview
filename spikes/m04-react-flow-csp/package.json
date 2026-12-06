@@ -1,0 +1,30 @@
+{
+  "name": "m04-react-flow-csp",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "engines": {
+    "node": ">=26 <27"
+  },
+  "scripts": {
+    "typecheck": "tsc -b",
+    "build": "tsc -b && vite build",
+    "serve": "node server.mjs",
+    "scan": "node scan-bundle.mjs",
+    "test": "playwright test"
+  },
+  "dependencies": {
+    "@xyflow/react": "13.0.3",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "26.6.6",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "typescript": "6.0.3",
+    "vite": "8.3.8"
+  }
+}
