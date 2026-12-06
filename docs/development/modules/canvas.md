@@ -1,0 +1,252 @@
+# Canvas module specification (M04)
+
+**Status: specification for M04, written in M04-T01 (REA-22).** Only the models and validators
+(§3–§5) exist in code so far, in `backend/app/canvas/schemas.py`. The other sections describe the
+contracts the later M04 tasks implement; they are updated as those tasks land.
+
+The rules come from the
+[M04 Technical Decisions](https://linear.app/ready-indeed/document/m04-technical-decisions-ede73472c828),
+cited as D1–D16. Refinements approved on REA-22 (2026-12-06) are marked "REA-22" and recorded in a
+comment on that issue. If this document and the decisions document disagree, the decisions document
+wins, and the difference is a bug in this document.
+
+**Approval status.** D11 (semantic projection format) was approved by the user on 2026-11-27.
+D12 (context policy: which phases see the canvas, and the 2,000-token target) is pending human
+approval; T08 must not start until it is approved.
+
+## 1. Ownership and boundaries (D2, ARCHITECTURE §6)
+
+* The candidate is the only writer of the canvas. No AI code path calls a canvas write function.
+  The AI may propose constraints in interview state; it never changes the graph.
+* The AI reads a semantic projection of the graph (§8). It never sees positions, sizes, handles,
+  the viewport or screenshots.
+* Saving the canvas never triggers inference (D9).
+* `app.canvas` never imports `app.interview`; `canvas/schemas.py` imports no web, database or LLM
+  framework (`tests/unit/test_canvas_boundary.py`). The interview workflow owns the policy of when
+  the canvas enters context (`interview/context_policy.py`, D12); `canvas` provides the mechanism.
+
+| Concern | Module (D2) | Task |
+|---|---|---|
+| Graph and layout models, validation, canonical JSON | `backend/app/canvas/schemas.py` | T01 (built) |
+| Drafts and revisions in PostgreSQL | `backend/app/canvas/repository.py` | T03 |
+| Save, freeze, get revision | `backend/app/canvas/service.py` | T03, T07 |
+| REST routes | `backend/app/canvas/api.py` | T04 |
+| Semantic projection | `backend/app/canvas/projection.py` | T08 |
+| Evidence validator | `backend/app/canvas/evidence.py` | T07 |
+| Context policy | `backend/app/interview/context_policy.py` | T08 |
+| Editor, API client, ID allocator, icons | `frontend/src/canvas/` | T05 |
+| Autosave hook | `frontend/src/canvas/` | T06 |
+| CSP and compatibility spike | `spikes/m04-react-flow-csp/` | T02 |
+
+The editor uses React Flow (`@xyflow/react` 13.0.x, D1). App code never imports `zustand` directly.
+
+## 2. Two models, stored apart (D5, D6, D7)
+
+A canvas is two JSON documents with one shared schema version:
+
+* `semantic_graph` (`SemanticGraphV1`): what the AI may read.
+* `layout` (`CanvasLayoutV1`): what only the UI uses. It is stored in its own JSONB column and never
+  reaches a model.
+
+`CanvasLayoutV1` has no `schema_version` field of its own; the stored row's `schema_version` covers
+both (REA-22). JSONB is validated through these models on every write and every read (D7).
+
+All models are strict, frozen and forbid unknown fields: `"1"` is not a number, `true` is not 1, and
+an unknown key is an error. Floats accept integers.
+
+## 3. `SemanticGraphV1` (D3, D4, D5)
+
+```json
+{
+  "schema_version": 1,
+  "nodes": [
+    {"id": "n1", "type": "client", "label": "Browser"},
+    {"id": "n2", "type": "database", "label": "Users DB",
+     "description": "Primary store.\nReplicated.", "attributes": {"engine": "postgres"}}
+  ],
+  "edges": [
+    {"id": "e1", "source": "n1", "target": "n2", "kind": "data_flow", "label": "reads"}
+  ]
+}
+```
+
+**IDs (D3).** Nodes match `^n[1-9][0-9]{0,3}$`, edges `^e[1-9][0-9]{0,3}$` (ASCII digits only).
+IDs are unique within their kind. The frontend assigns max+1 over the IDs present. IDs are stable
+across saves and revisions, and later tool arguments reuse the same patterns.
+
+**Node types (D4):** `client`, `cdn`, `load_balancer`, `api_gateway`, `service`, `worker`, `cache`,
+`database`, `object_storage`, `message_queue`, `search_index`, `external_service`, `other`.
+
+**Edge kinds (D4):** `sync_request`, `async_message`, `data_flow`, `replication`.
+
+| Field | Rule |
+|---|---|
+| `node.label` | Required, 1–60 characters, single line |
+| `node.description` | Optional, 1–280 characters, may contain `\n` |
+| `node.attributes` | Optional map, at most 8 entries; keys `^[a-z][a-z0-9_]{0,31}$`; values strings of 1–100 characters, single line (REA-22) |
+| `edge.label` | Optional, 1–60 characters, single line |
+
+**Text rules (D5, refined on REA-22).**
+
+* Every text value is normalised to NFC first; length limits count characters after NFC.
+* No whitespace stripping. An optional text field is either omitted (or `null`) or at least one
+  character: the client omits an empty field instead of sending `""`.
+* Control characters (Unicode category `Cc`, including tab, NUL and DEL) are rejected:
+  `control_character`.
+* Line breaks (`\n`, `\r`, U+2028, U+2029) are rejected in single-line fields:
+  `newline_not_allowed`. In a description only `\n` is allowed.
+* Lone surrogates (category `Cs`, for example from a JSON `\ud800` escape) are rejected:
+  `invalid_character` (REA-22). UTF-8 cannot encode them, so canonical JSON and PostgreSQL would
+  fail later. An escaped surrogate pair parses to one valid character.
+* Format characters (`Cf`, for example the zero-width joiner in emoji) are allowed.
+
+**Graph rules (D5).** Edges are directed. No self-loops. No two edges with the same
+`(source, target, kind)`; the opposite direction or another kind is a different edge. Every
+`source` and `target` must be an existing node. At most 100 nodes and 200 edges (unverified whether
+enough; re-validate with the T10 cases).
+
+**Order (REA-22).** After validation, nodes and edges are sorted by the number in their ID (n2
+before n10), so equal graphs dump to equal JSON and hash equally (§6).
+
+## 4. `CanvasLayoutV1` (D6)
+
+```json
+{
+  "nodes": {"n1": {"x": 0, "y": -10.5}, "n2": {"x": 240, "y": 80, "w": 160, "h": 60}},
+  "edges": {"e1": {"source_handle": "right", "target_handle": "left"}}
+}
+```
+
+* `nodes` and `edges` are both required (they may be empty).
+* Node entry: `x`, `y` required; `w`, `h` optional. Finite numbers only; |x| and |y| ≤ 1e6;
+  `w` and `h` > 0 and ≤ 1e4.
+* Edge entry: `source_handle` and `target_handle` optional, matching `^[A-Za-z0-9_-]{1,32}$`
+  (REA-22; the editor generates them).
+* Layout keys must be a subset of the graph's IDs (nodes for `nodes`, edges for `edges`). A missing
+  entry is allowed: the editor auto-places it.
+* The viewport is never persisted. The editor calls `fitView` on load.
+
+## 5. Validation errors (D8, D14)
+
+`validate_canvas(semantic_graph, layout)` returns both models or raises `CanvasValidationError`.
+Its `details` is a list of `{path, code}` pairs; the API returns them as `error.details` of a 422
+`invalid_canvas_graph` (D8).
+
+* Paths start at the request body: `semantic_graph.edges[3].target`, `layout.nodes.n7.x`.
+* A path part that could be candidate text (an unknown field name or a map key that fails its
+  pattern) is shown as `*`, for example `semantic_graph.nodes[0].attributes.*`.
+* Neither paths, codes, the exception message nor a logged traceback contain a label, description,
+  attribute value or any other submitted text. The codes are built from Pydantic's error type and
+  location, never its message, and the Pydantic error is not attached to the exception.
+* Fields are checked first; graph rules run only when all fields are valid, and the layout key check
+  only when both parts are valid. Field errors of the graph and the layout are reported together.
+* Direct `SemanticGraphV1.model_validate` (for example on a JSONB read) applies the same rules; a
+  graph rule then raises `CanvasValidationError` with paths relative to the graph (`edges[0]`).
+
+| Code | When |
+|---|---|
+| `unknown_field` | A key the model does not define |
+| `missing_field` | A required key is absent |
+| `invalid_type` | Wrong JSON type (string for a number, number for a string, non-object body, …) |
+| `unsupported_schema_version` | `schema_version` is not exactly the integer 1 |
+| `invalid_id` | A node/edge ID, edge reference or layout key does not match its ID pattern |
+| `duplicate_id` | A node or edge ID appears twice |
+| `invalid_node_type` / `invalid_edge_kind` | Not in the D4 list |
+| `too_short` / `too_long` | Text outside its length limits |
+| `invalid_attribute_key` | Attribute key does not match its pattern |
+| `too_many_attributes` | More than 8 attributes |
+| `control_character` | A `Cc` character in text |
+| `newline_not_allowed` | A line break where it is not allowed |
+| `invalid_character` | A lone surrogate in text |
+| `self_loop` | `source` equals `target` |
+| `duplicate_edge` | Same `(source, target, kind)` as an earlier edge |
+| `unknown_node_ref` | `source` or `target` names no node |
+| `too_many_nodes` / `too_many_edges` | Over 100 nodes / 200 edges (graph or layout) |
+| `non_finite_number` | NaN or infinity |
+| `out_of_range` | A coordinate or size outside its bounds |
+| `unknown_layout_key` | A layout key names no node or edge of the graph |
+| `invalid_value` | Any other failure (for example a bad handle) |
+
+The list is not capped; the 256 KiB request body limit (D8) bounds it.
+
+## 6. Drafts, revisions and the content hash (D7)
+
+* `canvas_drafts`: the mutable working copy, one row per session, with a `version` that starts at 0.
+  No row means an empty graph at version 0; a GET does not create it.
+* `canvas_revisions`: immutable snapshots (a `BEFORE UPDATE` trigger raises), numbered per session,
+  with `reason` `turn_submission` or `report_request`.
+* `content_hash` is the sha256 hex of `canonical_json({"schema_version": v, "semantic_graph": g,
+  "layout": l})`. Canonical JSON: sorted keys, separators `,` and `:`, `ensure_ascii=False`, NaN and
+  infinity rejected, UTF-8 (REA-22). Pass `model_dump(mode="json")` of validated models.
+* Dedup: if the latest revision of the session has the same hash, it is reused instead of inserted.
+* `turns.canvas_revision_id` is a nullable FK (RESTRICT). Turns before M04 have none; every later turn
+  has one, even for an empty graph.
+
+## 7. REST contract (D8, D9, D10)
+
+* `GET /api/sessions/{id}/canvas` → `{version, schema_version, semantic_graph, layout}`, strong
+  `ETag: "<version>"`.
+* `PUT /api/sessions/{id}/canvas` with `If-Match: "<version>"` replaces the draft with one
+  compare-and-set. `412 stale_canvas_write` on a mismatch (with the current `ETag`), `428
+  precondition_required` without `If-Match`, `If-Match: *` and weak ETags are `412`. `422
+  invalid_canvas_graph` with `error.details`, `413 payload_too_large` over 256 KiB, `404 not_found`,
+  `409 session_completed`. Editing is allowed while paused and while a turn runs.
+* `GET /api/sessions/{id}/canvas/revisions/{revision_id}` → the frozen revision; another session's
+  revision is 404.
+* Lock order: a PUT takes the session row `FOR SHARE`, then the draft; turn start takes the session
+  row `FOR UPDATE`, then the draft `FOR UPDATE`.
+* Autosave (D9): 1000 ms trailing debounce, 5000 ms max wait, one request in flight, flush before a
+  turn submit, best-effort `keepalive` on `pagehide`, and the status set Saved, Saving, Unsaved,
+  Retrying, Conflict, Invalid.
+
+## 8. Turn snapshot, projection, context and evidence (D10–D13)
+
+**Turn snapshot (D10).** The turn body gains `canvas_version`; a mismatch is `409
+canvas_out_of_sync` before any stream starts. The transaction that persists the candidate input and
+the running turn also freezes the draft (`reason=turn_submission`) and sets
+`turns.canvas_revision_id`. An idempotent resubmission and a retry reuse the stored revision and
+ignore newer edits. A report request freezes with `reason=report_request`.
+
+**Semantic projection (D11, approved).** Deterministic text sorted by ID: one summary line (node
+count, edge count, disconnected node IDs), then node lines, then edge lines:
+
+```text
+summary: 3 nodes, 2 edges, disconnected: n3
+n1 [client] "Browser"
+n2 [database] "Users DB" {engine:"postgres"}
+n3 [cache] "Redis"
+e1 n1->n2 [sync_request] "reads"
+```
+
+All candidate text is JSON-string escaped, with `<`, `>` and `&` as JSON Unicode escapes, inside a
+`candidate_canvas` element with `revision_no`, `projection_version="1"` and `untrusted="true"`. No
+coordinates, sizes, handles, viewport or screenshots. Paths, cycles and dependencies belong to the
+later `inspect_canvas` tool.
+
+**Context policy (D12, pending human approval).** Proposed: full projection in High-Level Design,
+Deep Dive and Trade-offs & Wrap-up; a counts-only line in the earlier phases; never in the summary
+task. Priority P1, untrusted. Target 2,000 tokens (unverified): over it, drop descriptions, then
+attributes, and record `canvas_projection_degraded`; IDs, types, labels and edges are never dropped.
+Otherwise `context_budget_exceeded` applies.
+
+**Evidence (D13).** `{kind: "canvas_revision", revision_id, node_ids?, edge_ids?}`. The validator
+checks that the revision belongs to the session and every listed ID exists in it; a failure is a
+typed validation error, never silently dropped.
+
+## 9. Logging, security and evaluation (D14–D16)
+
+* Logs (D14): `canvas_saved` (`session_id`, `version`, `node_count`, `edge_count`, `bytes`) and
+  `canvas_revision_frozen` (`session_id`, `turn_id` or null, `revision_id`, `revision_no`,
+  `reused`). Never labels, descriptions, attributes or request bodies. The projection reaches debug
+  traces only when opt-in tracing is on.
+* CSP (D15): the M00 CSP stays unchanged, including `style-src 'self'`, if the T02 spike passes; if it
+  fails, stop and report. `'unsafe-inline'` is never allowed.
+* Eval (D16): `evals/datasets/component/canvas_grounding/{dev,heldout}/cases.jsonl`, experiment
+  `evals/experiments/m04_canvas_grounding.yaml`, judge `evals/judges/canvas_grounding.v1.md`, summary
+  `docs/development/experiments/M04-canvas-grounding.md`. Paid runs need explicit approval per run.
+
+## 10. Open questions
+
+* Whether 100 nodes / 200 edges and the D5 text limits are enough for real designs (T10).
+* Out of scope until decided: groups or zones (for example regions) and "revert to an earlier
+  revision".
