@@ -18,7 +18,19 @@ measurements (REA-36, ``docs/development/experiments/M03-token-calibration.md``)
   (``app.interview.workflow.turn_graph`` and ``app.context.summaries``), so the
   reserve and the request cannot drift apart. The decision limit stays 1024 for
   M03 (decided 2026-12-04); raising it needs a new approval.
-* ``TASK_INPUT_CAPS`` caps the input budget whatever the model window.
+* ``TASK_INPUT_CAPS`` caps the input budget whatever the model window. M03 A16
+  (decided 2026-12-06, REA-127) sets them so that the context that is never
+  compressed fits in the worst case the input limits allow: the D6 facts of
+  five phases (P0), the last eight messages at their limits (P2) and, for the
+  summary, a deep dive at its turn limit (D5). Measured locally in
+  ``tests/unit/test_context_worst_case.py``: about 34k (decision), 33k
+  (response) and 47k (summary) tokens with the fake estimate; 31k, 30k and
+  42k with LiteLLM's counter for both default models. Text that tokenizes
+  worse than this English still has P2 elision left in the last phase.
+  Decision and response share one cap, so a response rarely fails after its
+  paid decision call. A cap is no
+  reservation: a pack only grows with its content, so typical calls cost the
+  same. The window formula is far above the caps for both default models.
 * ``SAFETY_MARGIN_PERCENT`` is ``m`` as a whole percentage, so the budget is
   integer arithmetic and the same on every platform (no float rounding).
 * ``KEEP_LAST_MESSAGES`` current-phase messages stay verbatim under P2
@@ -38,7 +50,7 @@ TASK_MAX_OUTPUT_TOKENS: Mapping[BudgetTask, int] = MappingProxyType(
     {"decision": 1024, "response": 1024, "summary": 2048}
 )
 TASK_INPUT_CAPS: Mapping[BudgetTask, int] = MappingProxyType(
-    {"decision": 24_000, "response": 12_000, "summary": 32_000}
+    {"decision": 40_000, "response": 40_000, "summary": 64_000}
 )
 SAFETY_MARGIN_PERCENT: Mapping[str, int] = MappingProxyType(
     {"openai": 15, "baseten": 20, "anthropic": 20, "gemini": 20}

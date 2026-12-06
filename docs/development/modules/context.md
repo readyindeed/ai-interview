@@ -96,10 +96,24 @@ input_budget = min(task_cap, floor((W − R) × (1 − m)))
 | `W` | `max_input_tokens` from LiteLLM's local model map; else `APP_<PROVIDER>_MAX_INPUT_TOKENS`; else `context_window_unknown`. A setting never overrides a known window. |
 | `R` | min(the `max_output_tokens` the call sends, the model's `max_output_tokens`). Decision 1024, response 1024, summary 2048 (`TASK_MAX_OUTPUT_TOKENS`). The call and the budget read the same constant (A7). |
 | `m` | `openai` 15%, `baseten` 20%, `anthropic` 20%, `gemini` 20% (`SAFETY_MARGIN_PERCENT`, A14). Whole percentages, so the arithmetic is integer. |
-| task cap | decision 24,000, response 12,000, summary 32,000 (`TASK_INPUT_CAPS`). Confirming them is still open (REA-127). |
+| task cap | decision 40,000, response 40,000, summary 64,000 (`TASK_INPUT_CAPS`, A16). Set so that the never-compressed context fits in its worst case (see below). |
 
 For today's default models the task caps bind long before the margin. The margins come from the
 REA-36 calibration (`docs/development/experiments/M03-token-calibration.md`).
+
+**Why these caps (A16, REA-127).** Some context is never compressed: the structured facts (P0), the
+last eight current-phase messages (P2 keeps them) and the whole transcript a summary is made of (D5).
+In the worst case the input limits allow (20 facts of 300 characters for each of five phases, four
+8000-character candidate messages and four full-length replies in the last eight, a 12-turn deep dive
+for the summary) that context outgrew the caps before A16 (24,000 / 12,000 / 32,000). The largest turn
+pack is the last phase's (five phases of facts). Measured with the fake estimate it needs about 34k
+(decision), 33k (response) and 47k (summary) tokens; LiteLLM's counter gives about 31k, 30k and 42k
+for both default models (`tests/unit/test_context_worst_case.py`). The new
+caps leave room for text that tokenizes worse than English and for the structured-call schema
+overhead (REA-36: 220–425 tokens). Decision and response share one cap, so a response rarely fails
+after its paid decision call. A cap is no reservation, so typical calls cost the same. A pack that
+still cannot fit (a smaller model window, a scenario that raises a turn limit) fails with
+`context_budget_exceeded`.
 
 **Counting.**
 
@@ -201,17 +215,18 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
 
 | Code | Retryable | User action | When |
 |---|---|---|---|
-| `context_budget_exceeded` | no | `edit_input` | Essential context does not fit after compression |
+| `context_budget_exceeded` | no | `none` | Essential context does not fit after compression |
 | `context_window_unknown` | no | `none` | No window from LiteLLM or settings |
 | `phase_summary_failed` | yes | `retry` | Retryable provider or transport failure of the summary call |
 | `phase_summary_invalid` | yes | `retry` | Summary output failed its schema |
 
-`prompt_manifest_invalid` is a startup failure, not a turn error. REA-127 tracks the case where
-`context_budget_exceeded` comes from earlier-phase data, which `edit_input` cannot fix.
+`prompt_manifest_invalid` is a startup failure, not a turn error. `context_budget_exceeded` has the
+user action `none`, not `edit_input` (A16, REA-127): the overflow is usually earlier-phase data that no
+edit of the message can shrink. Its text names every way out: shorten a long message, finish the
+interview, or start a new session with a model that has a larger context.
 
 ## 9. Related
 
 * Opt-in debug traces (D11, D12, REA-46/REA-50) live in `backend/app/observability/debug_traces.py`.
   They record `context_assembly` among other kinds, change no behaviour and add no calls.
-* Open follow-ups from the M03 review: REA-126 (full-history
-  baseline for the retention experiment) and REA-127 (caps vs never-compressed context).
+* Open follow-up from the M03 review: REA-126 (full-history baseline for the retention experiment).

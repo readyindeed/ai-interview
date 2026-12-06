@@ -18,7 +18,8 @@ import structlog
 
 from app.content.loader import CANARY_PATTERN
 from app.context import compression
-from app.context.budget import ContextMeta
+from app.context.budget import ContextMeta, compute_budget
+from app.context.limits import SAFETY_MARGIN_PERCENT, TASK_MAX_OUTPUT_TOKENS
 from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.domain.guards import ACTION_BRIEF
 from app.interview.events import EventSequencer, TurnEvent
@@ -401,10 +402,21 @@ def _phase_transcript(n_old: int, *, long: str) -> list[TranscriptEntry]:
 
 
 def _window(decision_budget: int) -> ModelWindow:
-    """A window whose openai decision budget (R = 1024, m = 10 %) is ``decision_budget``."""
-    return ModelWindow(
-        max_input_tokens=-(-decision_budget * 100 // 90) + 1024, max_output_tokens=16_384
+    """A window whose openai decision budget is exactly ``decision_budget``.
+
+    ``R`` and ``m`` come from ``app.context.limits`` (REA-127), so a margin or
+    reserve change cannot leave this helper stale: the assertion checks it.
+    """
+    keep = 100 - SAFETY_MARGIN_PERCENT["openai"]
+    window = ModelWindow(
+        max_input_tokens=-(-decision_budget * 100 // keep) + TASK_MAX_OUTPUT_TOKENS["decision"],
+        max_output_tokens=16_384,
     )
+    budget = compute_budget(
+        task="decision", provider="openai", window=window, configured_max_input_tokens=None
+    )
+    assert budget.input_budget == decision_budget
+    return window
 
 
 def _measured(ctx: TurnContext) -> int:

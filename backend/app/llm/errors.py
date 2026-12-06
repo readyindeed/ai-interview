@@ -90,7 +90,9 @@ ERROR_TABLE: dict[ErrorCode, tuple[bool, UserAction]] = {
     # turn's existing ``LlmError`` path carries them. ``prompt_manifest_invalid``
     # is not here: it stops startup (``app.content.prompts``), so no turn runs.
     # Essential context (P0, P1, the last 8 messages) does not fit the budget.
-    "context_budget_exceeded": (False, "edit_input"),
+    # ``none``, not ``edit_input`` (M03 A16, REA-127): the overflow is usually
+    # earlier-phase data that no edit of the message can shrink.
+    "context_budget_exceeded": (False, "none"),
     # Neither LiteLLM nor ``APP_<PROVIDER>_MAX_INPUT_TOKENS`` gives the model's window.
     "context_window_unknown": (False, "none"),
     # The summary call of a completed phase failed (provider or transport).
