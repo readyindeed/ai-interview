@@ -36,7 +36,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 from importlib import metadata
-from typing import Any
+from typing import Any, Protocol
 
 from app.config import Settings
 from app.content.loader import CANARY_PATTERN, ScenarioCatalog
@@ -50,6 +50,7 @@ from evals.evaluators.decision import Check, arm_summary, case_passed, evaluate_
 from evals.experiment import Arm, ComparisonExperiment
 from evals.results import WITHHELD, _display_path
 from evals.runners import decision as runner
+from evals.runners.baseline import CallRecord
 from evals.runners.decision import DecisionRun
 
 COMPARISON_SCHEMA_VERSION = 1
@@ -69,8 +70,21 @@ class Progress:
     judge_records: list[dict[str, object]] = field(default_factory=list)
 
 
-type RunOne = Callable[[DecisionCase, Arm], Awaitable[DecisionRun]]
-type SkipReason = Callable[[DecisionCase, Arm], str | None]
+class _HasId(Protocol):
+    @property
+    def id(self) -> str: ...
+
+
+class _HasCalls(Protocol):
+    @property
+    def calls(self) -> Sequence[CallRecord]: ...
+
+
+class _Progress[R](Protocol):
+    runs: list[R]
+    current: str | None
+
+
 type Sleep = Callable[[float], Awaitable[None]]
 
 
@@ -128,13 +142,13 @@ async def run_all(
         await engine.dispose()
 
 
-async def run_paced(
+async def run_paced[C: _HasId, R: _HasCalls](
     experiment: ComparisonExperiment,
-    cases: Sequence[DecisionCase],
-    progress: Progress,
+    cases: Sequence[C],
+    progress: _Progress[R],
     *,
-    run_one: RunOne,
-    skip_reason: SkipReason,
+    run_one: Callable[[C, Arm], Awaitable[R]],
+    skip_reason: Callable[[C, Arm], str | None],
     sleep: Sleep = asyncio.sleep,
 ) -> None:
     """Every case through every arm, case by case, with the experiment's pacing.
@@ -142,7 +156,8 @@ async def run_paced(
     Waits ``pace_seconds`` before a run that will call the provider when the
     previous such run made at least one attempt (module docstring). ``run_one``,
     ``skip_reason`` and ``sleep`` are parameters so that tests need no database,
-    provider or real clock.
+    provider or real clock. Generic over the case and run types, so the
+    retention experiment (``evals.retention``, REA-57) paces the same way.
     """
     called = False
     for case in cases:
@@ -291,6 +306,13 @@ def _reasoning_effort(experiment: ComparisonExperiment, arm: Arm) -> dict[str, s
         tasks = ("baseline_response",)
     else:
         tasks = ("decision", "response")
+    return effective_reasoning(experiment, arm, tasks)
+
+
+def effective_reasoning(
+    experiment: ComparisonExperiment, arm: Arm, tasks: Sequence[Task]
+) -> dict[str, str]:
+    """The configured wire setting of each of ``tasks`` (REA-121; A11)."""
     if experiment.mode == "fake":
         return dict.fromkeys(tasks, "not_applicable")
     if arm.reasoning_effort == "none":

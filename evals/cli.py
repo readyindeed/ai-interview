@@ -28,6 +28,11 @@ then ``execute_comparison`` runs every case through every arm
 configured gateway judge. Fake mode is keyless; live mode requires the paid
 gate and explicit approval. Without the flag no judge is constructed.
 
+A comparison with ``suite: context_retention`` (M03-T07, REA-57) runs
+``ContextRetentionCase`` sessions instead (``evals.retention``): the same
+refusals and paid gate, a confirmation that counts the summary calls, and its
+own judge, ``--judge context_retention@1``. Each suite accepts only its own judge.
+
 Exit codes: 0 every case passed, 1 a case failed an evaluator, 2 refused,
 invalid input, or the run stopped early.
 """
@@ -50,8 +55,8 @@ from app.interview.service import DECISION_FIRST_WORKFLOW_VERSION
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
-from evals import comparison
-from evals.dataset import Case, DatasetError, DecisionCase, load_cases
+from evals import comparison, retention
+from evals.dataset import Case, ContextRetentionCase, DatasetError, DecisionCase, load_cases
 from evals.evaluators.deterministic import evaluate
 from evals.experiment import ComparisonExperiment, Experiment, ExperimentError, load_experiment
 from evals.results import RESULTS_DIR, build_result, write_result
@@ -63,6 +68,9 @@ logger = structlog.stdlib.get_logger(__name__)
 EXIT_PASSED = 0
 EXIT_FAILED = 1
 EXIT_REFUSED = 2
+
+# The judge each comparison suite may run (``--judge``).
+SUITE_JUDGES = {"decision": "response_quality@1", "context_retention": "context_retention@1"}
 
 
 class RunRefused(Exception):
@@ -88,7 +96,7 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--judge",
         metavar="NAME",
-        help="run the configured semantic judge (response_quality@1)",
+        help="run the configured semantic judge (response_quality@1 or context_retention@1)",
     )
     return parser
 
@@ -170,9 +178,9 @@ def _pacing(experiment: ComparisonExperiment, runs: int) -> str:
     return f"pacing: {pace:g} s between runs (at least {waits * pace:g} s of waiting in all)"
 
 
-def select_cases(
-    experiment: ComparisonExperiment, cases: Sequence[DecisionCase]
-) -> list[DecisionCase]:
+def select_cases[C: DecisionCase | ContextRetentionCase](
+    experiment: ComparisonExperiment, cases: Sequence[C]
+) -> list[C]:
     """The experiment's ``cases``, in their order; every case when it names none."""
     if experiment.cases is None:
         return list(cases)
@@ -196,6 +204,21 @@ def check_against_catalog(cases: Sequence[DecisionCase], catalog: ScenarioCatalo
             raise RunRefused(
                 f"case {case.id!r}: no checklist item {', '.join(unknown)} in {case.phase}"
             )
+
+
+def retention_details(
+    experiment: ComparisonExperiment, cases: Sequence[ContextRetentionCase]
+) -> list[str]:
+    """What a live retention run will call: arms, cases, decision and summary calls."""
+    calls = retention.least_calls(experiment, cases)
+    summaries = sum(retention.summary_calls(c, a) for c in cases for a in experiment.arms)
+    return [
+        f"arms: {', '.join(f'{arm.id} ({arm.context})' for arm in experiment.arms)}",
+        f"cases: {len(cases)}",
+        f"calls: at least {calls} ({calls - summaries} decision, {summaries} summary; "
+        "transient retries may add calls)",
+        _pacing(experiment, len(cases) * len(experiment.arms)),
+    ]
 
 
 def settings_for(experiment: AnyExperiment) -> Settings:
@@ -371,6 +394,73 @@ def execute_comparison(
     return EXIT_PASSED if comparison.failed_runs(result) == 0 else EXIT_FAILED
 
 
+def execute_retention(
+    experiment: ComparisonExperiment,
+    cases: Sequence[ContextRetentionCase],
+    catalog: ScenarioCatalog,
+    settings: Settings,
+    *,
+    results_dir: Path,
+    stdout: TextIO,
+    stderr: TextIO,
+    judge_name: str | None = None,
+) -> int:
+    """``execute_comparison`` for a retention suite: every case through every arm."""
+    configure_logging(settings, stream=stderr)
+    register_settings_secrets(settings)
+    progress = retention.Progress()
+    aborted: dict[str, str | None] | None = None
+    started_at = datetime.now(UTC)
+    try:
+        asyncio.run(
+            retention.run_all(
+                settings,
+                credentials_for(settings),
+                catalog,
+                experiment,
+                cases,
+                progress,
+                judge_enabled=judge_name is not None,
+            )
+        )
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as exc:
+        # The type only: exception text can quote the database URL or request content.
+        current = progress.current or (progress.judgement or {}).get("current")
+        logger.error("eval_run_failed", error_type=type(exc).__name__, case=current)
+        aborted = {"error_type": type(exc).__name__, "at_case": current}
+    result = retention.build_retention_result(
+        experiment=experiment,
+        adapter=settings.llm_adapter,
+        catalog=catalog,
+        cases=cases,
+        runs=progress.runs,
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
+        aborted=aborted,
+    )
+    if judge_name is not None:
+        result["judge"] = {"status": "aborted", **(progress.judgement or {})}
+        result["judge"]["calls"] = progress.judge_records
+        result["judge"]["usage"] = comparison.judge_usage(progress.judge_records)
+        for arm_id, metrics in (progress.judgement or {}).get("arms", {}).items():
+            result["arms"][arm_id]["judge"] = metrics
+    path = write_result(results_dir, result)
+    retention.print_summary(result, stdout)
+    stdout.write(f"result: {path}\n")
+    if aborted is not None:
+        stderr.write(
+            f"error: the run stopped at {aborted['at_case']!r} ({aborted['error_type']}); "
+            f"the {len(progress.runs)} finished run(s) are in {path}\n"
+        )
+        return EXIT_REFUSED
+    if progress.judgement:
+        if progress.judgement["failures"]:
+            return EXIT_REFUSED
+        if any(arm["all"]["fail"] for arm in progress.judgement["arms"].values()):
+            return EXIT_FAILED
+    return EXIT_PASSED if retention.failed_runs(result) == 0 else EXIT_FAILED
+
+
 def _known(value: float | None, *, money: bool = False) -> str:
     if value is None:
         return "unknown"
@@ -407,19 +497,42 @@ def main(
     args = _parser().parse_args(argv)
     cases: Sequence[Case]
     decision_cases: list[DecisionCase] = []
+    retention_cases: list[ContextRetentionCase] = []
     try:
         experiment = load_experiment(args.experiment)
         if args.judge is not None:
-            if args.judge != "response_quality@1":
+            if args.judge not in SUITE_JUDGES.values():
                 raise RunRefused(
-                    "unknown judge; expected response_quality@1 (unversioned judge not connected)"
+                    f"unknown judge; expected one of {', '.join(SUITE_JUDGES.values())} "
+                    "(unversioned judge not connected)"
                 )
             if not isinstance(experiment, ComparisonExperiment) or experiment.judge is None:
                 raise RunRefused(
                     "--judge needs a comparison experiment with explicit judge configuration"
                 )
+            if args.judge != SUITE_JUDGES[experiment.suite]:
+                raise RunRefused(
+                    f"a {experiment.suite} experiment runs judge {SUITE_JUDGES[experiment.suite]}, "
+                    f"not {args.judge}"
+                )
         catalog = load_catalog()
-        if isinstance(experiment, ComparisonExperiment):
+        if isinstance(experiment, ComparisonExperiment) and experiment.suite == "context_retention":
+            cases = []
+            retention_cases = select_cases(
+                experiment, load_cases(experiment.dataset_path, ContextRetentionCase)
+            )
+            unknown = sorted(
+                {c.scenario_id for c in retention_cases if catalog.get(c.scenario_id) is None}
+            )
+            if unknown:
+                raise RunRefused(f"unknown scenario(s) in the dataset: {', '.join(unknown)}")
+            if args.judge is not None and experiment.judge is not None:
+                runs = len(retention_cases) * len(experiment.arms)
+                if runs > experiment.judge.max_calls:
+                    raise RunRefused(
+                        f"judge call budget {experiment.judge.max_calls} is below {runs} runs"
+                    )
+        elif isinstance(experiment, ComparisonExperiment):
             cases = []
             decision_cases = select_cases(
                 experiment, load_cases(experiment.dataset_path, DecisionCase)
@@ -430,7 +543,11 @@ def main(
             unknown = sorted({c.scenario_id for c in cases if catalog.get(c.scenario_id) is None})
             if unknown:
                 raise RunRefused(f"unknown scenario(s) in the dataset: {', '.join(unknown)}")
-        if args.judge is not None and isinstance(experiment, ComparisonExperiment):
+        if (
+            args.judge is not None
+            and isinstance(experiment, ComparisonExperiment)
+            and experiment.suite == "decision"
+        ):
             from evals.evaluators.judge import JudgeError, judge_input
             from evals.runners.decision import DecisionRun
 
@@ -468,20 +585,24 @@ def main(
             if credentials_for(settings).key(experiment.provider) is None:
                 variable = f"APP_{experiment.provider.upper()}_API_KEY"
                 raise RunRefused(f"no key for {experiment.provider}: set {variable}")
-            details = (
-                comparison_details(experiment, decision_cases)
-                if isinstance(experiment, ComparisonExperiment)
-                else None
-            )
+            details = None
+            if isinstance(experiment, ComparisonExperiment):
+                details = (
+                    retention_details(experiment, retention_cases)
+                    if experiment.suite == "context_retention"
+                    else comparison_details(experiment, decision_cases)
+                )
             if args.judge is not None and isinstance(experiment, ComparisonExperiment):
                 if experiment.judge is None:
                     raise RunRefused("missing judge configuration")
                 judge = experiment.judge
                 if credentials_for(settings).key(judge.provider) is None:
                     raise RunRefused(f"no key for judge provider {judge.provider}")
+                if experiment.suite == "context_retention":
+                    eligible = len(retention_cases) * len(experiment.arms)
                 details = [
                     *(details or []),
-                    f"judge: response_quality@1, {judge.provider}/{judge.model}, Quality",
+                    f"judge: {args.judge}, {judge.provider}/{judge.model}, Quality",
                     f"judge calls: at most {eligible} logical calls, "
                     f"at most {eligible * 3} attempts including retries",
                     f"judge output limit: {judge.max_output_tokens} tokens; "
@@ -491,6 +612,17 @@ def main(
     except (ExperimentError, DatasetError, RunRefused) as exc:
         stderr.write(f"error: {exc}\n")
         return EXIT_REFUSED
+    if isinstance(experiment, ComparisonExperiment) and experiment.suite == "context_retention":
+        return execute_retention(
+            experiment,
+            retention_cases,
+            catalog,
+            settings,
+            results_dir=args.results_dir,
+            stdout=stdout,
+            stderr=stderr,
+            **({"judge_name": args.judge} if args.judge is not None else {}),
+        )
     if isinstance(experiment, ComparisonExperiment):
         return execute_comparison(
             experiment,

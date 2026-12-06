@@ -1,0 +1,31 @@
+# M03-T07 (REA-57): full history vs phase summaries, keyless (M03 D15, A11, A18).
+# Fake replay: each phase plays its case's fake summary and every decision is one
+# fixed synthetic decision. It checks the wiring, not retention: the fake summaries
+# keep every seeded fact by construction, and the full history keeps them trivially.
+id: m03-context-retention
+description: >-
+  Context retention: the same decision call of the first turn of a new phase, with
+  every earlier message verbatim (full_history) or with phase summaries and
+  structured facts (phase_summaries). Same provider, model, prompt, cases and
+  reasoning setting in both arms.
+suite: context_retention
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/workflow/context_retention/dev/cases.jsonl
+mode: fake
+arms:
+  - id: full-history
+    workflow_version: decision-first@3
+    prompt: decision@3+response@3
+    component: decision
+    context: full_history
+  - id: phase-summaries
+    workflow_version: decision-first@3
+    prompt: decision@3+response@3
+    component: decision
+    context: phase_summaries
+# Opt-in with --judge context_retention@1; a fake judge checks the contract only.
+judge:
+  provider: baseten
+  model: zai-org/GLM-5.3-Flash
+  max_calls: 8

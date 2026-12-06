@@ -329,11 +329,16 @@ def _retries(calls: Sequence[CallRecord]) -> dict[str, int]:
 
 
 def _usage(runs: Sequence[DecisionRun]) -> dict[str, Any]:
-    calls = [c for r in runs for c in r.calls]
+    return usage_of([r.calls for r in runs])
+
+
+def usage_of(call_lists: Sequence[Sequence[CallRecord]]) -> dict[str, Any]:
+    """The usage of one arm: ``call_lists`` holds each run's attempts (REA-57 reuses it)."""
+    calls = [c for run_calls in call_lists for c in run_calls]
     costs = [c.estimated_cost_usd for c in calls]
     known = [c for c in costs if c is not None]
     known_cost = float(sum(known, Decimal(0))) if known else None
-    per_case = [len(r.calls) for r in runs if r.calls]
+    per_case = [len(run_calls) for run_calls in call_lists if run_calls]
     by_task: dict[str, Any] = {}
     for task in sorted({c.task for c in calls}):
         own = [c for c in calls if c.task == task]

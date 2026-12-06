@@ -7,8 +7,14 @@ This checks the wiring of the two contexts, not retention: the fake summaries
 keep every seeded fact by construction.
 """
 
+import asyncio
+import json
+import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from functools import cache
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,22 +23,25 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
-from app.content.loader import load_catalog
+from app.content.loader import CANARY_PATTERN, load_catalog
 from app.context.budget import ContextMeta
 from app.context.summaries import PhaseSummaryRow
 from app.interview.models import PhaseTransition, Turn
 from app.observability.models import LlmCall
 from app.settings.credentials import CredentialStore
 from evals.dataset import ContextRetentionCase, DecisionCase, load_cases
-from evals.experiment import DECISION_FIRST_PROMPT, REPO_ROOT, Arm
+from evals.experiment import DECISION_FIRST_PROMPT, EXPERIMENTS_DIR, REPO_ROOT, Arm
 from evals.runners.decision import run_case
 from evals.runners.retention import RetentionRun, run_retention_case
+from tests.integration.conftest import database_destination
 from tests.integration.interview_fixtures import fake_mode
+from tests.outbound_guard import GUARDED_MAIN
 
 type Maker = async_sessionmaker[AsyncSession]
 
 RETENTION_DEV = REPO_ROOT / "evals/datasets/workflow/context_retention/dev/cases.jsonl"
 DECISION_DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
+EXPERIMENT = EXPERIMENTS_DIR / "m03_context_retention.yaml"
 SUMMARIES = Arm(
     id="phase-summaries",
     workflow_version="decision-first@3",
@@ -219,3 +228,181 @@ async def test_a_full_history_decision_arm_also_runs_a_decision_case(
     assert ContextMeta.model_validate(call.context_meta).policy_version == (
         "decision-context-full-history@1"
     )
+
+
+# --- What a run records for the retention evaluators (REA-57) -------------------------
+
+
+@pytest.mark.parametrize("case", _cases(), ids=lambda c: c.id)
+async def test_a_run_records_every_completed_phases_messages(
+    sessionmaker: Maker, test_settings: Settings, case: ContextRetentionCase
+) -> None:
+    run = await _run(sessionmaker, test_settings, case, FULL)
+    assert list(run.phase_message_ids) == [p.phase for p in case.phases]
+    for phase in case.phases:
+        ids = run.phase_message_ids[phase.phase]
+        assert len(ids) == 2 * len(phase.turns)  # candidate and reply of each turn
+        assert set(run.candidate_ids[phase.phase]) <= set(ids)
+
+
+@pytest.mark.parametrize("case", _cases(), ids=lambda c: c.id)
+async def test_the_summary_arm_records_each_summary_with_its_calls_items(
+    sessionmaker: Maker, test_settings: Settings, case: ContextRetentionCase
+) -> None:
+    run = await _run(sessionmaker, test_settings, case, SUMMARIES)
+    assert [s.phase for s in run.summaries] == [p.phase for p in case.phases]
+    calls = {str(c.id): c for c in await _calls(sessionmaker, run)}
+    for record in run.summaries:
+        assert record.llm_call_id in calls
+        assert calls[record.llm_call_id].task == "summary"
+        meta = ContextMeta.model_validate(calls[record.llm_call_id].context_meta)
+        assert record.item_ids == tuple(item.item_id for item in meta.items)
+        # D5: the phase's own messages, and no other phase's.
+        messages = {i for i in record.item_ids if i in _all_ids(run)}
+        assert messages == set(run.phase_message_ids[record.phase])
+        assert (
+            record.content["summary_text"]
+            == case.phase_of(record.phase).fake_summary["summary_text"]
+        )
+
+
+def _all_ids(run: RetentionRun) -> set[str]:
+    return {i for ids in run.phase_message_ids.values() for i in ids}
+
+
+async def test_the_full_history_arm_records_no_summary(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    run = await _run(sessionmaker, test_settings, _cases()[0], FULL)
+    assert run.summaries == ()
+
+
+@pytest.mark.parametrize("arm", [FULL, SUMMARIES], ids=lambda a: a.id)
+async def test_a_run_times_its_decision_path(
+    sessionmaker: Maker, test_settings: Settings, arm: Arm
+) -> None:
+    """A18 runs no reply, so the user-visible measure is the decision path: the
+    summary calls, the decision call and the guard, wall clock."""
+    run = await _run(sessionmaker, test_settings, _cases()[0], arm)
+    assert run.decision_path_ms is not None
+    assert run.decision_path_ms > 0
+
+
+# --- The acceptance command, keyless (REA-57) -------------------------------------------
+
+
+def _only_result(results_dir: Path) -> dict[str, Any]:
+    (path,) = results_dir.glob("*.json")
+    data: dict[str, Any] = json.loads(path.read_text(encoding="utf-8"))
+    return data
+
+
+async def _command(
+    test_database_url: str, results_dir: Path, *extra: str
+) -> subprocess.CompletedProcess[str]:
+    environment = {k: v for k, v in os.environ.items() if not k.startswith("APP_")}
+    environment["APP_DATABASE_URL"] = test_database_url
+    environment["APP_LLM_ADAPTER"] = "litellm"  # the experiment's fake mode must win
+    environment["PYTHONPATH"] = str(REPO_ROOT)
+    host, port = database_destination(test_database_url)
+    arguments = ["run", str(EXPERIMENT), "--results-dir", str(results_dir), *extra]
+    return await asyncio.to_thread(
+        subprocess.run,  # fixed arguments, test only
+        [sys.executable, "-c", GUARDED_MAIN, host, str(port), "evals", *arguments],
+        cwd=REPO_ROOT,
+        env=environment,
+        capture_output=True,
+        text=True,
+        timeout=300,
+        check=False,
+    )
+
+
+async def test_the_retention_experiment_runs_keyless_under_the_outbound_guard(
+    sessionmaker: Maker, test_database_url: str, tmp_path: Path
+) -> None:
+    """Acceptance: both arms, every deterministic check reporting, no outbound call."""
+    results_dir = tmp_path / "results"
+    result = await _command(test_database_url, results_dir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "wiring, not retention" in result.stdout
+
+    data = _only_result(results_dir)
+    cases = _cases()
+    phases = sum(len(c.phases) for c in cases)
+    facts = sum(len(c.seeded_facts) for c in cases)
+    assert (data["kind"], data["mode"], data["adapter"]) == ("context_retention", "fake", "fake")
+    assert data["versions"]["dataset"]["case_count"] == len(cases)
+    assert data["aborted"] is None
+
+    full = data["arms"]["full-history"]
+    summaries = data["arms"]["phase-summaries"]
+    for arm in (full, summaries):
+        assert (arm["cases"], arm["passed"], arm["failed"]) == (len(cases), len(cases), 0)
+        assert arm["outcomes"] == {"completed": len(cases)}
+        for name in ("decision_completed", "fact_in_pack", "canary_absent", "budget_respected"):
+            assert arm["checks"][name]["pass"] == len(cases), name
+        # Plumbing only: the fake summaries keep every fact by construction.
+        assert arm["fact_retention"] == {
+            "retained": facts,
+            "facts": facts,
+            "rate": 1.0,
+            "missing": [],
+        }
+        assert arm["decision_path_ms"]["median"] > 0
+        assert arm["first_token_ms"].startswith("not measured")
+        assert arm["judge"].startswith("pending")
+        assert arm["usage"]["by_task"]["decision"]["calls"] == len(cases)
+        assert arm["usage"]["retry_attempts"] == 0
+    assert full["checks"]["no_summary_of_summary"] == {
+        "pass": 0,
+        "fail": 0,
+        "n/a": len(cases),
+        "rate": None,
+    }
+    assert summaries["checks"]["no_summary_of_summary"]["pass"] == len(cases)
+    assert "summary" not in full["usage"]["by_task"]
+    assert summaries["usage"]["by_task"]["summary"]["calls"] == phases
+    assert summaries["usage"]["llm_calls"] == phases + len(cases)
+    # Both packs are measured with the same estimator, within the same budget.
+    for arm in (full, summaries):
+        context = arm["decision_context"]
+        assert context["estimators"] == ["fake"]
+        assert context["estimated_input_tokens"]["max"] <= context["input_budget"]["min"]
+    versions = data["versions"]["arms"]
+    assert versions["phase-summaries"]["effective_reasoning_effort"] == {
+        "decision": "not_applicable",
+        "summary": "not_applicable",
+    }
+    assert not CANARY_PATTERN.search(json.dumps(data))
+    async with sessionmaker() as db:
+        adapters = set((await db.execute(select(LlmCall.adapter))).scalars())
+    assert adapters == {"fake"}
+
+
+async def test_the_retention_judge_runs_keyless_with_synthetic_verdicts(
+    sessionmaker: Maker, test_database_url: str, tmp_path: Path
+) -> None:
+    results_dir = tmp_path / "results"
+    result = await _command(test_database_url, results_dir, "--judge", "context_retention@1")
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = _only_result(results_dir)
+    judge = data["judge"]
+    facts = sum(len(c.seeded_facts) for c in _cases())
+    assert (judge["judge"], judge["live"], judge["status"]) == (
+        "context_retention@1",
+        False,
+        "completed",
+    )
+    assert judge["failures"] == []
+    assert len(judge["calls"]) == 2 * len(_cases())
+    assert judge["usage"]["llm_calls"] == 2 * len(_cases())
+    for arm in ("full-history", "phase-summaries"):
+        metrics = data["arms"][arm]["judge"]
+        assert metrics["all"] == {"pass": 0, "fail": 0, "uncertain": facts, "rate": None}
+        assert metrics["judged_runs"] == len(_cases())
+    assert len(judge["human_review"]) == 2 * facts
+    # Judge attempts stay out of the interview's llm_calls (REA-117).
+    async with sessionmaker() as db:
+        tasks = set((await db.execute(select(LlmCall.task))).scalars())
+    assert "judge" not in tasks

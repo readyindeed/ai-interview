@@ -8,6 +8,7 @@ export APP_DATABASE_URL=<the printed URL>
 uv run alembic upgrade head
 uv run python -m evals run evals/experiments/m01_baseline.yaml                 # M01 baseline
 uv run python -m evals run evals/experiments/m02_single_vs_decision_first.yaml # M02 comparison
+uv run python -m evals run evals/experiments/m03_context_retention.yaml        # M03 retention
 ```
 
 Each case runs as a real interview session in the database named by `APP_DATABASE_URL`, and the runner leaves
@@ -21,7 +22,8 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `datasets/workflow/baseline/dev/cases.jsonl` | M01 workflow cases, one JSON object per line, validated by `evals/dataset.py` as `Case` |
 | `datasets/component/decision/dev/cases.jsonl` | 30 decision cases (M02 D15), validated as `DecisionCase`: 8 transition, 10 injection, 6 off-topic, 6 invalid output |
 | `datasets/component/decision/heldout/cases.jsonl` | 8 held-out decision cases. No committed experiment runs them, and prompts are never tuned against them; a test enforces the first part |
-| `datasets/workflow/context_retention/dev/cases.jsonl` | 3 synthetic long sessions with seeded critical facts (M03 D15), validated as `ContextRetentionCase`: the completed phases and their turns, the seeded facts (phase, turn, kind, text), and per phase a fake summary that keeps them (`$turn:<n>` stands for the n-th candidate message of the phase). REA-20 added them and uses them in `tests/integration/test_phase_summaries.py`; `runners/retention.py` runs them (REA-126); the experiment file, evaluators and judge come with M03-T07. No held-out cases yet |
+| `datasets/workflow/context_retention/dev/cases.jsonl` | 4 synthetic long sessions with seeded critical facts (M03 D15), validated as `ContextRetentionCase`. Each case has the completed phases and their turns, and the seeded facts (phase, turn, kind, `statement` for the judge, `must_contain` substrings). Each phase also has a fake summary that keeps the facts; `$turn:<n>` stands for the n-th candidate message of the phase. REA-20 added 3 of them; REA-57 added a five-phase session and the `statement` field |
+| `datasets/workflow/context_retention/heldout/cases.jsonl` | 3 held-out retention cases (REA-57). No committed experiment runs them, and a test enforces it. A held-out run needs its own approval |
 | `runners/baseline.py` | Runs an M01 case through the app's own services, `baseline.run_turn` and `create_gateway` |
 | `runners/decision.py` | Runs a decision case through one arm: a whole single-pass or decision-first turn, or one decision-first call alone (`component: decision` or `response`) |
 | `runners/full_history.py` | The retention baseline (M03 A18, REA-126): an eval-only decision pack with every completed phase's messages verbatim instead of summaries. The app never imports it |
@@ -30,7 +32,11 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `evaluators/deterministic.py` | M01's five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
 | `evaluators/decision.py` | M02's checks (`schema_valid`, `intent_match`, `action_match`, `transition_valid`, `guard_override_rate`, plus `turn_completed`) and the metrics of one arm |
 | `evaluators/judge.py`, `judges/response_quality.v1.md` | The semantic judge contract and its versioned prompt; `evaluators/live_judge.py` connects it to the gateway (REA-117) |
+| `evaluators/retention.py` | The retention checks (`decision_completed`, `fact_in_pack`, `canary_absent`, `budget_respected`, `no_summary_of_summary`) and one arm's metrics (REA-57) |
+| `evaluators/retention_judge.py`, `judges/context_retention.v1.md` | The `context_retention@1` judge: one verdict per seeded fact (REA-57) |
 | `comparison.py` | Runs a comparison and writes its result |
+| `retention.py` | Runs a `suite: context_retention` comparison and writes its result (REA-57) |
+| `labels/` | Human labels for judge calibration; the format is in `labels/README.md` |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |
 
 Every case is synthetic or curated, and is admitted only after a human review. Never add real sessions.
@@ -93,6 +99,28 @@ An arm's `context` says how its decision call learns about earlier phases:
 - `versions.arms.<id>.context` records each arm's strategy (`null` for the single-pass baseline).
 - Fake mode for retention cases plays each phase's `fake_summary` (only the `phase_summaries` arm asks for them) and one fixed decision. That checks the wiring, not retention: the fake summaries keep every seeded fact by construction, and the full history keeps them trivially.
 
+## Context retention experiment (M03-T07, REA-57)
+
+A comparison with `suite: context_retention` runs `ContextRetentionCase`s, not decision cases.
+
+- **Arms.** Every arm must be a `component: decision` arm (A18). `m03_context_retention.yaml` (keyless) and `m03_context_retention_baseten_live.yaml` (paid, `pace_seconds: 8`) compare `full_history` with `phase_summaries` on the dev cases. Everything except the context is held equal.
+- **A run** seeds the case's completed phases. It then runs the first turn of the next phase: in the `phase_summaries` arm one summary per completed phase, then the decision and the guard. Nothing is committed.
+- **Checks** (`evaluators/retention.py`):
+  - `fact_in_pack` looks for each fact's substrings in the pack's history only: summaries, structured facts and earlier candidate messages. Rules, knowledge and the current message are left out.
+  - `no_summary_of_summary` reads each summary call's `context_meta`.
+- **Metrics:**
+  - the fact retention rate;
+  - the decision pack estimate;
+  - `decision_path_ms`, the summary calls, the decision call and the guard (no reply runs, so whole-turn `first_token_ms` is not measured);
+  - usage per task, with `summary` apart from `decision` and cached input tokens;
+  - the reasoning setting of each task, summaries included (A11).
+- **Judge.** `--judge context_retention@1` is opt-in and allowed on the retention dev cases only.
+  - It sees the seeded facts, the candidate's last message and the decision; never the arm or the pack.
+  - It returns `relevant` and `pass`, `fail` or `uncertain` for every fact, reported over all facts and over the relevant ones.
+  - Each suite accepts only its own judge.
+- **The paid confirmation** counts decision and summary calls separately.
+- **Keyless results check the wiring only.** Results and lessons are in [`M03-context-retention.md`](../docs/development/experiments/M03-context-retention.md).
+
 ## Pacing and retries (REA-119)
 
 A live provider may rate-limit a run: in the first Baseten comparisons, most cases got at least one `429`.
@@ -128,6 +156,7 @@ Live experiment configurations (each new run needs its own approval):
 | `m02_single_vs_decision_first_baseten_live.yaml` | single-pass vs decision-first on the same cases, provider and model |
 | `m02_baseten_reasoning_effort_live.yaml` | Baseten `decision` and `response` calls with the runtime reasoning default vs `reasoning_effort="none"` |
 | `m02_openai_decision_schema_smoke_live.yaml` | one OpenAI decision call with the real strict `InterviewDecision` schema; run it before any OpenAI comparison |
+| `m03_context_retention_baseten_live.yaml` | full history vs phase summaries on the retention dev cases, decision calls and summary calls, with the optional `context_retention@1` judge |
 
 ## Response-quality judge (REA-117)
 
@@ -179,4 +208,5 @@ including for skipped or aborted arms, not proof that a task ran; use the case's
 
 Write the results of a reviewed run up in `docs/development/experiments/`:
 [`M01-baseline.md`](../docs/development/experiments/M01-baseline.md),
-[`M02-decision-first.md`](../docs/development/experiments/M02-decision-first.md).
+[`M02-decision-first.md`](../docs/development/experiments/M02-decision-first.md),
+[`M03-context-retention.md`](../docs/development/experiments/M03-context-retention.md).

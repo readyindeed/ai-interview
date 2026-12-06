@@ -27,6 +27,12 @@ completed phase's messages verbatim on the same ``decision@N`` prompt, with no
 summary call. Only a ``component: decision`` arm may use it, because the
 runtime turn graph is never changed for an eval.
 
+``suite`` (REA-57) names the kind of cases a comparison runs: ``decision``
+(default, ``DecisionCase``, M02) or ``context_retention``
+(``ContextRetentionCase``, the M03-T07 retention experiment,
+``evals.retention``). A retention suite runs ``component: decision`` arms only
+(A18). The optional judge is restricted to each suite's curated dev cases.
+
 ``pace_seconds`` (REA-119) makes a live comparison wait that long between two
 runs that call the provider (``evals.comparison.run_paced``), to stay under a
 provider's rate limit. It is eval pacing only: the gateway's retry policy (M01
@@ -71,6 +77,15 @@ type Component = Literal["decision", "response"]
 type ReasoningEffort = Literal["runtime", "none"]
 # How a decision arm builds its context (M03 D15, A18; REA-126).
 type ContextStrategy = Literal["phase_summaries", "full_history"]
+# The kind of cases a comparison runs (REA-57).
+type Suite = Literal["decision", "context_retention"]
+
+# The only dataset each suite's judge may run on: curated dev cases (REA-117 for
+# decisions, REA-57 for retention). A dataset of the wrong kind fails to load.
+JUDGE_DATASETS: dict[str, Path] = {
+    "decision": REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl",
+    "context_retention": REPO_ROOT / "evals/datasets/workflow/context_retention/dev/cases.jsonl",
+}
 
 
 class ExperimentError(ValueError):
@@ -163,6 +178,7 @@ class ComparisonExperiment(BaseModel):
 
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
     description: str = ""
+    suite: Suite = "decision"
     provider: str
     model: str = Field(min_length=1)
     dataset: str = Field(min_length=1)
@@ -185,10 +201,13 @@ class ComparisonExperiment(BaseModel):
     def _arms(self) -> Self:
         if self.pace_seconds and self.mode != "live":
             raise ValueError("pace_seconds is for live runs: a fake run calls no provider")
+        if self.suite == "context_retention" and any(a.component != "decision" for a in self.arms):
+            # A18: the retention arms are decision calls; the turn graph is not changed.
+            raise ValueError("a context_retention suite runs component: decision arms only")
         if self.judge is not None:
-            approved = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
+            approved = JUDGE_DATASETS[self.suite]
             if self.dataset_path.resolve() != approved.resolve():
-                raise ValueError("judge is restricted to the curated decision dev dataset")
+                raise ValueError(f"judge is restricted to the curated {self.suite} dev dataset")
         ids = [arm.id for arm in self.arms]
         if len(set(ids)) != len(ids):
             raise ValueError("arm ids must be unique")

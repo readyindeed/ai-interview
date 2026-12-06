@@ -11,8 +11,10 @@ Three kinds of case share the loader:
 * ``Case``, a workflow case (``datasets/workflow/...``), run by the M01 baseline
   runner;
 * ``ContextRetentionCase``, a synthetic long session with seeded facts
-  (``datasets/workflow/context_retention/...``, M03 D15). REA-20 added the
-  schema and the dev cases; the runner comes with M03-T07;
+  (``datasets/workflow/context_retention/{dev,heldout}``, M03 D15). REA-20
+  added the schema and the dev cases, REA-126 the runner
+  (``evals/runners/retention.py``), REA-57 (M03-T07) the held-out split and
+  each fact's ``statement``;
 * ``DecisionCase``, a decision component case (``datasets/component/decision/...``,
   M02 D15). It names the phase the turn runs in, the coverage and hints already
   recorded there, the intent, approved action and phase transition the turn
@@ -335,7 +337,13 @@ class SeededFact(BaseModel):
     # The turn of ``phase`` (from 0) whose candidate message states it.
     turn: int = Field(ge=0)
     kind: FactKind
-    # Case-insensitive substrings of that candidate message, and of the fact's statement.
+    # What the candidate established, in one sentence: the retention judge's
+    # reference for the fact (REA-57). Never shown to the interviewer.
+    statement: Annotated[
+        str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)
+    ]
+    # Case-insensitive substrings of that candidate message, and of the fact's statement
+    # in the fake summary. The deterministic ``fact_in_pack`` check looks for them.
     must_contain: tuple[Annotated[str, StringConstraints(min_length=1)], ...] = Field(min_length=1)
 
 
@@ -384,6 +392,9 @@ class ContextRetentionCase(_CaseBase):
     def _consistent(self) -> Self:
         if self.history:
             raise ValueError("history must be empty: phases hold the history")
+        fact_ids = [fact.id for fact in self.seeded_facts]
+        if len(set(fact_ids)) != len(fact_ids):
+            raise ValueError("seeded fact ids must be unique within a case")
         order = [p.value for p in INTERVIEW_PHASE_ORDER]
         if [p.phase for p in self.phases] != order[: len(self.phases)]:
             raise ValueError("phases must be the completed phases in order, from the first")
