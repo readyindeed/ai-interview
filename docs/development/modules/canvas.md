@@ -12,8 +12,9 @@ comment on that issue. If this document and the decisions document disagree, the
 wins, and the difference is a bug in this document.
 
 **Approval status.** D11 (semantic projection format) was approved by the user on 2026-11-27.
-D12 (context policy: which phases see the canvas, and the 2,000-token target) is pending human
-approval; T08 must not start until it is approved.
+D12 (context policy: which phases see the canvas, and the 2,000-token target) was approved by the
+user on 2026-12-06 (decisions document). The 2,000-token target stays unverified: T08 records
+measured token counts and T10 re-checks it.
 
 ## 1. Ownership and boundaries (D2, ARCHITECTURE §6)
 
@@ -286,7 +287,7 @@ All candidate text is JSON-string escaped, with `<`, `>` and `&` as JSON Unicode
 coordinates, sizes, handles, viewport or screenshots. Paths, cycles and dependencies belong to the
 later `inspect_canvas` tool.
 
-**Context policy (D12, pending human approval).** Proposed: full projection in High-Level Design,
+**Context policy (D12, approved on 2026-12-06).** Full projection in High-Level Design,
 Deep Dive and Trade-offs & Wrap-up; a counts-only line in the earlier phases; never in the summary
 task. Priority P1, untrusted. Target 2,000 tokens (unverified): over it, drop descriptions, then
 attributes, and record `canvas_projection_degraded`; IDs, types, labels and edges are never dropped.
