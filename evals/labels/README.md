@@ -1,0 +1,30 @@
+# Human labels (ARCHITECTURE §12, M03 D15)
+
+Judge verdicts are not ground truth. Human labels written here are what each judge is calibrated against.
+
+No labels exist yet. The first labels will be for `context_retention@1` (REA-57), on the outputs of the approved live run of 2026-12-06 (`docs/development/experiments/M03-context-retention.md`).
+
+## Rules
+
+- Label only outputs of approved runs on synthetic or curated cases. Never label real sessions, and never add them to a dataset.
+- Label without looking at the judge's verdict first, and without knowing the arm when you can avoid it.
+- Keep development and held-out labels apart, as the datasets are.
+- A labels file is versioned in Git like a dataset. Correct a label by a new line with a later `labeled_at`; never edit a line in place.
+
+## Format: `context_retention/<run_id>.jsonl`
+
+One JSON object per line, one line per seeded fact of one judged run:
+
+| Field | Value |
+|---|---|
+| `run_id` | the result file's `run_id`, for example `20261206T125719656282Z-m03-context-retention-baseten-live` |
+| `case` | the case id |
+| `arm` | the arm id |
+| `fact_id` | the seeded fact's id |
+| `relevant` | `true` or `false`, as the judge rules define it (`evals/judges/context_retention.v1.md`) |
+| `label` | `pass`, `fail` or `uncertain` |
+| `note` | optional, at most 300 characters |
+| `labeler` | a role, never a name or an e-mail address (for example `developer-1`) |
+| `labeled_at` | ISO 8601 date |
+
+Agreement is computed by hand until there are enough labels to justify a tool. Count verdict agreement and relevance agreement apart, and leave `uncertain` out of both.

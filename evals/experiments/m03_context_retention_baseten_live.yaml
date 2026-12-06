@@ -1,0 +1,35 @@
+# M03-T07 (REA-57): full history vs phase summaries on Baseten (M03 D15, A11, A18).
+# PAID: every run needs the developers' explicit approval, --allow-paid, a key and
+# an interactive "yes". Dev cases only; a held-out run needs its own approval.
+# Same arms as m03_context_retention.yaml; the reasoning setting is the runtime one
+# in both arms (decision and summary: parameter omitted, provider default).
+id: m03-context-retention-baseten-live
+description: >-
+  Context retention on Baseten: the same decision call of the first turn of a new
+  phase, with every earlier message verbatim (full_history) or with real phase
+  summaries and structured facts (phase_summaries).
+suite: context_retention
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/workflow/context_retention/dev/cases.jsonl
+mode: live
+# The M02 value (A11): a phase_summaries run makes several calls in a row.
+pace_seconds: 8
+arms:
+  - id: full-history
+    workflow_version: decision-first@3
+    prompt: decision@3+response@3
+    component: decision
+    context: full_history
+  - id: phase-summaries
+    workflow_version: decision-first@3
+    prompt: decision@3+response@3
+    component: decision
+    context: phase_summaries
+judge:
+  provider: baseten
+  model: zai-org/GLM-5.3-Flash
+  max_calls: 8
+  # One verdict per seeded fact: 1024 tokens cut a 7-fact answer in the first
+  # live run (2026-12-06, decision_truncated).
+  max_output_tokens: 2048
