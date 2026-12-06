@@ -83,6 +83,16 @@ def test_the_live_retention_experiment_is_paced_on_the_dev_cases() -> None:
     assert experiment.arms == fake.arms
 
 
+@pytest.mark.parametrize("path", [FAKE, LIVE], ids=["fake", "live"])
+def test_the_retention_judge_output_limit_fits_one_verdict_per_fact(path: Path) -> None:
+    """The first live run (2026-12-06) cut a 7-fact answer at 1024 tokens
+    (``decision_truncated``); seven verdicts with 300-character rationales need more."""
+    experiment = load_experiment(path)
+    assert isinstance(experiment, ComparisonExperiment)
+    assert experiment.judge is not None
+    assert experiment.judge.max_output_tokens == 2048
+
+
 def test_a_retention_suite_runs_decision_arms_only(tmp_path: Path) -> None:
     whole_turn = {k: v for k, v in _arm("whole", "phase_summaries").items() if k != "component"}
     with pytest.raises(ExperimentError, match="component: decision"):

@@ -139,10 +139,10 @@ Metrics per arm:
   one-hour cache against a 15-minute phishing takedown.
 - **New field.** Each seeded fact now has a `statement`, the judge's reference
   for the fact.
-- **Human review: pending.** The 3 REA-20 dev cases had no recorded review
-  (REA-128). The 4 cases added here are written for this PR. They are admitted
-  only after the developers review them in the REA-57 PR; this line records the
-  review when it happens.
+- **Human review: done.** A developer reviewed and approved all 7 cases
+  (the 3 from REA-20 and the 4 added here) in the REA-57 PR on 2026-12-06,
+  after the live run. No case or fact changed in the review, so the live
+  results below were measured on the approved cases.
 
 ## Configuration and versions
 
@@ -241,6 +241,10 @@ Usage is complete in this file (`usage_incomplete = false`).
   `full-history` arm, 7 facts. The judge's output limit (1024 tokens) did not
   fit seven verdicts with rationales. The run is reported as a failure, not a
   verdict, and the CLI exits with 2 for a judge failure.
+- After this run the judge's `max_output_tokens` was raised to 2048 in both
+  retention experiment files (a unit test pins it). The prompt and the
+  `context_retention@1` version did not change. The new limit is not yet
+  measured in a live run.
 - The arms got different `relevant` counts for the same case and facts. For
   example, in `scale-numbers-to-design` only the `phase-summaries` decision was
   judged to touch the read ratio. Relevance is the judge's reading of each
@@ -288,8 +292,7 @@ Usage is complete in this file (`usage_incomplete = false`).
 - `fact_in_pack` is a substring check: it shows that facts reached the pack,
   not that the decision used them.
 - The judge is uncalibrated: no human labels exist yet (`evals/labels/`). One
-  call failed on the output limit.
-- The datasets have no recorded human review yet (see Datasets).
+  call failed on the 1024-token output limit (raised to 2048 since).
 - The decision-only arms say nothing about the reply (A10 phase drift) or about
   user-visible time to first token.
 
@@ -302,7 +305,7 @@ Usage is complete in this file (`usage_incomplete = false`).
 - Substring retention checks must exclude static grounding text: a fact's words
   can appear in `knowledge.md`.
 - A per-fact judge needs an output limit that grows with the fact count. 1024
-  tokens did not fit seven verdicts.
+  tokens did not fit seven verdicts; the retention judge now allows 2048.
 - The `relevant` flag makes the "used the fact" rate depend on the judge's
   reading of each decision. Human labels must check relevance as well as
   verdicts.
@@ -317,13 +320,12 @@ evidence of this experiment.
 | A long synthetic session triggers summaries and budget enforcement; prior-phase critical facts survive; the original transcript stays intact | Keyless tests (REA-128): `tests/integration/test_phase_summaries.py`, `test_context_integration.py`, `tests/unit/test_context_worst_case.py` (A16). Here: 5-phase sessions summarized with real summaries (live, 14 summaries, `no_summary_of_summary` 4/4), all 20 seeded facts in the decision pack in both arms, `budget_respected` 8/8. The transcript is never changed by the eval (`test_evals_retention.py` checks the seeded turns) | Met for the tested cases. Budget **compression** was not triggered by these cases (live or keyless); it is covered only by the keyless unit tests |
 | No summary-of-summary; essential instructions, facts and evidence never silently dropped; oversized essential context gives a controlled error | `no_summary_of_summary` pass 4/4 (fake) and 4/4 (live) from each summary call's `context_meta`. REA-128 and A16 for the controlled `context_budget_exceeded`. Here the guard dropped the invalid evidence of finding 4 with a recorded adjustment | Met in tests and in this run |
 | New sessions get no earlier session results; summaries follow the session provider policy; debug mode adds no calls and changes no behavior | REA-128 (keyless tests). Here every summary call used the session's provider and model (`baseten`, `DeepSeek-V4.1-Flash-1017`, `task=summary`), and every case ran in a fresh session | Met (REA-128); the provider policy is confirmed live here |
-| Full-history vs phase-summary experiment prepared with retention checks; quality, latency and usage recorded or marked pending | This document, `m03_context_retention*.yaml`, the checks and the judge above, one approved live run | Prepared and run once. Still open: human labels for judge calibration, human review of the cases, a held-out run (separate approval), a whole-turn latency measure, and longer cases where the arms can differ |
+| Full-history vs phase-summary experiment prepared with retention checks; quality, latency and usage recorded or marked pending | This document, `m03_context_retention*.yaml`, the checks and the judge above, one approved live run | Prepared and run once. Still open: human labels for judge calibration, a held-out run (separate approval), a whole-turn latency measure, and longer cases where the arms can differ |
 
 The milestone checkboxes are for the developers to tick.
 
 ## Open points
 
-- Human review of the 7 retention cases (4 added here, 3 from REA-20).
 - Human labels for `context_retention@1` (format in `evals/labels/README.md`).
-- The judge output limit for cases with many facts (one `decision_truncated`).
+- The 2048-token judge limit is unmeasured live; check it on the next approved run.
 - Longer, compression-triggering cases before any held-out run.
