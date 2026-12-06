@@ -7,10 +7,12 @@ This checks the wiring of the two contexts, not retention: the fake summaries
 keep every seeded fact by construction.
 """
 
+from collections.abc import Iterator
 from functools import cache
 from typing import Any
 
 import pytest
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -38,6 +40,18 @@ SUMMARIES = Arm(
     component="decision",
 )
 FULL = SUMMARIES.model_copy(update={"id": "full-history", "context": "full_history"})
+
+
+@pytest.fixture(autouse=True)
+def _no_cached_loggers() -> Iterator[None]:
+    """The phase_summaries arm logs through the summary module. With
+    ``cache_logger_on_first_use`` on (``configure_logging``), a logger first used
+    here would keep its processors, and ``capture_logs`` in later tests
+    (``test_phase_summaries.py``) would no longer see its events."""
+    cached = structlog.get_config()["cache_logger_on_first_use"]
+    structlog.configure(cache_logger_on_first_use=False)
+    yield
+    structlog.configure(cache_logger_on_first_use=cached)
 
 
 @cache
