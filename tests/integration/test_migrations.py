@@ -11,7 +11,7 @@ from typing import Any
 import pytest
 from alembic import command
 from sqlalchemy import make_url, text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
 from app.config import Settings
@@ -45,18 +45,18 @@ async def test_upgrade_downgrade_round_trip(
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0005_context",)
+        assert await _revision(engine) == ("0006_canvas",)
 
         caplog.clear()
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0005_context",)
+        assert await _revision(engine) == ("0006_canvas",)
         assert "Running upgrade" not in caplog.text  # the second run is a no-op
 
         await asyncio.to_thread(command.downgrade, config, "base")
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0005_context",)
+        assert await _revision(engine) == ("0006_canvas",)
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")
 
@@ -108,10 +108,10 @@ async def test_m01_sessions_are_upgraded_and_m01_check_is_restored(
             "UPDATE interview_sessions SET status = 'paused', active_since = NULL",
         )
         # A paused session has no M01 status: downgrade refuses and changes nothing
-        # (the whole downgrade, 0005_context's step included, is one transaction).
+        # (the whole downgrade, the later revisions' steps included, is one transaction).
         with pytest.raises(IntegrityError):
             await asyncio.to_thread(command.downgrade, config, "0003_llm_calls")
-        assert await _revision(engine) == ("0005_context",)
+        assert await _revision(engine) == ("0006_canvas",)
 
         await _sql(
             engine,
@@ -244,6 +244,186 @@ async def test_0005_context_tables_columns_and_constraints(
         await clear_interview_tables(engine)
 
 
+EMPTY_GRAPH = '{"schema_version": 1, "nodes": [], "edges": []}'
+EMPTY_LAYOUT = '{"nodes": {}, "edges": {}}'
+DRAFT_INSERT = (
+    "INSERT INTO canvas_drafts (session_id, schema_version, semantic_graph, layout)"
+    " VALUES (:session_id, 1, CAST(:graph AS jsonb), CAST(:layout AS jsonb))"
+)
+REVISION_INSERT = (
+    "INSERT INTO canvas_revisions (id, session_id, revision_no, source_draft_version,"
+    " schema_version, content_hash, semantic_graph, layout, node_count, edge_count, reason)"
+    " VALUES (:id, :session_id, :revision_no, :source_draft_version, 1, :content_hash,"
+    " CAST(:graph AS jsonb), CAST(:layout AS jsonb), :node_count, :edge_count, :reason)"
+)
+TURN_INSERT = (
+    "INSERT INTO turns (id, session_id, seq, client_turn_id, status, workflow_version,"
+    " canvas_revision_id)"
+    " VALUES (:id, :session_id, 1, :client_turn_id, 'running', 'w', :revision_id)"
+)
+
+
+def _revision_row(session_id: uuid.UUID, **overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "session_id": session_id,
+        "revision_no": 1,
+        "source_draft_version": 0,
+        "content_hash": SHA,
+        "graph": EMPTY_GRAPH,
+        "layout": EMPTY_LAYOUT,
+        "node_count": 0,
+        "edge_count": 0,
+        "reason": "turn_submission",
+    }
+    values.update(overrides)
+    return values
+
+
+async def _canvas_objects(engine: AsyncEngine) -> tuple[int, int, int, int]:
+    """Tables, the trigger function, the trigger and the turns column of 0006_canvas."""
+    [row] = await _sql(
+        engine,
+        "SELECT"
+        " (SELECT count(*) FROM information_schema.tables"
+        "  WHERE table_name IN ('canvas_drafts', 'canvas_revisions')),"
+        " (SELECT count(*) FROM pg_proc WHERE proname = 'canvas_revisions_immutable'),"
+        " (SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_canvas_revisions_immutable'),"
+        " (SELECT count(*) FROM information_schema.columns"
+        "  WHERE table_name = 'turns' AND column_name = 'canvas_revision_id')",
+    )
+    return tuple(row)
+
+
+async def test_0006_canvas_tables_trigger_and_constraints(
+    engine: AsyncEngine, test_settings: Settings
+) -> None:
+    """M04 D7 (REA-33): drafts, immutable revisions and the turn FK."""
+    config = alembic_config(test_settings)
+    session_id, other_session = uuid.uuid4(), uuid.uuid4()
+    try:
+        await clear_interview_tables(engine)
+        assert await _canvas_objects(engine) == (2, 1, 1, 1)
+        for sid in (session_id, other_session):
+            await _sql(engine, SESSION_INSERT, id=sid)
+
+        # The draft starts at version 0 and gets its timestamp from the database.
+        await _sql(
+            engine, DRAFT_INSERT, session_id=session_id, graph=EMPTY_GRAPH, layout=EMPTY_LAYOUT
+        )
+        [draft] = await _sql(engine, "SELECT version, updated_at IS NOT NULL FROM canvas_drafts")
+        assert tuple(draft) == (0, True)
+
+        revision = _revision_row(session_id)
+        await _sql(engine, REVISION_INSERT, **revision)
+        # The same number in another session is fine: numbers are per session.
+        await _sql(engine, REVISION_INSERT, **_revision_row(other_session))
+
+        refused = [
+            (
+                DRAFT_INSERT,
+                {"session_id": session_id, "graph": EMPTY_GRAPH, "layout": EMPTY_LAYOUT},
+            ),
+            (
+                DRAFT_INSERT,
+                {"session_id": uuid.uuid4(), "graph": EMPTY_GRAPH, "layout": EMPTY_LAYOUT},
+            ),
+            (REVISION_INSERT, _revision_row(session_id)),  # UNIQUE(session_id, revision_no)
+            (REVISION_INSERT, _revision_row(uuid.uuid4())),  # unknown session
+            (REVISION_INSERT, _revision_row(session_id, revision_no=2, reason="manual")),
+            (REVISION_INSERT, _revision_row(session_id, revision_no=0)),
+            (REVISION_INSERT, _revision_row(session_id, revision_no=2, content_hash="A" * 64)),
+            (REVISION_INSERT, _revision_row(session_id, revision_no=2, source_draft_version=-1)),
+            (REVISION_INSERT, _revision_row(session_id, revision_no=2, node_count=-1)),
+            (REVISION_INSERT, _revision_row(session_id, revision_no=2, edge_count=-1)),
+        ]
+        for statement, params in refused:
+            with pytest.raises(IntegrityError):
+                await _sql(engine, statement, **params)
+        with pytest.raises(IntegrityError):
+            await _sql(engine, "UPDATE canvas_drafts SET version = -1")
+        await _sql(
+            engine,
+            REVISION_INSERT,
+            **_revision_row(session_id, revision_no=2, reason="report_request"),
+        )
+
+        # D7: a revision never changes after insert, not even to the same value.
+        for statement in (
+            "UPDATE canvas_revisions SET node_count = 5 WHERE id = :id",
+            "UPDATE canvas_revisions SET reason = reason WHERE id = :id",
+        ):
+            with pytest.raises(DBAPIError, match="canvas_revisions rows are immutable"):
+                await _sql(engine, statement, id=revision["id"])
+        [(node_count,)] = await _sql(
+            engine, "SELECT node_count FROM canvas_revisions WHERE id = :id", id=revision["id"]
+        )
+        assert node_count == 0
+
+        # Turns created before M04 have no revision; a referenced revision cannot
+        # be deleted on its own (ON DELETE RESTRICT).
+        await _sql(
+            engine,
+            TURN_INSERT.replace(":revision_id", "NULL"),
+            id=uuid.uuid4(),
+            session_id=other_session,
+            client_turn_id=uuid.uuid4(),
+        )
+        await _sql(
+            engine,
+            TURN_INSERT,
+            id=uuid.uuid4(),
+            session_id=session_id,
+            client_turn_id=uuid.uuid4(),
+            revision_id=revision["id"],
+        )
+        with pytest.raises(IntegrityError):
+            await _sql(engine, "DELETE FROM canvas_revisions WHERE id = :id", id=revision["id"])
+        with pytest.raises(IntegrityError):
+            await _sql(
+                engine,
+                TURN_INSERT,
+                id=uuid.uuid4(),
+                session_id=session_id,
+                client_turn_id=uuid.uuid4(),
+                revision_id=uuid.uuid4(),
+            )
+
+        # Deleting a session removes its draft (cascade). Revisions keep a plain
+        # FK, so a session with revisions is not deleted (as with its turns).
+        await _sql(engine, "DELETE FROM canvas_revisions WHERE session_id = :id", id=other_session)
+        await _sql(engine, "DELETE FROM turns WHERE session_id = :id", id=other_session)
+        await _sql(
+            engine, DRAFT_INSERT, session_id=other_session, graph=EMPTY_GRAPH, layout=EMPTY_LAYOUT
+        )
+        await _sql(engine, "DELETE FROM interview_sessions WHERE id = :id", id=other_session)
+        assert (
+            await _sql(
+                engine, "SELECT 1 FROM canvas_drafts WHERE session_id = :id", id=other_session
+            )
+            == []
+        )
+        with pytest.raises(IntegrityError):
+            await _sql(engine, "DELETE FROM interview_sessions WHERE id = :id", id=session_id)
+
+        # The approved index set (REA-33 S1): UNIQUE(session_id, revision_no) only.
+        indexes = await _sql(
+            engine,
+            "SELECT indexname FROM pg_indexes WHERE tablename = 'canvas_revisions' ORDER BY 1",
+        )
+        assert [name for (name,) in indexes] == [
+            "canvas_revisions_pkey",
+            "uq_canvas_revisions_session_revision_no",
+        ]
+
+        await clear_interview_tables(engine)
+        await asyncio.to_thread(command.downgrade, config, "0005_context")
+        assert await _canvas_objects(engine) == (0, 0, 0, 0)
+    finally:
+        await asyncio.to_thread(command.upgrade, config, "head")
+        await clear_interview_tables(engine)
+
+
 def _guarded_alembic(
     database_url: str, allowed: tuple[str, int], *arguments: str
 ) -> subprocess.CompletedProcess[str]:
@@ -276,7 +456,7 @@ def test_alembic_cli_reads_the_url_from_app_settings(
         result = _guarded_alembic(test_database_url, destination, *arguments)
         assert result.returncode == 0, result.stderr
         outputs.append(result.stdout + result.stderr)
-    assert "0005_context (head)" in outputs[-1]
+    assert "0006_canvas (head)" in outputs[-1]
     password = make_url(test_database_url).password
     assert password
     assert all(password not in output for output in outputs)
