@@ -123,7 +123,7 @@ def test_every_d10_code_has_retryable_and_user_action() -> None:
     assert ERROR_TABLE["decision_refused"] == (False, "edit_input")
     assert ERROR_TABLE["response_truncated"] == (True, "retry")
     # M03 D14 (REA-18): context assembly and phase summaries.
-    assert ERROR_TABLE["context_budget_exceeded"] == (False, "edit_input")
+    assert ERROR_TABLE["context_budget_exceeded"] == (False, "none")
     assert ERROR_TABLE["context_window_unknown"] == (False, "none")
     assert ERROR_TABLE["phase_summary_failed"] == (True, "retry")
     assert ERROR_TABLE["phase_summary_invalid"] == (True, "retry")

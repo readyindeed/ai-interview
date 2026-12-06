@@ -542,15 +542,16 @@ turn_started → decision_started? → response_started? → message_delta* → 
   (approved 2026-12-02, REA-23): if the session really was paused or finished meanwhile, the retry
   answers 409 `session_paused` or `session_completed`.
 - M03 adds four codes (M03 D14, A6; `ERROR_TABLE` in `backend/app/llm/errors.py`):
-  `context_budget_exceeded` (not retryable, `edit_input`): the essential context does not fit the
+  `context_budget_exceeded` (not retryable, `none` since A16): the essential context does not fit the
   call's budget even after compression; `context_window_unknown` (not retryable, `none`): neither
   LiteLLM's model map nor `APP_<PROVIDER>_MAX_INPUT_TOKENS` gives the model's window;
   `phase_summary_failed` (retryable): a retryable provider or transport failure of the summary call;
   `phase_summary_invalid` (retryable): the summary did not match its schema. Every other gateway code
   of a summary call passes through unchanged, so `decision_refused`, `content_policy` and
   `decision_truncated` can also come from the summary (approved for REA-20). In all of them the
-  candidate input is kept for retry and nothing of the turn is committed. REA-127 tracks the case
-  where `context_budget_exceeded` comes from earlier-phase data that no input edit can shrink.
+  candidate input is kept for retry and nothing of the turn is committed. `context_budget_exceeded`
+  says "none" rather than "edit your message" because its cause is usually earlier-phase data that
+  no input edit can shrink (M03 A16, REA-127); its text also names an early finish and a new session.
 - `EventSequencer` enforces the order (REA-23): `phase_changed`, `session_state` and `turn_completed`
   are refused until the runner marks the commit, `error` is refused after it, and no event follows
   a terminal event.

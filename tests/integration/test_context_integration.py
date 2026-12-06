@@ -11,7 +11,6 @@ ids of the messages it summarizes.
 
 import asyncio
 import json
-import math
 import uuid
 from collections.abc import Sequence
 from contextlib import aclosing
@@ -24,6 +23,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.content.loader import CONTENT_DIR, ScenarioCatalog, load_catalog
+from app.context.budget import compute_budget
+from app.context.limits import SAFETY_MARGIN_PERCENT, TASK_MAX_OUTPUT_TOKENS
 from app.context.summaries import PhaseSummaryRow
 from app.interview import service
 from app.interview.domain.decision import InterviewDecision
@@ -271,10 +272,21 @@ def text_of(request: LlmRequest) -> str:
 
 
 def window_for_decision_budget(budget: int) -> ModelWindow:
-    """A model window whose D8 decision budget (openai: m = 10 %, R = 1024) is ``budget``."""
-    return ModelWindow(
-        max_input_tokens=math.ceil(budget * 100 / 90) + 1024, max_output_tokens=16_384
+    """A model window whose D8 openai decision budget is exactly ``budget``.
+
+    ``R`` and ``m`` come from ``app.context.limits`` (REA-127), so a margin or
+    reserve change cannot leave this helper stale: the assertion checks it.
+    """
+    keep = 100 - SAFETY_MARGIN_PERCENT["openai"]
+    window = ModelWindow(
+        max_input_tokens=-(-budget * 100 // keep) + TASK_MAX_OUTPUT_TOKENS["decision"],
+        max_output_tokens=16_384,
     )
+    computed = compute_budget(
+        task="decision", provider="openai", window=window, configured_max_input_tokens=None
+    )
+    assert computed.input_budget == budget
+    return window
 
 
 def checklist_item(catalog: ScenarioCatalog, phase: Phase) -> str:
@@ -607,6 +619,8 @@ async def test_an_oversized_essential_context_fails_with_context_budget_exceeded
     assert turned.types == ["turn_started", "decision_started", "error"]
     error = turned.last
     assert (error.data.code, error.data.retryable) == ("context_budget_exceeded", False)  # type: ignore[union-attr]
+    # A16 (REA-127): no "shorten your message"; earlier-phase data is usually the cause.
+    assert error.data.user_action == "none"  # type: ignore[union-attr]
     assert turned.adapter.structured_requests == ()  # refused before any call
     assert await calls_of(sessionmaker, begun.turn.id) == []
     assert await turn_messages(sessionmaker, begun.turn.id) == ["candidate"]

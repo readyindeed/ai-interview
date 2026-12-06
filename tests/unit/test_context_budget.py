@@ -36,9 +36,9 @@ def test_the_d8_constants() -> None:
         "summary": 2048,
     }
     assert dict(limits.TASK_INPUT_CAPS) == {
-        "decision": 24_000,
-        "response": 12_000,
-        "summary": 32_000,
+        "decision": 40_000,
+        "response": 40_000,
+        "summary": 64_000,
     }
     assert dict(limits.SAFETY_MARGIN_PERCENT) == {
         "openai": 15,
@@ -92,16 +92,16 @@ FORMULA = [
     ("decision", "baseten", 15_180),  # (20000 - 1024) * 80 // 100
     ("decision", "anthropic", 15_180),
     ("decision", "gemini", 15_180),
-    ("response", "openai", 12_000),  # 16_129 > the 12_000 cap
-    ("response", "baseten", 12_000),
-    ("response", "anthropic", 12_000),
-    ("response", "gemini", 12_000),
+    ("response", "openai", 16_129),  # (20000 - 1024) * 85 // 100 = 16129.6
+    ("response", "baseten", 15_180),
+    ("response", "anthropic", 15_180),
+    ("response", "gemini", 15_180),
     ("summary", "openai", 15_259),  # (20000 - 2048) * 85 // 100 = 15259.2
     ("summary", "baseten", 14_361),  # (20000 - 2048) * 80 // 100 = 14361.6
     ("summary", "anthropic", 14_361),
     ("summary", "gemini", 14_361),
 ]
-CAPS = {"decision": 24_000, "response": 12_000, "summary": 32_000}
+CAPS = {"decision": 40_000, "response": 40_000, "summary": 64_000}
 OUTPUT = {"decision": 1024, "response": 1024, "summary": 2048}
 MARGIN = {"openai": 0.15, "baseten": 0.20, "anthropic": 0.20, "gemini": 0.20}
 

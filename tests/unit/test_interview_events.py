@@ -47,7 +47,7 @@ D10: dict[str, tuple[bool, str]] = {
     "decision_refused": (False, "edit_input"),
     "response_truncated": (True, "retry"),
     # M03 D14 (REA-18): context assembly and phase summaries.
-    "context_budget_exceeded": (False, "edit_input"),
+    "context_budget_exceeded": (False, "none"),
     "context_window_unknown": (False, "none"),
     "phase_summary_failed": (True, "retry"),
     "phase_summary_invalid": (True, "retry"),
