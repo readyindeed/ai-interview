@@ -95,10 +95,15 @@ def _check_characters(value: str, *, allow_lf: bool) -> str:
             continue
         if char in _LINE_BREAKS:
             raise PydanticCustomError("newline_not_allowed", "Line breaks are not allowed here.")
+        category = unicodedata.category(char)
         # Category Cc: C0, DEL and C1 controls, which includes tab and NUL.
         # Format characters (Cf, e.g. the zero-width joiner in emoji) are allowed.
-        if unicodedata.category(char) == "Cc":
+        if category == "Cc":
             raise PydanticCustomError("control_character", "Control characters are not allowed.")
+        # Category Cs: a lone surrogate, e.g. from a JSON "\ud800" escape. UTF-8
+        # cannot encode it, so canonical JSON and PostgreSQL would fail later.
+        if category == "Cs":
+            raise PydanticCustomError("invalid_character", "Invalid character.")
     return value
 
 
@@ -274,7 +279,7 @@ class CanvasValidationError(Exception):
 _SAFE_NAME = re.compile(r"[a-z][a-z0-9_]{0,31}")
 _RANGE_ERRORS = frozenset({"greater_than", "greater_than_equal", "less_than", "less_than_equal"})
 _CUSTOM_CODES = frozenset(
-    {"control_character", "newline_not_allowed", "unsupported_schema_version"}
+    {"control_character", "newline_not_allowed", "invalid_character", "unsupported_schema_version"}
 )
 
 

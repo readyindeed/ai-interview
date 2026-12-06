@@ -5,6 +5,7 @@ stable ``{path, code}`` details that ``validate_canvas`` raises, which is the
 contract the canvas API returns as ``error.details`` (D8).
 """
 
+import json
 import unicodedata
 from typing import Any
 
@@ -425,6 +426,36 @@ def test_a_control_character_in_a_description_is_rejected() -> None:
     assert errors(graph(nodes=[node(description="a\x00b")])) == [
         detail("semantic_graph.nodes[0].description", "control_character")
     ]
+
+
+LONE_SURROGATES = [chr(0xD800), chr(0xDBFF), chr(0xDC00), chr(0xDFFF)]
+
+
+@pytest.mark.parametrize("char", LONE_SURROGATES)
+@pytest.mark.parametrize(
+    ("make", "path"),
+    [
+        (lambda t: graph(nodes=[node(label=t)]), "semantic_graph.nodes[0].label"),
+        (lambda t: graph(nodes=[node(description=t)]), "semantic_graph.nodes[0].description"),
+        (
+            lambda t: graph(nodes=[node(attributes={"k": t})]),
+            "semantic_graph.nodes[0].attributes.k",
+        ),
+        (lambda t: graph(edges=[edge(label=t)]), "semantic_graph.edges[0].label"),
+    ],
+    ids=["label", "description", "attribute", "edge_label"],
+)
+def test_a_lone_surrogate_is_rejected(char: str, make: Any, path: str) -> None:
+    # A JSON "\ud800" escape parses to a lone surrogate, which UTF-8 (canonical
+    # JSON, PostgreSQL) cannot encode. Approved on REA-22, 2026-12-06.
+    assert errors(make(f"a{char}b")) == [detail(path, "invalid_character")]
+
+
+def test_a_surrogate_pair_from_json_is_a_valid_character() -> None:
+    # json.loads joins an escaped pair into one astral character.
+    label = json.loads('"\\ud83d\\ude00"')
+    g, _ = validate_canvas(graph(nodes=[node(label=label)]), layout())
+    assert g.nodes[0].label == "\U0001f600"
 
 
 def test_format_characters_are_allowed() -> None:

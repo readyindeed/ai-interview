@@ -95,6 +95,9 @@ across saves and revisions, and later tool arguments reuse the same patterns.
   `control_character`.
 * Line breaks (`\n`, `\r`, U+2028, U+2029) are rejected in single-line fields:
   `newline_not_allowed`. In a description only `\n` is allowed.
+* Lone surrogates (category `Cs`, for example from a JSON `\ud800` escape) are rejected:
+  `invalid_character` (REA-22). UTF-8 cannot encode them, so canonical JSON and PostgreSQL would
+  fail later. An escaped surrogate pair parses to one valid character.
 * Format characters (`Cf`, for example the zero-width joiner in emoji) are allowed.
 
 **Graph rules (D5).** Edges are directed. No self-loops. No two edges with the same
@@ -154,6 +157,7 @@ Its `details` is a list of `{path, code}` pairs; the API returns them as `error.
 | `too_many_attributes` | More than 8 attributes |
 | `control_character` | A `Cc` character in text |
 | `newline_not_allowed` | A line break where it is not allowed |
+| `invalid_character` | A lone surrogate in text |
 | `self_loop` | `source` equals `target` |
 | `duplicate_edge` | Same `(source, target, kind)` as an earlier edge |
 | `unknown_node_ref` | `source` or `target` names no node |
@@ -244,7 +248,5 @@ typed validation error, never silently dropped.
 ## 10. Open questions
 
 * Whether 100 nodes / 200 edges and the D5 text limits are enough for real designs (T10).
-* Lone UTF-16 surrogates in text are not rejected by the models yet; they cannot be encoded as UTF-8
-  (canonical JSON, PostgreSQL). To be decided before T03/T04 store or hash input.
 * Out of scope until decided: groups or zones (for example regions) and "revert to an earlier
   revision".
