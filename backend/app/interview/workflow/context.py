@@ -63,8 +63,19 @@ class TurnContext:
         )
 
     def phase_messages(self) -> tuple[TranscriptEntry, ...]:
-        """The transcript messages of the current phase, in order."""
-        return tuple(entry for entry in self.transcript if entry.phase == self.phase)
+        """The transcript messages of the current phase, in order.
+
+        A message is in the current phase when its turn started in it, or when
+        it is the reply that opened it (M03 A15, REA-125): the advancing turn's
+        reply asks this phase's opening question, though its turn started in
+        the phase before. Only the packs read this; the stored tag and the
+        summary input of the phase before are unchanged.
+        """
+        return tuple(
+            entry
+            for entry in self.transcript
+            if entry.phase == self.phase or entry.opens_phase == self.phase
+        )
 
 
 class ContextAssembler(Protocol):

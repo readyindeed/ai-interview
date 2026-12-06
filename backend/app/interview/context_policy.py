@@ -32,6 +32,12 @@ Approved action and evaluation result          no        yes       no
   response speaks for the *next* phase, and the pack says so explicitly
   (``response_phase``) instead of leaving it to the session's current phase.
 * The current candidate message is P0 inside the P2 current-phase messages.
+* The current-phase messages start with the reply that opened the phase (M03
+  A15, REA-125): the advancing turn's reply asks the new phase's opening
+  question, though its turn's ``phase_at_start`` is the phase before. It is an
+  ordinary P2 interviewer message, so it can be elided like the others; it is
+  never coverage evidence (A5: candidate messages only), and it stays in the
+  summary input of the phase before (A4). Policy versions ``@2``.
 * The reference design is no input kind at all: no source can offer it.
 * ``knowledge.md`` maps to no phase in the scenario schema (A8), so the whole
   file is one current-phase P1 item; P4 and P5 are empty for this scenario.
@@ -124,7 +130,7 @@ P0, P1, P2, P3 = Priority.P0, Priority.P1, Priority.P2, Priority.P3
 
 DECISION_POLICY = ContextPolicy(
     task="decision",
-    version="decision-context@1",
+    version="decision-context@2",
     inputs=MappingProxyType(
         {
             "shared_rules": P0,
@@ -143,7 +149,7 @@ DECISION_POLICY = ContextPolicy(
 
 RESPONSE_POLICY = ContextPolicy(
     task="response",
-    version="response-context@1",
+    version="response-context@2",
     inputs=MappingProxyType(
         {
             "shared_rules": P0,
@@ -355,11 +361,14 @@ def _turn_offers(
             # A10: explicit, by title (the rules forbid internal phase names).
             Offer("response_phase", "response_phase", "system", PHASE_TITLES[response_phase], True),
         ]
+    current = context.phase_messages()
+    current_ids = {entry.message_id for entry in current}
     offers += _message_offers(
-        (e for e in context.transcript if e.phase != phase), "completed_phase_transcript"
+        (e for e in context.transcript if e.message_id not in current_ids),
+        "completed_phase_transcript",
     )
     offers += _message_offers(
-        context.phase_messages(),
+        current,
         "current_phase_messages",
         essential_id=str(context.candidate_message_id),
     )
