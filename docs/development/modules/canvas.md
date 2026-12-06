@@ -1,8 +1,9 @@
 # Canvas module specification (M04)
 
-**Status: specification for M04, written in M04-T01 (REA-22).** Only the models and validators
-(§3–§5) exist in code so far, in `backend/app/canvas/schemas.py`. The other sections describe the
-contracts the later M04 tasks implement; they are updated as those tasks land.
+**Status: specification for M04, written in M04-T01 (REA-22).** In code so far: the models and
+validators (§3–§5, `backend/app/canvas/schemas.py`) and the tables, repository and `freeze` (§6,
+REA-33). The other sections describe the contracts the later M04 tasks implement; they are updated
+as those tasks land.
 
 The rules come from the
 [M04 Technical Decisions](https://linear.app/ready-indeed/document/m04-technical-decisions-ede73472c828),
@@ -28,8 +29,8 @@ approval; T08 must not start until it is approved.
 | Concern | Module (D2) | Task |
 |---|---|---|
 | Graph and layout models, validation, canonical JSON | `backend/app/canvas/schemas.py` | T01 (built) |
-| Drafts and revisions in PostgreSQL | `backend/app/canvas/repository.py` | T03 |
-| Save, freeze, get revision | `backend/app/canvas/service.py` | T03, T07 |
+| Drafts and revisions in PostgreSQL | `backend/app/canvas/repository.py` | T03 (built) |
+| Save, freeze, get revision | `backend/app/canvas/service.py` | T03 (`freeze` built), T07 |
 | REST routes | `backend/app/canvas/api.py` | T04 |
 | Semantic projection | `backend/app/canvas/projection.py` | T08 |
 | Evidence validator | `backend/app/canvas/evidence.py` | T07 |
@@ -171,16 +172,55 @@ The list is not capped; the 256 KiB request body limit (D8) bounds it.
 
 ## 6. Drafts, revisions and the content hash (D7)
 
-* `canvas_drafts`: the mutable working copy, one row per session, with a `version` that starts at 0.
-  No row means an empty graph at version 0; a GET does not create it.
-* `canvas_revisions`: immutable snapshots (a `BEFORE UPDATE` trigger raises), numbered per session,
-  with `reason` `turn_submission` or `report_request`.
+Migration `0006_canvas` (REA-33):
+
+* `canvas_drafts`: the mutable working copy, one row per session (`session_id` PK, `ON DELETE
+  CASCADE`), with a `version` (bigint) that starts at 0. It is the canvas's own optimistic lock,
+  separate from the session's `state_version`. No row means an empty graph at version 0; a GET does
+  not create it.
+* `canvas_revisions`: immutable snapshots, numbered per session (`UNIQUE(session_id, revision_no)`),
+  with `reason` `turn_submission` or `report_request`. The trigger `trg_canvas_revisions_immutable`
+  (function `canvas_revisions_immutable()`) raises on every `UPDATE`. `DELETE` is not blocked by
+  the trigger; a revision a turn references is protected by the `RESTRICT` foreign key (REA-33).
+  `session_id` is a plain foreign key, so a session with revisions is not deleted (as with turns).
+* CHECK constraints (approved on REA-33): `content_hash` is 64 lowercase hex characters,
+  `revision_no >= 1`, and `version`, `source_draft_version`, `node_count`, `edge_count` are
+  `>= 0`.
+* No separate `(session_id, revision_no DESC)` index (approved on REA-33): the unique constraint's
+  btree serves the latest-revision lookup by scanning backwards.
 * `content_hash` is the sha256 hex of `canonical_json({"schema_version": v, "semantic_graph": g,
   "layout": l})`. Canonical JSON: sorted keys, separators `,` and `:`, `ensure_ascii=False`, NaN and
   infinity rejected, UTF-8 (REA-22). Pass `model_dump(mode="json")` of validated models.
 * Dedup: if the latest revision of the session has the same hash, it is reused instead of inserted.
 * `turns.canvas_revision_id` is a nullable FK (RESTRICT). Turns before M04 have none; every later turn
-  has one, even for an empty graph.
+  has one, even for an empty graph. The `Turn` ORM mapping gains the column with the turn
+  integration (T07).
+
+**Repository (`canvas/repository.py`).** Every function takes the caller's `AsyncSession` and never
+begins or commits a transaction.
+
+| Function | Behaviour |
+|---|---|
+| `get_draft(db, session_id)` | The draft, or the empty graph at version 0 (`updated_at=None`) without writing |
+| `ensure_draft(db, session_id)` | Inserts the empty version-0 row if missing (`ON CONFLICT DO NOTHING`); for saves and freezes only |
+| `compare_and_set_draft(db, session_id, expected_version, graph, layout)` | One `UPDATE … WHERE version = expected`; returns the new version, or a `StaleCanvasWrite(current_version)` value and changes nothing. `CanvasDraftMissing` if the row does not exist (call `ensure_draft` first) |
+| `lock_draft_for_freeze(db, session_id)` | `SELECT … FOR UPDATE` on the draft row |
+| `insert_revision(db, …)` | Stores a revision; hash and counts are computed from the validated canvas |
+| `latest_revision(db, session_id)` | Highest `revision_no`, or `None` |
+| `get_revision(db, session_id, revision_id)` | Filters by session: another session's revision is `None` |
+
+Writes validate graph and layout together with `validate_canvas` (a `CanvasValidationError` is a
+client error, 422). Reads validate the same way and check the row's `schema_version`; a failure
+raises `StoredCanvasError` (a server fault), whose message names only the table. Two writers with
+the same expected version: PostgreSQL makes the second `UPDATE` wait for the first one's row lock,
+then re-checks its `WHERE` against the committed row, so exactly one wins.
+
+**`freeze(db, session_id, reason)` (`canvas/service.py`).** Inside the caller's transaction:
+`ensure_draft`, lock the draft row, compute `content_hash`, and reuse the latest revision if its
+hash matches (whatever its reason), otherwise insert `revision_no = latest + 1`. Returns
+`FreezeResult(revision_id, revision_no, reused)`. Only the latest revision is compared, so changing
+the canvas and changing it back makes a new revision. `freeze` does not log; the caller logs
+`canvas_revision_frozen` after its commit, with the turn ID it knows (REA-33).
 
 ## 7. REST contract (D8, D9, D10)
 
