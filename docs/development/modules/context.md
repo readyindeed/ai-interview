@@ -52,7 +52,8 @@ A `ContextPack` is everything one call may see: an ordered tuple of `ContextItem
 Nothing outside the pack reaches the model.
 
 A policy is the list of inputs a task takes, each with its priority. It also has a version
-(`decision-context@1`, `response-context@1`, `summary-context@1`), which `context_meta` records.
+(`decision-context@2`, `response-context@2`, `summary-context@1`), which `context_meta` records.
+The decision and response policies are at `@2` since REA-125 (M03 A15, below).
 
 | Input | Decision | Response | Summary |
 |---|---|---|---|
@@ -70,8 +71,13 @@ Rules:
 
 * **No reference design.** It is never an input. Canary tests check every policy and phase.
 * **Current-phase messages** are the messages of completed turns whose `phase_at_start` is the current
-  phase, plus this turn's candidate message (P0). REA-125 tracks the opening question of a new phase,
-  which carries the previous phase's tag and is therefore missing.
+  phase, plus this turn's candidate message (P0). They start with the **reply that opened the phase**
+  (M03 A15, REA-125): the advancing turn's reply asks the new phase's opening question, but its turn
+  started in the phase before. `load_turn_inputs` marks it with `opens_phase` (from
+  `phase_transitions.turn_id`), and `TurnContext.phase_messages()` includes it. It is an ordinary P2
+  interviewer message, so it can be elided. Unchanged: its stored `phase_at_start`, the summary input
+  of the phase before (A4, which still ends with it) and coverage evidence (A5, candidate messages
+  only).
 * **Untrusted inputs.** Candidate messages, the response brief, summaries and facts are untrusted.
   They are escaped by `escape_untrusted_text` and placed in delimiting elements: `<candidate_message
   id="…">`, `<response_brief>`, `<phase_summary phase="…">` and `<structured_facts>`. The summary
@@ -207,5 +213,5 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
 
 * Opt-in debug traces (D11, D12, REA-46/REA-50) live in `backend/app/observability/debug_traces.py`.
   They record `context_assembly` among other kinds, change no behaviour and add no calls.
-* Open follow-ups from the M03 review: REA-125 (opening question of a new phase), REA-126 (full-history
+* Open follow-ups from the M03 review: REA-126 (full-history
   baseline for the retention experiment) and REA-127 (caps vs never-compressed context).

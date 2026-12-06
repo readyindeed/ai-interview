@@ -42,7 +42,13 @@ from app.config import Settings
 from app.content.loader import ScenarioCatalog
 from app.content.projection import SNAPSHOT_SCHEMA_VERSION, ScenarioSnapshot
 from app.interview.domain.state import DomainState
-from app.interview.models import ONE_RUNNING_TURN_INDEX, InterviewSession, Message, Turn
+from app.interview.models import (
+    ONE_RUNNING_TURN_INDEX,
+    InterviewSession,
+    Message,
+    PhaseTransition,
+    Turn,
+)
 from app.llm.contracts import ModelConfig
 from app.settings.credentials import PROVIDERS, CredentialStore
 
@@ -144,12 +150,19 @@ class HistoryMessage:
 @dataclass(frozen=True)
 class TranscriptEntry:
     """One message the model may see, with its id (coverage evidence cites it) and
-    the phase its turn started in."""
+    the phase its turn started in.
+
+    ``opens_phase`` is set only on the reply of a turn that advanced the
+    interview: the phase it went to. That reply asks the new phase's opening
+    question, so the new phase's packs hold it (M03 A15, REA-125).
+    ``phase`` stays the turn's ``phase_at_start``.
+    """
 
     message_id: uuid.UUID
     role: Literal["candidate", "assistant"]
     content: str
     phase: str
+    opens_phase: str | None = None
 
 
 @dataclass(frozen=True)
@@ -723,8 +736,18 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
         current = (await db.execute(select(Turn).where(Turn.id == turn_id))).scalar_one()
         row = await _get_session(db, current.session_id)
         phase = func.coalesce(Turn.phase_at_start, PRE_M02_PHASE)
+        # M03 A15: the phase each advancing turn's reply opened. A turn exits at
+        # most one phase (one row per ``(session_id, from_phase)``); an early
+        # finish has no turn. A session at ``completed`` takes no turns, so that
+        # target never matches a current phase.
+        opened = await db.execute(
+            select(PhaseTransition.turn_id, PhaseTransition.to_phase).where(
+                PhaseTransition.session_id == current.session_id
+            )
+        )
+        opened_by_turn = {turn: to_phase for turn, to_phase in opened}
         transcript_rows = await db.execute(
-            select(Message.id, Message.role, Message.content, phase)
+            select(Message.id, Message.role, Message.content, phase, Turn.id)
             .join(Turn, Message.turn_id == Turn.id)
             .where(
                 Message.session_id == current.session_id,
@@ -739,8 +762,9 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
                 role="candidate" if role == "candidate" else "assistant",
                 content=content,
                 phase=message_phase,
+                opens_phase=opened_by_turn.get(message_turn) if role == "assistant" else None,
             )
-            for message_id, role, content, message_phase in transcript_rows
+            for message_id, role, content, message_phase, message_turn in transcript_rows
         ]
         candidate_id = (
             await db.execute(

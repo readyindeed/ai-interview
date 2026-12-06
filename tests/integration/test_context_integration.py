@@ -334,6 +334,9 @@ async def test_a_long_session_summarizes_elides_keeps_facts_and_records_every_ca
             await driver.candidate_id(moved.turn_id),
         ]
 
+    # The last move-on: its reply opens the last phase (M03 A15).
+    opener = turns[-1]
+
     # The last phase, trade-offs: one long message, then short ones.
     last = PHASES[-1]
     long_text = "A long trade-off discussion. " * 270  # 7,830 characters: about 1,960 fake tokens
@@ -346,14 +349,17 @@ async def test_a_long_session_summarizes_elides_keeps_facts_and_records_every_ca
         turns.append(await driver.turn(f"Short point {n}.", [decision()]))
         expected_tasks.append(["decision", "response"])
 
-    # Turn 5 has nine current-phase messages. Its budget fits everything but the
-    # long first message, so P2 elision replaces exactly that one. Its decision
-    # cites the elided message and its own as coverage evidence.
+    # Turn 5 has ten current-phase messages: the reply that opened the phase
+    # (M03 A15) and nine messages of its own turns. Its budget fits everything but the
+    # long first message, so P2 elision replaces the two messages before the
+    # last eight: the opening reply and the long message. Its decision cites
+    # the elided message and its own as coverage evidence.
     previous_meta = (await calls_of(sessionmaker, turns[-1].turn_id))[0].context_meta
     assert previous_meta is not None
     budget = previous_meta["estimated_input_tokens"] - 1000
     begun = await driver.begin("Short point 5.")
     elided_id = await driver.candidate_id(t1.turn_id)
+    opening_id = await assistant_message_id(sessionmaker, opener.turn_id)
     visible_id = await driver.candidate_id(begun.turn.id)
     citing = decision(
         coverage_updates=[
@@ -378,16 +384,18 @@ async def test_a_long_session_summarizes_elides_keeps_facts_and_records_every_ca
     assert sorted(row.phase for row in rows) == sorted(p.value for p in PHASES[:-1])
     assert (await session_row(sessionmaker, driver.session_id)).current_phase == "completed"
 
-    # AC1, AC10: P2 elision happened on turn 5, of exactly the long first message.
+    # AC1, AC10: P2 elision happened on turn 5, of exactly the opening reply and
+    # the long first message.
     decision_call = (await calls_of(sessionmaker, t5.turn_id))[0]
     meta = decision_call.context_meta
     assert meta is not None and decision_call.task == "decision"
     actions = {item["item_id"]: item["action"] for item in meta["items"]}
+    assert actions[str(opening_id)] == "elided"
     assert actions[str(elided_id)] == "elided"
     assert actions[str(visible_id)] == "kept"
     assert actions["elided_messages"] == "kept"
     assert long_text not in text_of(t5.requests("decision")[0])
-    assert "[1 earlier messages elided]" in text_of(t5.requests("decision")[0])
+    assert "[2 earlier messages elided]" in text_of(t5.requests("decision")[0])
     # A5: the elided id is not evidence; the visible one is.
     async with sessionmaker() as db:
         record = (await db.execute(select(Turn.decision).where(Turn.id == t5.turn_id))).scalar_one()
@@ -432,6 +440,92 @@ async def test_a_long_session_summarizes_elides_keeps_facts_and_records_every_ca
             # D13: the estimate against the reported input tokens.
             estimated = call.context_meta["estimated_input_tokens"]
             assert call.context_meta["estimate_error_ratio"] == pytest.approx(estimated / 500)
+
+
+# --- REA-125: the opening question of a new phase -------------------------------------------
+
+
+async def assistant_message_id(sessionmaker: Maker, turn_id: uuid.UUID) -> uuid.UUID:
+    async with sessionmaker() as db:
+        return (
+            await db.execute(
+                select(Message.id).where(Message.turn_id == turn_id, Message.role == "assistant")
+            )
+        ).scalar_one()
+
+
+async def test_the_first_turn_of_a_new_phase_sees_the_opening_question(
+    sessionmaker: Maker, test_settings: Settings, catalog: ScenarioCatalog
+) -> None:
+    """M03 A15: the advancing turn's reply opens the next phase, so that phase's
+    decision and response packs hold it; its stored tag and the old phase's
+    summary input stay as they were."""
+    driver = await new_driver(sessionmaker, test_settings, catalog)
+    first, second = PHASES[0], PHASES[1]
+    opening = "OPENING-QUESTION: which features must the service have?"
+
+    answered = await driver.turn(f"An answer in {first.value}.", [decision()])
+    moved = await driver.turn("Let us move on.", [move_on()], answer=opening)
+    assert moved.types[-1] == "turn_completed", moved.last
+    answer_id = await driver.candidate_id(answered.turn_id)
+    opening_id = await assistant_message_id(sessionmaker, moved.turn_id)
+
+    begun = await driver.begin("It must shorten links and redirect.")
+    citing = decision(
+        coverage_updates=[
+            {
+                "item_id": checklist_item(catalog, second),
+                "status": "partial",
+                "evidence_message_ids": [str(opening_id), str(begun.candidate.id)],
+            }
+        ]
+    )
+    turned = await driver.run(begun, [summary(first, [answer_id]), citing], [reply()])
+    assert turned.types[-1] == "turn_completed", turned.last
+
+    # The opening question is in both packs, as an interviewer message right
+    # before the candidate's answer.
+    for task in ("decision", "response"):
+        [request] = turned.requests(task)
+        roles = [(m.role, m.content) for m in request.messages]
+        at = roles.index(("assistant", opening))
+        assert roles[at + 1][0] == "user", task
+        assert str(begun.candidate.id) in roles[at + 1][1], task
+    [decision_call, response_call] = [
+        c for c in await calls_of(sessionmaker, begun.turn.id) if c.task != "summary"
+    ]
+    for call in (decision_call, response_call):
+        assert call.context_meta is not None
+        items = {item["item_id"]: item for item in call.context_meta["items"]}
+        assert items[str(opening_id)]["action"] == "kept", call.task
+        assert call.context_meta["policy_version"] == f"{call.task}-context@2"
+
+    # A5 unchanged: the opening question is in the pack but is no evidence.
+    async with sessionmaker() as db:
+        record = (
+            await db.execute(select(Turn.decision).where(Turn.id == begun.turn.id))
+        ).scalar_one()
+    approved = record["approved"]["coverage_updates"]
+    assert [u["evidence_message_ids"] for u in approved] == [[str(begun.candidate.id)]]
+    assert {"rule": "invalid_evidence", "original": str(opening_id), "applied": None} in record[
+        "adjustments"
+    ]
+
+    # The stored transcript and the tag are unchanged.
+    moved_turn = await turn_row(sessionmaker, moved.turn_id)
+    assert moved_turn.phase_at_start == first.value
+    async with sessionmaker() as db:
+        content = (
+            await db.execute(select(Message.content).where(Message.id == opening_id))
+        ).scalar_one()
+    assert content == opening
+    assert (await session_row(sessionmaker, driver.session_id)).current_phase == second.value
+
+    # A4 unchanged: the old phase's summary input still ends with the reply.
+    [row] = await summary_rows(sessionmaker, driver.session_id)
+    assert (row.phase, row.source_last_message_id) == (first.value, opening_id)
+    [summary_request] = turned.requests("summary")
+    assert opening in text_of(summary_request)
 
 
 # --- AC5: a failed summary, and its retry -------------------------------------------------

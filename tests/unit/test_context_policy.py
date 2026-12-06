@@ -342,6 +342,65 @@ def test_untrusted_items_are_candidate_text_and_model_output() -> None:
     assert all(not item.trusted for item in pack.items if item.role in ("user", "assistant"))
 
 
+# --- M03 A15 (REA-125): the reply that opened the phase -----------------------------
+
+
+def _after_an_advance(phase: Phase, *, opens: bool = True) -> list[TranscriptEntry]:
+    """The phase before ``phase`` ends with the advancing turn, whose reply asks
+    ``phase``'s opening question; then the first candidate answer of ``phase``."""
+    previous = PHASES[PHASES.index(phase) - 1].value
+    return [
+        TranscriptEntry(_id(1), "candidate", "An earlier answer.", previous),
+        TranscriptEntry(_id(2), "assistant", "Tell me more.", previous),
+        TranscriptEntry(_id(3), "candidate", "Let us move on.", previous),
+        TranscriptEntry(
+            _id(4),
+            "assistant",
+            "OPENING: what comes next?",
+            previous,
+            opens_phase=phase.value if opens else None,
+        ),
+        TranscriptEntry(_id(5), "candidate", "My first answer here.", phase.value),
+    ]
+
+
+@pytest.mark.parametrize("phase", PHASES[1:])
+def test_the_reply_that_opened_the_phase_is_a_current_phase_message(phase: Phase) -> None:
+    ctx = turn_context(phase, _after_an_advance(phase))
+    assert [e.message_id for e in ctx.phase_messages()] == [_id(4), _id(5)]
+    for pack in (decision_pack(ctx), response_pack(ctx, approved())):
+        current = pack.by_source("current_phase_messages")
+        assert [(i.id, i.role, i.priority) for i in current] == [
+            (str(_id(4)), "assistant", Priority.P2),
+            (str(_id(5)), "user", Priority.P0),
+        ], pack.task
+        assert pack.policy_version == f"{pack.task}-context@2"
+    # It is offered once, as a current-phase message; the rest of the phase
+    # before stays a completed-phase message (only the summary takes those).
+    offers = turn_offers(ctx)
+    assert [o.id for o in offers if o.kind == "completed_phase_transcript"] == [
+        str(_id(n)) for n in (1, 2, 3)
+    ]
+    # A5: still no evidence; the evidence ids are the turn inputs' as before.
+    assert ctx.evidence_message_ids == frozenset({str(_id(5))})
+
+
+@pytest.mark.parametrize("phase", PHASES[1:])
+def test_a_reply_that_opened_no_phase_stays_in_its_turns_phase(phase: Phase) -> None:
+    ctx = turn_context(phase, _after_an_advance(phase, opens=False))
+    assert [e.message_id for e in ctx.phase_messages()] == [_id(5)]
+    assert [i.id for i in decision_pack(ctx).by_source("current_phase_messages")] == [str(_id(5))]
+
+
+def test_the_reply_that_opened_the_phase_is_rendered_in_order_before_the_answer() -> None:
+    phase = Phase.CAPACITY_ESTIMATION
+    ctx = turn_context(phase, _after_an_advance(phase))
+    messages = render_pack(decision_pack(ctx))
+    assert [m.role for m in messages[-2:]] == ["assistant", "user"]
+    assert messages[-2].content == "OPENING: what comes next?"
+    assert "An earlier answer." not in "\n".join(m.content for m in messages)
+
+
 # --- Canary: the reference design never enters a pack -------------------------------
 
 

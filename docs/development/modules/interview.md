@@ -669,8 +669,10 @@ D6 and D7 are not repeated here. In short:
      failure comes after the decision was paid for.
   5. `commit` as above. Summary rows are not part of the commit: they stay even if the turn fails
      later.
-  Packs hold only current-phase messages, plus earlier phases as summaries and facts. REA-125 tracks
-  the advancing turn's reply, which opens the new phase but carries the old phase's tag.
+  Packs hold only current-phase messages, plus earlier phases as summaries and facts. The advancing
+  turn's reply opens the new phase, so the new phase's packs hold it as their first current-phase
+  message, although its turn's `phase_at_start` is the old phase (M03 A15, REA-125; see the context
+  module spec §2). It is never coverage evidence and stays in the old phase's summary input.
 
 ## 13. Proposals and open questions
 

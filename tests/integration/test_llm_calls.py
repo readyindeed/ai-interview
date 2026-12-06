@@ -403,7 +403,7 @@ async def test_a_row_carries_versions_identity_and_correlation(
     )
     # M03 D13 (REA-31): how each call's context was built, and the estimate
     # against the reported input tokens (null when the provider reported none).
-    for call, policy in ((decision, "decision-context@1"), (row, "response-context@1")):
+    for call, policy in ((decision, "decision-context@2"), (row, "response-context@2")):
         meta = call.context_meta
         assert meta is not None and meta["policy_version"] == policy
         expected = meta["estimated_input_tokens"] / call.input_tokens if call.input_tokens else None
