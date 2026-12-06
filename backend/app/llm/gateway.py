@@ -727,16 +727,25 @@ def prepare_offline_environment() -> None:
 ScriptBook = FakeScriptBook
 
 
-def load_fake_script(path: Path, *, decisions: Iterable[str] = ()) -> ScriptBook:
+def load_fake_script(
+    path: Path, *, decisions: Iterable[str] = (), summaries: Iterable[str] = ()
+) -> ScriptBook:
     """The ``APP_FAKE_SCRIPT`` fixture as a book; raises if it is invalid.
 
     ``decisions`` are raw structured answers played before the fixture's own
     (REA-45): the eval runner gives each decision case its own answer this way,
-    without importing ``app.llm.fake``. The app passes none.
+    without importing ``app.llm.fake``. ``summaries`` are raw answers for summary
+    calls, in order (REA-126: each retention case's fake summaries). The app
+    passes neither.
     """
     fixture = load_fixture(path)
     scripted: list[StructuredEntry] = [FakeStructured(content) for content in decisions]
-    return FakeScriptBook(fixture.script, fixture.pricing, [*scripted, *fixture.decisions])
+    return FakeScriptBook(
+        fixture.script,
+        fixture.pricing,
+        [*scripted, *fixture.decisions],
+        summaries=[FakeStructured(content) for content in summaries],
+    )
 
 
 def create_gateway(

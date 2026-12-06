@@ -37,6 +37,7 @@ from app.llm.fake import (
     parse_fixture,
     parse_stream_fixture,
 )
+from app.llm.gateway import load_fake_script
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "llm_streams"
 
@@ -401,6 +402,47 @@ async def test_a_book_answers_a_summary_call_with_the_demo_summary_and_keeps_its
     assert summary.content == DEMO_SUMMARY_JSON
     assert summary.usage is None  # unknown, never invented
     assert decision.content == '{"scripted": 1}'
+
+
+async def test_a_book_with_summaries_plays_them_per_session_then_the_demo_summary() -> None:
+    """REA-126: the retention eval gives each case's fake summaries to the book, like
+    ``decisions``. They answer summary calls only, in order, per session; the
+    decisions keep their own order."""
+    output = StructuredOutput(name="Any", json_schema={})
+    book = FakeScriptBook(
+        [],
+        decisions=[FakeStructured('{"decision": 1}')],
+        summaries=[FakeStructured('{"summary": 1}'), FakeStructured('{"summary": 2}')],
+    )
+    adapter = FakeLlmAdapter("openai", book=book)
+    first, second = uuid.uuid4(), uuid.uuid4()
+
+    played = [
+        (await adapter.complete_structured(request, output)).content
+        for request in (
+            _summary_request(first),
+            _summary_request(first),
+            _decision_request(first),
+            _summary_request(first),
+            _summary_request(second),
+        )
+    ]
+
+    assert played == [
+        '{"summary": 1}',
+        '{"summary": 2}',
+        '{"decision": 1}',
+        DEMO_SUMMARY_JSON,
+        '{"summary": 1}',
+    ]
+
+
+def test_load_fake_script_passes_summaries_to_the_book() -> None:
+    book = load_fake_script(
+        FIXTURES / "decision_eval_reply.yaml", decisions=['{"d": 1}'], summaries=['{"s": 1}']
+    )
+    assert book.next_summary(None) == FakeStructured('{"s": 1}')
+    assert book.next_decision(None) == FakeStructured('{"d": 1}')
 
 
 async def test_the_demo_adapter_answers_a_summary_call_with_the_demo_summary() -> None:

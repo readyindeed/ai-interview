@@ -21,8 +21,9 @@ what the case evaluates. Then the case's ``candidate_message`` starts a new turn
 * ``component: decision``: the decision call alone (same assembler, budgeted
   pack, request and ``invoke_structured`` as the graph's ``decide`` node,
   ``app.interview.workflow.packing``), then the guard with the evidence of the
-  pack as sent (M03 A5). The turn is then marked ``cancelled``: nothing is
-  committed.
+  pack as sent (M03 A5). With ``context: full_history`` the pack is the
+  retention baseline's instead (``evals/runners/full_history.py``, M03 A18).
+  The turn is then marked ``cancelled``: nothing is committed.
 * ``component: response``: the case's fake decision through the guard, then the
   response call alone (same budgeted pack and request as the graph's
   ``respond`` node). So both reasoning variants answer the same approved action
@@ -69,6 +70,7 @@ from app.interview.turn_attempt import TurnAttempt
 from app.interview.workflow import runner as decision_first
 from app.interview.workflow.context import TurnContext
 from app.interview.workflow.packing import (
+    PreparedCall,
     SummarizedContextAssembler,
     log_ids,
     prepare_decision,
@@ -95,6 +97,7 @@ from app.settings.credentials import CredentialStore
 from evals.dataset import FIXTURES_DIR, DecisionCase
 from evals.experiment import Arm
 from evals.runners.baseline import CallRecord, read_calls
+from evals.runners.full_history import FullHistoryAssembler, prepare_full_history_decision
 
 # The synthetic reply fake mode streams for every response call.
 REPLY_FIXTURE = FIXTURES_DIR / "decision_eval_reply.yaml"
@@ -231,20 +234,21 @@ async def seed_case(
     )
 
 
-def _gateway_factory(
+def gateway_factory(
     settings: Settings,
     credentials: CredentialStore,
     arm: Arm,
-    decision_answer: str | None,
+    decisions: Sequence[str],
+    *,
+    summaries: Sequence[str] = (),
 ) -> GatewayFactory:
-    """The app's ``create_gateway`` (fake mode: the case's decision and the
-    synthetic reply), or a gateway on the eval-only adapter for
+    """The app's ``create_gateway`` (fake mode: ``decisions`` and ``summaries`` in
+    order, then the synthetic reply), or a gateway on the eval-only adapter for
     ``reasoning_effort: none``."""
     book: ScriptBook | None = None
     if settings.llm_adapter == "fake":
         # Through the gateway's public loader: evals stay outside app.llm.fake (D1).
-        decisions = [decision_answer] if decision_answer is not None else []
-        book = load_fake_script(REPLY_FIXTURE, decisions=decisions)
+        book = load_fake_script(REPLY_FIXTURE, decisions=decisions, summaries=summaries)
 
     def factory(
         provider: str,
@@ -337,7 +341,7 @@ async def run_case(
     answer = case.fake_decision.render(
         history_ids=seeded.history_ids, current_id=str(begun.candidate.id)
     )
-    factory = _gateway_factory(settings, credentials, arm, answer)
+    factory = gateway_factory(settings, credentials, arm, [answer])
     request_id = f"eval:{case.id}:{arm.id}"
     if arm.workflow_version == baseline.WORKFLOW_VERSION:
         return await _single_pass(sessionmaker, case, arm, seeded, begun, factory, request_id)
@@ -479,6 +483,59 @@ async def _context(
     return await assembler.assemble(turn_id=begun.turn.id, now=datetime.now(UTC))
 
 
+@dataclass(frozen=True)
+class DecisionCall:
+    """What ``decide`` returns: the call as sent and the guard's result."""
+
+    prepared: PreparedCall
+    decision: InterviewDecision
+    approved: ApprovedAction
+    adjustments: tuple[GuardAdjustment, ...]
+
+
+async def decide(
+    sessionmaker: Sessionmaker,
+    arm: Arm,
+    begun: BegunTurn,
+    gateway: LlmGateway,
+    correlation: Correlation,
+    attempt: int,
+) -> DecisionCall:
+    """The graph's ``assemble_context``, ``decide`` and ``guard`` steps, in the arm's context.
+
+    ``phase_summaries`` is the app's own path; ``full_history`` the retention
+    baseline (M03 A18): no summary call, every earlier message verbatim. Raises
+    ``LlmError`` as the call does.
+    """
+    log_context = log_ids(correlation, attempt)
+    if arm.context == "full_history":
+        context = await FullHistoryAssembler(sessionmaker).assemble(
+            turn_id=begun.turn.id, now=datetime.now(UTC)
+        )
+        prepared = await prepare_full_history_decision(gateway, context, log_context=log_context)
+    else:
+        context = await _context(sessionmaker, begun, gateway, correlation)
+        prepared = await prepare_decision(gateway, context, log_context=log_context)
+    request = gateway.build_request(
+        task="decision",
+        messages=prepared.messages,
+        prompt_ref=prepared.prompt_ref,
+        correlation=correlation,
+        max_output_tokens=DECISION_MAX_OUTPUT_TOKENS,
+        context_meta=prepared.context_meta,
+    )
+    await gateway.check_context_fit(request)
+    decision = await gateway.invoke_structured(request, InterviewDecision)
+    seen = replace(context, evidence_message_ids=prepared.evidence_message_ids)
+    result = guard(decision, seen.guard_state(), seen.scenario)
+    return DecisionCall(
+        prepared=prepared,
+        decision=decision,
+        approved=result.approved,
+        adjustments=tuple(result.adjustments),
+    )
+
+
 def _correlation(begun: BegunTurn, request_id: str) -> Correlation:
     return Correlation(
         session_id=begun.turn.session_id, turn_id=begun.turn.id, request_id=request_id
@@ -500,20 +557,7 @@ async def _decision_only(
     try:
         gateway = factory(seeded.provider, seeded.model_config, attempt.record, None)
         try:
-            context = await _context(sessionmaker, begun, gateway, correlation)
-            prepared = await prepare_decision(
-                gateway, context, log_context=log_ids(correlation, attempt.attempt)
-            )
-            request = gateway.build_request(
-                task="decision",
-                messages=prepared.messages,
-                prompt_ref=prepared.prompt_ref,
-                correlation=correlation,
-                max_output_tokens=DECISION_MAX_OUTPUT_TOKENS,
-                context_meta=prepared.context_meta,
-            )
-            await gateway.check_context_fit(request)
-            decision = await gateway.invoke_structured(request, InterviewDecision)
+            called = await decide(sessionmaker, arm, begun, gateway, correlation, attempt.attempt)
         except LlmError as error:
             return DecisionRun(
                 case=case,
@@ -521,8 +565,6 @@ async def _decision_only(
                 outcome=f"error:{error.code}",
                 calls=await read_calls(sessionmaker, begun.turn.id),
             )
-        seen = replace(context, evidence_message_ids=prepared.evidence_message_ids)
-        result = guard(decision, seen.guard_state(), seen.scenario)
     finally:
         # Nothing of a component run is committed.
         await attempt.cancel()
@@ -531,10 +573,10 @@ async def _decision_only(
         arm=arm,
         outcome="completed",
         calls=await read_calls(sessionmaker, begun.turn.id),
-        decision=decision,
-        approved=result.approved,
-        adjustments=result.adjustments,
-        transition=_approved_transition(result.approved),
+        decision=called.decision,
+        approved=called.approved,
+        adjustments=called.adjustments,
+        transition=_approved_transition(called.approved),
     )
 
 

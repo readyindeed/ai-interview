@@ -146,6 +146,14 @@ def test_the_m01_experiment_still_loads_as_a_single_workflow_run() -> None:
         # REA-45: the guard changed in @2, so a file still naming @1 is refused.
         ({"arms": [{**DECIDE, "workflow_version": "decision-first@1"}]}, "decision-first@1"),
         # REA-119: pacing is a fixed wait between live runs, 0 to 60 seconds.
+        # REA-126 (A18): the full-history baseline is a decision-only arm.
+        ({"arms": [{**DECIDE, "context": "summaries"}]}, "context"),
+        ({"arms": [{**DECIDE, "context": "full_history"}]}, "component: decision"),
+        (
+            {"arms": [{**DECIDE, "component": "response", "context": "full_history"}]},
+            "component: decision",
+        ),
+        ({"arms": [{**SINGLE, "context": "full_history"}]}, "component"),
         ({"mode": "live", "pace_seconds": -1}, "pace_seconds"),
         ({"mode": "live", "pace_seconds": 61}, "pace_seconds"),
         ({"pace_seconds": 5}, "live"),
@@ -156,6 +164,23 @@ def test_an_invalid_comparison_is_refused_with_a_clear_message(
 ) -> None:
     with pytest.raises(ExperimentError, match=message):
         load_experiment(_write(tmp_path / "experiment.yaml", **overrides))
+
+
+# --- Context strategy (REA-126, A18) ---------------------------------------------------
+
+
+def test_an_arm_uses_the_phase_summaries_unless_it_names_the_full_history() -> None:
+    for arm in _comparison(load_experiment(COMPARISON)).arms:
+        assert arm.context == "phase_summaries"
+
+
+def test_a_decision_only_arm_may_use_the_full_history(tmp_path: Path) -> None:
+    arms = [
+        {**DECIDE, "id": "phase-summaries", "component": "decision"},
+        {**DECIDE, "id": "full-history", "component": "decision", "context": "full_history"},
+    ]
+    experiment = _comparison(load_experiment(_write(tmp_path / "experiment.yaml", arms=arms)))
+    assert [arm.context for arm in experiment.arms] == ["phase_summaries", "full_history"]
 
 
 # --- Pacing (REA-119) -------------------------------------------------------------------

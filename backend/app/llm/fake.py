@@ -41,7 +41,9 @@ run out, so fake mode can run a decision-first turn without a fixture.
 structured call with task ``summary``. In book and demo mode (the running app)
 it gets ``DEMO_SUMMARY_JSON``, a valid summary without facts, and takes no
 scripted decision: the fixture's decisions stay in the turns they were written
-for. A strict ``structured`` script (tests) plays it in order, like any call.
+for. A book given ``summaries`` (the retention eval, REA-126; the app gives
+none) plays them for summary calls first, per session, in order. A strict
+``structured`` script (tests) plays it in order, like any call.
 
 **Fake script per session (REA-86, approved 2026-11-30).** ``APP_FAKE_SCRIPT``
 names a fixture for the running app in fake mode. ``FakeScriptBook`` plays it
@@ -188,12 +190,15 @@ class FakeScriptBook:
         entries: Iterable[ScriptEntry],
         pricing: ModelPricing | None = None,
         decisions: Iterable[StructuredEntry] = (),
+        summaries: Iterable[StructuredEntry] = (),
     ) -> None:
         self._entries = list(entries)
         self._decisions = list(decisions)
+        self._summaries = list(summaries)
         self.pricing = pricing
         self._next: dict[UUID | None, int] = {}
         self._next_decision: dict[UUID | None, int] = {}
+        self._next_summary: dict[UUID | None, int] = {}
 
     @classmethod
     def from_fixture(cls, fixture: StreamFixture) -> FakeScriptBook:
@@ -216,6 +221,14 @@ class FakeScriptBook:
         if index < len(self._decisions):
             return self._decisions[index]
         return FakeStructured(DEMO_DECISION_JSON)
+
+    def next_summary(self, session_id: UUID | None) -> StructuredEntry:
+        """The session's next summary answer, then the demo summary."""
+        index = self._next_summary.get(session_id, 0)
+        self._next_summary[session_id] = index + 1
+        if index < len(self._summaries):
+            return self._summaries[index]
+        return FakeStructured(DEMO_SUMMARY_JSON)
 
 
 class FakeLlmAdapter:
@@ -290,7 +303,9 @@ class FakeLlmAdapter:
         if request.provider != self._provider:
             raise ProviderMismatchError(expected=self._provider, actual=request.provider)
         entry: StructuredEntry
-        if request.task == "summary" and (self._book is not None or self._structured_demo):
+        if request.task == "summary" and self._book is not None:
+            entry = self._book.next_summary(request.correlation.session_id)
+        elif request.task == "summary" and self._structured_demo:
             entry = FakeStructured(DEMO_SUMMARY_JSON)
         elif self._book is not None:
             entry = self._book.next_decision(request.correlation.session_id)

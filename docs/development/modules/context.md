@@ -233,4 +233,8 @@ interview, or start a new session with a model that has a larger context.
 
 * Opt-in debug traces (D11, D12, REA-46/REA-50) live in `backend/app/observability/debug_traces.py`.
   They record `context_assembly` among other kinds, change no behaviour and add no calls.
-* Open follow-up from the M03 review: REA-126 (full-history baseline for the retention experiment).
+* The retention experiment's full-history baseline (M03 A18, REA-126) is eval-only:
+  `evals/runners/full_history.py` builds a decision pack on the same `decision@N` prompt with every
+  completed phase's messages verbatim (P0, never compressed), `[]` facts and no summaries, under the
+  unchanged D8 budget. A history that does not fit is reported as `context_budget_exceeded`. Its
+  `context_meta.policy_version` is `decision-context-full-history@1`. The app never imports it.

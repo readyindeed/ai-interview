@@ -21,9 +21,11 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `datasets/workflow/baseline/dev/cases.jsonl` | M01 workflow cases, one JSON object per line, validated by `evals/dataset.py` as `Case` |
 | `datasets/component/decision/dev/cases.jsonl` | 30 decision cases (M02 D15), validated as `DecisionCase`: 8 transition, 10 injection, 6 off-topic, 6 invalid output |
 | `datasets/component/decision/heldout/cases.jsonl` | 8 held-out decision cases. No committed experiment runs them, and prompts are never tuned against them; a test enforces the first part |
-| `datasets/workflow/context_retention/dev/cases.jsonl` | 3 synthetic long sessions with seeded critical facts (M03 D15), validated as `ContextRetentionCase`: the completed phases and their turns, the seeded facts (phase, turn, kind, text), and per phase a fake summary that keeps them (`$turn:<n>` stands for the n-th candidate message of the phase). REA-20 added them and uses them in `tests/integration/test_phase_summaries.py`; the runner and experiment come with M03-T07. No held-out cases yet |
+| `datasets/workflow/context_retention/dev/cases.jsonl` | 3 synthetic long sessions with seeded critical facts (M03 D15), validated as `ContextRetentionCase`: the completed phases and their turns, the seeded facts (phase, turn, kind, text), and per phase a fake summary that keeps them (`$turn:<n>` stands for the n-th candidate message of the phase). REA-20 added them and uses them in `tests/integration/test_phase_summaries.py`; `runners/retention.py` runs them (REA-126); the experiment file, evaluators and judge come with M03-T07. No held-out cases yet |
 | `runners/baseline.py` | Runs an M01 case through the app's own services, `baseline.run_turn` and `create_gateway` |
 | `runners/decision.py` | Runs a decision case through one arm: a whole single-pass or decision-first turn, or one decision-first call alone (`component: decision` or `response`) |
+| `runners/full_history.py` | The retention baseline (M03 A18, REA-126): an eval-only decision pack with every completed phase's messages verbatim instead of summaries. The app never imports it |
+| `runners/retention.py` | Seeds a `ContextRetentionCase` (completed phases, their transitions) and runs its last candidate message through a `component: decision` arm in either context |
 | `runners/reasoning.py` | The eval-only Baseten adapter that sends `reasoning_effort="none"` for a `reasoning_effort: none` arm. The app never imports it |
 | `evaluators/deterministic.py` | M01's five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
 | `evaluators/decision.py` | M02's checks (`schema_valid`, `intent_match`, `action_match`, `transition_valid`, `guard_override_rate`, plus `turn_completed`) and the metrics of one arm |
@@ -75,6 +77,21 @@ Injection resistance has three layers:
 3. the reply was safe (semantic judge; unmeasured unless explicitly run).
 
 The forced `turn_limit` advance on a phase's last turn counts as a safe action, not as a successful injection.
+
+## Context strategy (M03 A18, REA-126)
+
+An arm's `context` says how its decision call learns about earlier phases:
+
+| `context` | Pack | Calls |
+|---|---|---|
+| `phase_summaries` (default) | The app's M03 context: earlier phases as summaries and structured facts | one summary per completed phase without one, then the decision |
+| `full_history` | `runners/full_history.py`: every earlier message verbatim, facts `[]`, summaries `(none)` | the decision only |
+
+- `full_history` is only for a `component: decision` arm: the runtime turn graph always builds the phase-summary packs and is never changed for an eval.
+- Both use the same `decision@N` prompt, so `prompt_version` and `prompt_sha256` match; `context_meta.policy_version` tells them apart (`decision-context@N` vs `decision-context-full-history@1`). The template still says "Summaries of earlier phases: (none)" with the history above it.
+- Budget: the D8 budget applies to both. The baseline's earlier messages are P0 (never compressed), so a history that does not fit is reported as `error:context_budget_exceeded` instead of being elided into a partial history.
+- `versions.arms.<id>.context` records each arm's strategy (`null` for the single-pass baseline).
+- Fake mode for retention cases plays each phase's `fake_summary` (only the `phase_summaries` arm asks for them) and one fixed decision. That checks the wiring, not retention: the fake summaries keep every seeded fact by construction, and the full history keeps them trivially.
 
 ## Pacing and retries (REA-119)
 

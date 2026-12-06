@@ -255,7 +255,8 @@ def time_note(context: TurnContext) -> str:
 # --- Offers ---------------------------------------------------------------------------------
 
 
-def _template_offers(source: PromptSource) -> list[Offer]:
+def template_offers(source: PromptSource) -> list[Offer]:
+    """The prompt files of ``source`` as template offers (also the eval's full-history pack)."""
     offers = []
     for part in source.parts:
         kind: InputKind
@@ -392,7 +393,7 @@ def decision_pack(
     context: TurnContext, *, summaries: Sequence[PriorPhaseSummary] = ()
 ) -> ContextPack:
     source = default_registry().source("decision", context.phase.value)
-    offers = [*_template_offers(source), *_turn_offers(context, summaries=summaries, approved=None)]
+    offers = [*template_offers(source), *_turn_offers(context, summaries=summaries, approved=None)]
     return build_pack(DECISION_POLICY, offers)
 
 
@@ -405,7 +406,7 @@ def response_pack(
     response_phase, _ = response_phase_for(context.phase, approved)
     source = default_registry().source("response", response_phase.value)
     offers = [
-        *_template_offers(source),
+        *template_offers(source),
         *_turn_offers(context, summaries=summaries, approved=approved),
     ]
     return build_pack(RESPONSE_POLICY, offers)
@@ -428,7 +429,7 @@ def summary_pack(
     item is an empty JSON list, so the template's slot is never left open.
     """
     offers = [
-        *_template_offers(default_registry().source("summary")),
+        *template_offers(default_registry().source("summary")),
         Offer("completed_phase_transcript", "phase_title", "system", PHASE_TITLES[phase], True),
         *_problem_offers(scenario),
         *_facts_offers(facts),
