@@ -244,7 +244,7 @@ Usage is complete in this file (`usage_incomplete = false`).
 - After this run the judge's `max_output_tokens` was raised to 2048 in both
   retention experiment files (a unit test pins it). The prompt and the
   `context_retention@1` version did not change. The new limit is not yet
-  measured in a live run.
+  measured in a live run (REA-130).
 - The arms got different `relevant` counts for the same case and facts. For
   example, in `scale-numbers-to-design` only the `phase-summaries` decision was
   judged to touch the read ratio. Relevance is the judge's reading of each
@@ -327,5 +327,5 @@ The milestone checkboxes are for the developers to tick.
 ## Open points
 
 - Human labels for `context_retention@1` (format in `evals/labels/README.md`).
-- The 2048-token judge limit is unmeasured live; check it on the next approved run.
+- The 2048-token judge limit is unmeasured live: an approved live run checks it (REA-130).
 - Longer, compression-triggering cases before any held-out run.
