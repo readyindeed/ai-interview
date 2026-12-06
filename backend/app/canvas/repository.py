@@ -23,6 +23,10 @@ for the caller).
 refuses every ``UPDATE``. Readers filter by session, so another session's
 revision is "not found", never an error that confirms it exists.
 
+**Turns.** ``turns`` belongs to ``app.interview``, which this package never
+imports (D2). ``turn_revision`` reads the one column it needs through a
+two-column Core ``table()`` of its own, not the ORM mapping.
+
 **Validation.** JSONB goes through ``validate_canvas`` on every write and every
 read, so the layout-keys-are-graph-IDs rule is checked too, not only each model
 on its own. A stored value that fails raises ``StoredCanvasError``: a server
@@ -35,7 +39,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
-from sqlalchemy import CHAR, BigInteger, DateTime, Integer, Select, Text, func, select, update
+from sqlalchemy import (
+    CHAR,
+    BigInteger,
+    DateTime,
+    Integer,
+    Select,
+    Text,
+    column,
+    func,
+    select,
+    table,
+    update,
+)
 from sqlalchemy.dialects.postgresql import JSONB, UUID, insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Mapped, mapped_column
@@ -94,6 +110,14 @@ class CanvasRevisionRow(Base):
     edge_count: Mapped[int] = mapped_column(Integer)
     reason: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+# Only the columns ``turn_revision`` reads; the interview module owns the table.
+_TURNS = table(
+    "turns",
+    column("id", UUID(as_uuid=True)),
+    column("canvas_revision_id", UUID(as_uuid=True)),
+)
 
 
 # --- results and errors ---------------------------------------------------------------------
@@ -368,6 +392,23 @@ async def get_revision(
             select(CanvasRevisionRow).where(
                 CanvasRevisionRow.id == revision_id, CanvasRevisionRow.session_id == session_id
             )
+        )
+    ).scalar_one_or_none()
+    return None if row is None else _revision(row)
+
+
+async def turn_revision(db: AsyncSession, turn_id: uuid.UUID) -> CanvasRevision | None:
+    """The revision frozen for ``turn_id`` (``turns.canvas_revision_id``).
+
+    ``None`` when the turn does not exist or has no revision (a turn from before
+    M04). Never reads the draft. The turn and its revision are of one session by
+    construction: only the turn start sets the column.
+    """
+    row = (
+        await db.execute(
+            select(CanvasRevisionRow)
+            .join(_TURNS, _TURNS.c.canvas_revision_id == CanvasRevisionRow.id)
+            .where(_TURNS.c.id == turn_id)
         )
     ).scalar_one_or_none()
     return None if row is None else _revision(row)

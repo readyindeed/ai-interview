@@ -3,7 +3,9 @@
 * ``POST /sessions`` creates a session for a scenario and provider (201).
 * ``GET /sessions/{id}`` returns the session, its transcript and its turns.
 * ``POST /sessions/{id}/turns`` stores the candidate message (Tx1) and streams
-  the turn as SSE (REA-66).
+  the turn as SSE (REA-66). Tx1 also freezes the canvas; an optional
+  ``canvas_version`` that is not the draft's is a 409 ``canvas_out_of_sync``
+  with the current ``ETag`` (M04 D10, REA-68).
 * ``POST /sessions/{id}/turns/{turn_id}/retry`` sets the latest failed or
   cancelled turn running again and streams it.
 * ``POST /sessions/{id}/pause``, ``/resume``, ``/finish`` and
@@ -47,7 +49,7 @@ from app.interview import lifecycle, service
 from app.interview.domain.state import SessionStateView
 from app.interview.events import TurnEvent
 from app.interview.models import InterviewSession, Message, Turn
-from app.interview.service import BegunTurn, ErrorCode, InterviewError
+from app.interview.service import BegunTurn, CanvasOutOfSync, ErrorCode, InterviewError
 from app.interview.workflow import runner
 from app.llm.contracts import ModelConfig
 from app.observability.llm_calls import session_usage_totals
@@ -63,7 +65,7 @@ _STATUS: dict[ErrorCode, int] = {
     "idempotency_conflict": 422,
     # Everything else is 409: turn_in_progress, turn_already_completed,
     # turn_retry_required, turn_not_retryable, session_outdated,
-    # session_paused, session_completed, state_conflict.
+    # session_paused, session_completed, state_conflict, canvas_out_of_sync.
 }
 
 
@@ -128,6 +130,9 @@ class TurnOut(BaseModel):
     status: str
     attempt_count: int
     error_code: str | None
+    # M04 D10, additive: the canvas revision frozen at the turn's start; null for
+    # turns from before M04.
+    canvas_revision_id: uuid.UUID | None
 
     @classmethod
     def from_row(cls, row: Turn) -> TurnOut:
@@ -138,11 +143,16 @@ class TurnOut(BaseModel):
             status=row.status,
             attempt_count=row.attempt_count,
             error_code=row.error_code,
+            canvas_revision_id=row.canvas_revision_id,
         )
 
 
 def _error(exc: InterviewError) -> JSONResponse:
-    return error_response(_STATUS.get(exc.code, 409), exc.code, exc.message)
+    response = error_response(_STATUS.get(exc.code, 409), exc.code, exc.message)
+    if isinstance(exc, CanvasOutOfSync):
+        # M04 D10: the draft's current version, as the canvas GET's strong ETag.
+        response.headers["ETag"] = f'"{exc.current_version}"'
+    return response
 
 
 @router.post("/sessions", status_code=201, responses={404: {"model": ErrorBody}})
@@ -191,6 +201,9 @@ class PostTurnBody(BaseModel):
     client_turn_id: uuid.UUID
     # 1-8000 characters after trimming; checked by the service (D7).
     content: StrictStr
+    # M04 D10: the canvas draft version the client saved last. Absent: freeze
+    # whatever the draft is now.
+    canvas_version: Annotated[StrictInt, Field(ge=0)] | None = None
 
 
 type TurnStream = AsyncGenerator[TurnEvent]
@@ -246,6 +259,7 @@ async def _new_turn(
         session_id=session_id,
         client_turn_id=body.client_turn_id,
         content=body.content,
+        canvas_version=body.canvas_version,
         workflow_version=runner.WORKFLOW_VERSION,
     )
     async with _owned_stream(request, config, begun) as stream:

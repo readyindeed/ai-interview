@@ -5,7 +5,9 @@ A turn runs in two short transactions with the model call between them:
 * **Tx1** ``begin_turn`` (or ``begin_retry``): lock the session row, refuse a
   paused or completed session (M02 D12), apply the idempotency rules, store a
   ``running`` turn and the candidate message, commit. The candidate input is
-  durable before any model call. ``BegunTurn`` carries the ``state_version``
+  durable before any model call. A new turn also freezes the canvas draft in
+  Tx1 (M04 D10): the turn's revision exists before any model call, and a retry
+  reuses it. ``BegunTurn`` carries the ``state_version``
   Tx1 saw: the commit compares against it (M02 D7, REA-23).
 * **Tx2**: the decision-first workflow commits through ``turn_commit.commit_turn``
   (reply, decision and state effects at once); the M01 baseline, which the eval
@@ -38,6 +40,8 @@ from sqlalchemy import case, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.canvas import service as canvas_service
+from app.canvas.repository import ensure_draft, lock_draft_for_freeze
 from app.config import Settings
 from app.content.loader import ScenarioCatalog
 from app.content.projection import SNAPSHOT_SCHEMA_VERSION, ScenarioSnapshot, TurnProjection
@@ -90,6 +94,8 @@ type ErrorCode = Literal[
     "session_paused",
     "session_completed",
     "state_conflict",
+    # M04 D10: the turn's ``canvas_version`` is not the draft's version.
+    "canvas_out_of_sync",
 ]
 
 _MESSAGES: dict[ErrorCode, str] = {
@@ -109,6 +115,7 @@ _MESSAGES: dict[ErrorCode, str] = {
     "session_paused": "This session is paused. Resume it first.",
     "session_completed": "This session has ended.",
     "state_conflict": "The session changed in the meantime. Reload its state and try again.",
+    "canvas_out_of_sync": "The canvas changed since it was last saved. Save it and submit again.",
 }
 
 
@@ -120,6 +127,15 @@ class InterviewError(Exception):
         super().__init__(_MESSAGES[code])
         self.code: ErrorCode = code
         self.message = _MESSAGES[code]
+
+
+class CanvasOutOfSync(InterviewError):
+    """``canvas_out_of_sync`` (M04 D10). ``current_version`` is the draft's version,
+    which the API returns as the ``ETag`` header."""
+
+    def __init__(self, current_version: int) -> None:
+        super().__init__("canvas_out_of_sync")
+        self.current_version = current_version
 
 
 class StoredDataError(ValueError):
@@ -355,12 +371,21 @@ async def begin_turn(
     session_id: uuid.UUID,
     client_turn_id: uuid.UUID,
     content: str,
+    canvas_version: int | None = None,
     workflow_version: str = WORKFLOW_VERSION,
 ) -> BegunTurn:
     """Stores a ``running`` turn and its candidate message (Tx1, D6).
 
     The turn records the workflow that runs it and the phase it starts in
     (``phase_at_start``, M02 D6), read under the session lock.
+
+    It also freezes the canvas (M04 D10): after the checks below, the draft row
+    is locked ``FOR UPDATE`` (D8 lock order: session row, then draft) and
+    ``canvas.service.freeze`` snapshots it, with dedup, into the revision the
+    turn references. ``canvas_version`` given and not the draft's version is
+    ``canvas_out_of_sync``. Absent, the current draft is frozen. Any failure,
+    the freeze's included, rolls the whole Tx1 back. ``canvas_revision_frozen``
+    is logged after the commit (D14).
 
     Checked under the session lock, in this order (module spec §11):
 
@@ -373,6 +398,11 @@ async def begin_turn(
     * same ``client_turn_id`` and completed -> ``turn_already_completed``
     * same ``client_turn_id`` and failed/cancelled -> ``turn_retry_required``
     * another turn running -> ``turn_in_progress``
+
+    then the canvas (M04 D10, after idempotency: a resubmission gets the same
+    answer whatever the canvas, REA-68):
+
+    * ``canvas_version`` given and not the draft's version -> ``canvas_out_of_sync``
     """
     cleaned = _clean_content(content)
     try:
@@ -397,6 +427,13 @@ async def begin_turn(
             if running.first() is not None:
                 raise InterviewError("turn_in_progress")
 
+            if canvas_version is not None:
+                await ensure_draft(db, session_id)
+                draft = await lock_draft_for_freeze(db, session_id)
+                if draft.version != canvas_version:
+                    raise CanvasOutOfSync(draft.version)
+            frozen = await canvas_service.freeze(db, session_id, "turn_submission")
+
             last_seq = (
                 await db.execute(
                     select(func.coalesce(func.max(Turn.seq), 0)).where(
@@ -412,6 +449,7 @@ async def begin_turn(
                 attempt_count=1,
                 workflow_version=workflow_version,
                 phase_at_start=session.current_phase,
+                canvas_revision_id=frozen.revision_id,
             )
             db.add(turn)
             await db.flush()  # the message's FK needs the turn row first
@@ -424,6 +462,14 @@ async def begin_turn(
         if is_running_turn_violation(exc):
             raise InterviewError("turn_in_progress") from None
         raise
+    logger.info(
+        "canvas_revision_frozen",
+        session_id=str(session_id),
+        turn_id=str(turn.id),
+        revision_id=str(frozen.revision_id),
+        revision_no=frozen.revision_no,
+        reused=frozen.reused,
+    )
     return BegunTurn(turn=turn, candidate=candidate, state_version=session.state_version)
 
 
@@ -465,7 +511,10 @@ async def begin_retry(
     workflow_version: str = WORKFLOW_VERSION,
 ) -> BegunTurn:
     """Sets the session's latest turn back to ``running`` when it failed or was
-    cancelled, and counts the attempt. The stored candidate message is reused.
+    cancelled, and counts the attempt. The stored candidate message is reused,
+    and so is the turn's ``canvas_revision_id`` (M04 D10): a retry never freezes,
+    so it runs on the canvas of the first attempt. A turn from before M04 keeps
+    no revision (REA-68).
 
     The attempt runs ``workflow_version`` and records it: a baseline turn retried
     after M02 runs decision-first and says so (decided on 2026-12-02). Its

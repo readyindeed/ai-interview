@@ -1,8 +1,8 @@
 # Canvas module specification (M04)
 
 **Status: specification for M04, written in M04-T01 (REA-22).** In code so far: the models and
-validators (§3–§5, `backend/app/canvas/schemas.py`) and the tables, repository and `freeze` (§6,
-REA-33). The other sections describe the contracts the later M04 tasks implement; they are updated
+validators (§3–§5, `backend/app/canvas/schemas.py`), the tables, repository and `freeze` (§6,
+REA-33), and the turn snapshot and evidence validator (§8, REA-68). The other sections describe the contracts the later M04 tasks implement; they are updated
 as those tasks land.
 
 The rules come from the
@@ -12,8 +12,9 @@ comment on that issue. If this document and the decisions document disagree, the
 wins, and the difference is a bug in this document.
 
 **Approval status.** D11 (semantic projection format) was approved by the user on 2026-11-27.
-D12 (context policy: which phases see the canvas, and the 2,000-token target) is pending human
-approval; T08 must not start until it is approved.
+D12 (context policy: which phases see the canvas, and the 2,000-token target) was approved by the
+user on 2026-12-06 (decisions document). The 2,000-token target stays unverified: T08 records
+measured token counts and T10 re-checks it.
 
 ## 1. Ownership and boundaries (D2, ARCHITECTURE §6)
 
@@ -30,7 +31,7 @@ approval; T08 must not start until it is approved.
 |---|---|---|
 | Graph and layout models, validation, canonical JSON | `backend/app/canvas/schemas.py` | T01 (built) |
 | Drafts and revisions in PostgreSQL | `backend/app/canvas/repository.py` | T03 (built) |
-| Save, freeze, get revision | `backend/app/canvas/service.py` | T03 (`freeze` built), T07 |
+| Save, freeze, get revision | `backend/app/canvas/service.py` | T03 (`freeze`), T07 (`get_turn_revision`) |
 | REST routes | `backend/app/canvas/api.py` | T04 |
 | Semantic projection | `backend/app/canvas/projection.py` | T08 |
 | Evidence validator | `backend/app/canvas/evidence.py` | T07 |
@@ -193,8 +194,8 @@ Migration `0006_canvas` (REA-33):
   infinity rejected, UTF-8 (REA-22). Pass `model_dump(mode="json")` of validated models.
 * Dedup: if the latest revision of the session has the same hash, it is reused instead of inserted.
 * `turns.canvas_revision_id` is a nullable FK (RESTRICT). Turns before M04 have none; every later turn
-  has one, even for an empty graph. The `Turn` ORM mapping gains the column with the turn
-  integration (T07).
+  has one, even for an empty graph. The `Turn` ORM mapping has the column as a plain UUID; the
+  foreign key lives in the migration (REA-68).
 
 **Repository (`canvas/repository.py`).** Every function takes the caller's `AsyncSession` and never
 begins or commits a transaction.
@@ -241,11 +242,34 @@ the canvas and changing it back makes a new revision. `freeze` does not log; the
 
 ## 8. Turn snapshot, projection, context and evidence (D10–D13)
 
-**Turn snapshot (D10).** The turn body gains `canvas_version`; a mismatch is `409
-canvas_out_of_sync` before any stream starts. The transaction that persists the candidate input and
-the running turn also freezes the draft (`reason=turn_submission`) and sets
-`turns.canvas_revision_id`. An idempotent resubmission and a retry reuse the stored revision and
-ignore newer edits. A report request freezes with `reason=report_request`.
+**Turn snapshot (D10, REA-68).** The turn body is `{client_turn_id, content, canvas_version?}`;
+`canvas_version` is an integer ≥ 0 (otherwise `422 validation_error`). Inside Tx1
+(`interview.service.begin_turn`), after the session, idempotency and running-turn checks:
+
+1. With `canvas_version`: `ensure_draft`, lock the draft row `FOR UPDATE` (D8 order: the session row
+   is already locked `FOR UPDATE`), and compare. A mismatch is `409 canvas_out_of_sync` with
+   `ETag: "<current version>"`, before any stream starts; Tx1 rolls back, so no turn, message,
+   revision or draft row is left behind.
+2. `freeze(reason="turn_submission")` (dedup applies) and `turns.canvas_revision_id` set, even for
+   the empty graph. A failing freeze rolls back the whole turn start.
+3. After the commit, `canvas_revision_frozen` is logged (§9).
+
+Error order for a new turn: session codes, then the duplicate codes of the same `client_turn_id`
+(`idempotency_conflict`, `turn_in_progress`, `turn_already_completed`, `turn_retry_required`), then
+another running turn (`turn_in_progress`), then `canvas_out_of_sync`. A resubmission gets the same
+answer whatever the canvas, and it never freezes.
+
+A retry (`begin_retry`) never freezes: the turn keeps `canvas_revision_id`, so it runs on the canvas
+of its first attempt whatever was saved since, and nothing is logged. A turn from before M04 keeps
+no revision on retry (REA-68). Saves during a running turn change only the draft: no lock is held
+between Tx1 and Tx2. `GET /api/sessions/{id}` shows `canvas_revision_id` on each turn (null before
+M04).
+
+`canvas.service.get_turn_revision(db, turn_id)` returns the turn's frozen `CanvasRevision` (validated
+graph, layout and metadata), or `None` for an unknown turn or one without a revision. It never reads
+the draft. It reads `turns` through a two-column Core `table()`, so `canvas` still does not import
+`interview`. A report request freezes with `reason=report_request` through the same `freeze`; no
+route calls it in M04.
 
 **Semantic projection (D11, approved).** Deterministic text sorted by ID: one summary line (node
 count, edge count, disconnected node IDs), then node lines, then edge lines:
@@ -263,15 +287,27 @@ All candidate text is JSON-string escaped, with `<`, `>` and `&` as JSON Unicode
 coordinates, sizes, handles, viewport or screenshots. Paths, cycles and dependencies belong to the
 later `inspect_canvas` tool.
 
-**Context policy (D12, pending human approval).** Proposed: full projection in High-Level Design,
+**Context policy (D12, approved on 2026-12-06).** Full projection in High-Level Design,
 Deep Dive and Trade-offs & Wrap-up; a counts-only line in the earlier phases; never in the summary
 task. Priority P1, untrusted. Target 2,000 tokens (unverified): over it, drop descriptions, then
 attributes, and record `canvas_projection_degraded`; IDs, types, labels and edges are never dropped.
 Otherwise `context_budget_exceeded` applies.
 
-**Evidence (D13).** `{kind: "canvas_revision", revision_id, node_ids?, edge_ids?}`. The validator
-checks that the revision belongs to the session and every listed ID exists in it; a failure is a
-typed validation error, never silently dropped.
+**Evidence (D13, `canvas/evidence.py`, REA-68).** `CanvasEvidenceRef`
+`{kind: "canvas_revision", revision_id, node_ids?, edge_ids?}` (`extra="forbid"`, IDs match the D3
+patterns; a malformed reference fails Pydantic parsing). `check_canvas_evidence(ref, session_id,
+revision)` is pure; `validate_canvas_evidence(db, session_id, ref)` loads the revision with
+`get_revision` (filtered by session) and runs it. Checked in order, the first failure raises
+`CanvasEvidenceError(code, ids)`:
+
+| Code | When |
+|---|---|
+| `revision_not_in_session` | Unknown revision, or another session's (not told apart) |
+| `unknown_node_id` | A listed node ID is not in the revision; `ids` lists every one |
+| `unknown_edge_id` | A listed edge ID is not in the revision; `ids` lists every one |
+
+A failure is never silently dropped. The message holds the code and IDs only, never candidate
+text.
 
 ## 9. Logging, security and evaluation (D14–D16)
 

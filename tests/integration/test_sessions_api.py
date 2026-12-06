@@ -72,8 +72,11 @@ async def test_create_and_read_a_session(
             "status": "completed",
             "attempt_count": 1,
             "error_code": None,
+            # M04 D10, additive: the revision frozen at the turn's start (REA-68).
+            "canvas_revision_id": str(begun.turn.canvas_revision_id),
         }
     ]
+    assert begun.turn.canvas_revision_id is not None
     # No calls yet: nothing used, and nothing unknown (REA-74).
     assert view["usage_totals"] == {
         "input_tokens": 0,

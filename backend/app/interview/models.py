@@ -1,4 +1,5 @@
-"""Interview tables (M01 D4, ``0002_interview_core``; M02 D6, ``0004_interview_state``).
+"""Interview tables (M01 D4, ``0002_interview_core``; M02 D6, ``0004_interview_state``;
+M04 D7, ``0006_canvas``).
 
 The migration is the source of truth for constraints and indexes; these
 mappings mirror it for the ORM. JSONB columns are plain dicts here and are
@@ -73,6 +74,11 @@ class Turn(Base):
     phase_at_start: Mapped[str | None] = mapped_column(Text)
     decision: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     decision_schema_version: Mapped[str | None] = mapped_column(Text)
+    # M04 D7, D10 (``0006_canvas``): the canvas revision frozen when the turn
+    # started. Null for turns from before M04. A plain column here: the foreign
+    # key to ``canvas_revisions`` lives in the migration, and naming it would need
+    # that table in this metadata.
+    canvas_revision_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
 
 
 class Message(Base):

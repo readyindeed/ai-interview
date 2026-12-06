@@ -1,4 +1,4 @@
-"""Canvas use cases over the repository (M04 D7, D10; REA-33).
+"""Canvas use cases over the repository (M04 D7, D10; REA-33, REA-68).
 
 ``freeze`` turns the candidate's draft into an immutable revision. A turn
 (T07, ``reason="turn_submission"``) and a report request (``"report_request"``)
@@ -24,6 +24,10 @@ backstop.
 
 ``freeze`` does not log ``canvas_revision_frozen`` (D14): the caller logs it
 after its commit, with the turn ID it knows (REA-33, approved).
+
+``get_turn_revision`` is the read side for later consumers (projection, tools,
+reports): the turn's frozen revision, never the draft. A retry reads the same
+column, so it sees the canvas of the first attempt, whatever was saved since.
 """
 
 import uuid
@@ -32,12 +36,14 @@ from dataclasses import dataclass
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.canvas.repository import (
+    CanvasRevision,
     RevisionReason,
     ensure_draft,
     insert_revision,
     latest_revision,
     lock_draft_for_freeze,
     revision_content_hash,
+    turn_revision,
 )
 
 
@@ -67,3 +73,9 @@ async def freeze(db: AsyncSession, session_id: uuid.UUID, reason: RevisionReason
         reason=reason,
     )
     return FreezeResult(revision_id=revision.id, revision_no=revision.revision_no, reused=False)
+
+
+async def get_turn_revision(db: AsyncSession, turn_id: uuid.UUID) -> CanvasRevision | None:
+    """The revision frozen when ``turn_id`` started, validated (``SemanticGraphV1``,
+    layout and metadata), or ``None`` for an unknown turn or one from before M04."""
+    return await turn_revision(db, turn_id)
