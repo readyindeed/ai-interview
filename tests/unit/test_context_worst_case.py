@@ -42,7 +42,7 @@ from collections.abc import Callable
 import pytest
 
 from app.content.loader import CONTENT_DIR, load_catalog
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import ScenarioSnapshot, TurnProjection
 from app.context.budget import Budget, compute_budget
 from app.context.compression import FittedPack, fit_pack
 from app.context.facts import MAX_STATEMENT_CHARS, StructuredFact
@@ -69,6 +69,8 @@ from tests.content_fixtures import SCENARIO_ID
 from tests.unit.test_context_policy import turn_context
 
 SNAPSHOT = ScenarioSnapshot.from_scenario(load_catalog(CONTENT_DIR).get(SCENARIO_ID))  # type: ignore[arg-type]
+# The turn's view (M03 A17): what the packs get. SNAPSHOT stays for leak checks.
+SCENARIO = TurnProjection.from_snapshot(SNAPSHOT)
 PHASES = list(INTERVIEW_PHASE_ORDER)
 LAST = Phase.TRADEOFFS_WRAPUP
 
@@ -222,7 +224,7 @@ def worst_turn_packs(phase: Phase = LAST) -> dict[BudgetTask, ContextPack]:
 def worst_summary_pack(turns: int) -> ContextPack:
     """The summary of a deep dive of ``turns`` turns, every message at its limit."""
     return summary_pack(
-        snapshot=SNAPSHOT,
+        scenario=SCENARIO,
         phase=Phase.DEEP_DIVE,
         messages=turns_at_the_limits(Phase.DEEP_DIVE, turns, opening_reply=False),
         facts=[

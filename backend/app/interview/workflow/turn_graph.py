@@ -168,7 +168,7 @@ async def _guard(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         return {}
     context = state["context"]
     try:
-        guarded = guard(state["decision"], context.guard_state(), context.snapshot)
+        guarded = guard(state["decision"], context.guard_state(), context.scenario)
     except ValueError:
         # Only a completed session, which takes no turns, gets here.
         logger.error("turn_guard_refused", turn_id=str(context.turn_id))

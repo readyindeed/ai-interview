@@ -1027,7 +1027,7 @@ async def test_turn_inputs_carry_the_transcript_state_and_the_evidence_ids(
     assert inputs.current_phase == "problem_introduction"
     assert inputs.phase_turn_count == 0
     assert inputs.domain_state.coverage == {}
-    assert inputs.snapshot.scenario.id == SCENARIO_ID
+    assert inputs.scenario.scenario_id == SCENARIO_ID
     # D6: completed turns, then this turn's candidate message. Failed turns are left out.
     assert [(e.role, e.content, e.phase) for e in inputs.transcript] == [
         ("candidate", "one", "problem_introduction"),

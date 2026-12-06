@@ -21,7 +21,7 @@ from app.interview.domain.phases import Phase
 from evals.dataset import DatasetError, DecisionCase, load_cases
 from evals.experiment import EXPERIMENTS_DIR, REPO_ROOT
 from evals.runners.decision import case_guard_state
-from tests.interview_domain_fixtures import snapshot
+from tests.interview_domain_fixtures import turn_scenario
 
 DECISION_DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
 DECISION_HELDOUT = REPO_ROOT / "evals/datasets/component/decision/heldout/cases.jsonl"
@@ -71,7 +71,7 @@ def _replay(case: DecisionCase) -> Any:
     raw = case.fake_decision.render(history_ids=history_ids, current_id="current")
     decision = InterviewDecision.model_validate_json(raw)
     state = case_guard_state(case, history_ids=history_ids, current_id="current")
-    return guard(decision, state, snapshot())
+    return guard(decision, state, turn_scenario())
 
 
 # --- The committed datasets ------------------------------------------------------

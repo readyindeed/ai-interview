@@ -1,7 +1,8 @@
 """What each consumer may see of a scenario (M01 Technical Decisions D3).
 
 ``Scenario`` (loader) -> ``ScenarioSnapshot`` (stored per session, T04)
-                      -> ``InterviewProjection`` (interviewer prompts)
+                      -> ``InterviewProjection`` (M01 single-pass baseline)
+                      -> ``TurnProjection`` (decision-first turn workflow)
                       -> ``ReportProjection`` (reports, M06)
 
 Projections are built from the snapshot, never from live content, so a content
@@ -9,6 +10,10 @@ edit cannot change a running session. Each projection lists its fields
 explicitly and forbids extra ones: a snapshot dict passed to
 ``InterviewProjection`` fails validation instead of carrying the reference
 design, rubric or hints along.
+
+The reference design and the rubric are report-only. Only the report path may
+hold the full ``ScenarioSnapshot``; the turn workflow holds a ``TurnProjection``
+(M03 A17, REA-129), so mypy refuses turn code that reaches either.
 """
 
 from typing import Literal, Self
@@ -20,6 +25,7 @@ from app.content.schemas import (
     ContentHash,
     Hints,
     Markdown,
+    PhaseConfigs,
     Rubric,
     ScenarioMeta,
     SchemaVersion2,
@@ -88,6 +94,40 @@ class InterviewProjection(_Projection):
             title=snapshot.scenario.title,
             problem_markdown=snapshot.problem_markdown,
             knowledge_markdown=snapshot.knowledge_markdown,
+        )
+
+
+class TurnProjection(_Projection):
+    """The decision-first turn's view (M03 A17, REA-129): what the decision,
+    response and summary packs and the guards read, nothing else.
+
+    - ``title``, ``problem_markdown``: every pack (D4);
+    - ``knowledge_markdown``: the decision pack (D4);
+    - ``phases``: checklists and turn limits, for the decision pack and the guards;
+    - ``hints``: the guards, which copy an approved hint into the action.
+
+    No rubric and no reference design: both are report-only. An in-memory view
+    only; the stored snapshot and its schema version are unchanged.
+    """
+
+    scenario_id: str
+    scenario_version: int
+    title: str
+    phases: PhaseConfigs
+    problem_markdown: str
+    knowledge_markdown: str
+    hints: Hints
+
+    @classmethod
+    def from_snapshot(cls, snapshot: ScenarioSnapshot) -> Self:
+        return cls(
+            scenario_id=snapshot.scenario.id,
+            scenario_version=snapshot.scenario.version,
+            title=snapshot.scenario.title,
+            phases=snapshot.scenario.phases,
+            problem_markdown=snapshot.problem_markdown,
+            knowledge_markdown=snapshot.knowledge_markdown,
+            hints=snapshot.hints,
         )
 
 

@@ -316,7 +316,7 @@ changes.
 
 ## 8. Guards (D4)
 
-`guard(decision, state, snapshot) -> GuardResult(approved, adjustments)`
+`guard(decision, state, scenario) -> GuardResult(approved, adjustments)`
 (`backend/app/interview/domain/guards.py`): a pure function. It takes no clock (confirmed
 2026-12-02, REA-19): the guard never looks at time, and soft targets never close anything (§4).
 Every change the guard makes is recorded as `{rule, original, applied}`. `original` and `applied` are
@@ -340,9 +340,11 @@ updates in one decision the item is not recoverable from the adjustment alone.
 
 - the parsed `InterviewDecision`;
 - the domain state (`GuardState`): `current_phase`, `phase_turn_count` and `domain_state`. The guard
-  reads the effective turn limit from the snapshot's phase configuration itself (§4). It does not use
+  reads the effective turn limit from the scenario's phase configuration itself (§4). It does not use
   `over_soft_target` or any elapsed time;
-- the scenario snapshot: the current phase's checklist, limits and hints;
+- the turn's view of the scenario snapshot (`TurnProjection`, M03 A17): the current phase's
+  checklist, limits and hints. It has no rubric and no reference design, so the guard cannot read
+  them;
 - the ids of this session's **candidate messages in the current phase that the decision sees**. A
   message is in the current phase when its turn's `phase_at_start` equals `current_phase`. Only
   messages of completed turns and this turn's own candidate message count (approved 2026-12-02,

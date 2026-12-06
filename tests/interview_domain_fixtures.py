@@ -1,4 +1,5 @@
-"""Builders for the interview domain tests: a real scenario snapshot and decisions.
+"""Builders for the interview domain tests: a real scenario snapshot, the turn's
+view of it (``TurnProjection``, which the guards take) and decisions.
 
 The snapshot comes from the repository's ``url-shortener`` content, so the tests
 use the same checklists and hints a real session would.
@@ -8,7 +9,7 @@ from functools import cache
 from typing import Any
 
 from app.content.loader import CONTENT_DIR, load_scenario
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import ScenarioSnapshot, TurnProjection
 from app.interview.domain.decision import InterviewDecision
 from tests.content_fixtures import SCENARIO_ID
 
@@ -18,14 +19,22 @@ def snapshot() -> ScenarioSnapshot:
     return ScenarioSnapshot.from_scenario(load_scenario(CONTENT_DIR / "scenarios" / SCENARIO_ID))
 
 
-def snapshot_with(*, phases: dict[str, Any] | None = None, hints: list[Any] | None = None) -> Any:
-    """The snapshot with ``scenario.phases`` entries or ``hints`` replaced."""
+@cache
+def turn_scenario() -> TurnProjection:
+    """The turn's view of ``snapshot()``: no rubric, no reference design."""
+    return TurnProjection.from_snapshot(snapshot())
+
+
+def turn_scenario_with(
+    *, phases: dict[str, Any] | None = None, hints: list[Any] | None = None
+) -> TurnProjection:
+    """``turn_scenario()`` with ``scenario.phases`` entries or ``hints`` replaced."""
     data = snapshot().model_dump(mode="json")
     if phases is not None:
         data["scenario"]["phases"].update(phases)
     if hints is not None:
         data["hints"]["hints"] = hints
-    return ScenarioSnapshot.model_validate(data, strict=False)
+    return TurnProjection.from_snapshot(ScenarioSnapshot.model_validate(data, strict=False))
 
 
 def decision(**overrides: Any) -> InterviewDecision:

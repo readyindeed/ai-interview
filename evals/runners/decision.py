@@ -522,7 +522,7 @@ async def _decision_only(
                 calls=await read_calls(sessionmaker, begun.turn.id),
             )
         seen = replace(context, evidence_message_ids=prepared.evidence_message_ids)
-        result = guard(decision, seen.guard_state(), seen.snapshot)
+        result = guard(decision, seen.guard_state(), seen.scenario)
     finally:
         # Nothing of a component run is committed.
         await attempt.cancel()
@@ -563,7 +563,7 @@ async def _response_only(
                 gateway, context, log_context=log_ids(correlation, attempt.attempt)
             )
             context = replace(context, evidence_message_ids=seen.evidence_message_ids)
-            result = guard(decision, context.guard_state(), context.snapshot)
+            result = guard(decision, context.guard_state(), context.scenario)
             prepared = await prepare_response(
                 gateway,
                 context,

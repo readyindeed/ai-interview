@@ -18,7 +18,7 @@ from app.interview.domain.decision import Intent, ProposedAction
 from app.interview.domain.guards import GuardState, guard
 from app.interview.domain.phases import NEXT_PHASE, Phase, content_phase, phase_limits
 from app.interview.domain.state import DomainState
-from tests.interview_domain_fixtures import decision, snapshot
+from tests.interview_domain_fixtures import decision, snapshot, turn_scenario
 
 INTENTS: tuple[str, ...] = get_args(Intent.__value__)
 ACTIONS: tuple[str, ...] = get_args(ProposedAction.__value__)
@@ -53,7 +53,7 @@ def _random_decision(rng: random.Random, item_ids: list[str], message_ids: list[
 @pytest.mark.parametrize("seed", range(40))
 def test_random_decisions_never_produce_an_illegal_phase(seed: int) -> None:
     rng = random.Random(seed)  # noqa: S311  # test data, not security
-    snap = snapshot()
+    snap = turn_scenario()
     phase = Phase.PROBLEM_INTRODUCTION
     turns = 0
     domain = DomainState()
@@ -62,7 +62,7 @@ def test_random_decisions_never_produce_an_illegal_phase(seed: int) -> None:
         if phase is Phase.COMPLETED:
             break
         messages.append(f"msg-{turn}")
-        config = snap.scenario.phases.for_phase(content_phase(phase))
+        config = snap.phases.for_phase(content_phase(phase))
         item_ids = [item.id for item in config.checklist]
         state = GuardState(
             current_phase=phase,
@@ -83,7 +83,7 @@ def test_random_decisions_never_produce_an_illegal_phase(seed: int) -> None:
                 None,
                 None,
             )
-            assert turns + 1 < phase_limits(snap.scenario.phases, phase).max_turns
+            assert turns + 1 < phase_limits(snap.phases, phase).max_turns
         assert approved.focus_item_id in {None, *item_ids}
         assert {u.item_id for u in approved.coverage_updates} <= set(item_ids)
         assert domain.hints_used_in(phase) <= 2

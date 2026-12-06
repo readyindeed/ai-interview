@@ -15,7 +15,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from app.content.loader import CANARY_PATTERN, CONTENT_DIR, load_catalog
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import ScenarioSnapshot, TurnProjection
 from app.content.prompts import default_registry
 from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import Phase
@@ -33,6 +33,8 @@ from tests.content_fixtures import SCENARIO_ID
 
 NOW = datetime(2026, 12, 2, 12, 0, tzinfo=UTC)
 SNAPSHOT = ScenarioSnapshot.from_scenario(load_catalog(CONTENT_DIR).get(SCENARIO_ID))  # type: ignore[arg-type]
+# The turn's view (M03 A17): what the packs get. SNAPSHOT stays for leak checks.
+SCENARIO = TurnProjection.from_snapshot(SNAPSHOT)
 IDS = [uuid.UUID(int=n) for n in range(1, 10)]
 
 
@@ -59,7 +61,7 @@ def context(
         session_id=uuid.uuid4(),
         turn_id=uuid.uuid4(),
         candidate_message_id=transcript[-1].message_id,
-        snapshot=SNAPSHOT,
+        scenario=SCENARIO,
         current_phase=phase,
         phase_turn_count=turn_count,
         phase_active_ms=0,

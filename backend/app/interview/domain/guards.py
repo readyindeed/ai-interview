@@ -1,7 +1,7 @@
 """Deterministic guards (M02 D4 and its 2026-11-30 amendments; module spec §8).
 
 The model proposes, the backend decides. ``guard`` is a pure function: the
-parsed decision, the session's state and the scenario snapshot in, an
+parsed decision, the session's state and the turn's scenario view in, an
 ``ApprovedAction`` and the list of changes it made out. It never reads the
 clock, the database or the network.
 
@@ -34,7 +34,7 @@ changed status, action or brief, they are the old and new values.
 
 from dataclasses import dataclass, field
 
-from app.content.projection import ScenarioSnapshot
+from app.content.projection import TurnProjection
 from app.content.schemas import PhaseConfig
 from app.interview.domain.decision import (
     ApprovedAction,
@@ -93,13 +93,11 @@ class _Adjustments:
         self.items.append(GuardAdjustment(rule=rule, original=original, applied=applied))
 
 
-def guard(
-    decision: InterviewDecision, state: GuardState, snapshot: ScenarioSnapshot
-) -> GuardResult:
+def guard(decision: InterviewDecision, state: GuardState, scenario: TurnProjection) -> GuardResult:
     """Approves, changes or refuses what ``decision`` proposes. Raises
     ``ValueError`` for a session in ``completed``, which takes no turns."""
     phase = state.current_phase
-    config = snapshot.scenario.phases.for_phase(content_phase(phase))
+    config = scenario.phases.for_phase(content_phase(phase))
     adjustments = _Adjustments()
 
     # A. Coverage updates.
@@ -113,7 +111,7 @@ def guard(
         focus = None
 
     # C. Action.
-    action, exit_reason = _action(decision, state, config, statuses, snapshot, adjustments)
+    action, exit_reason = _action(decision, state, config, statuses, scenario, adjustments)
 
     # D. Brief.
     brief = _brief(decision, action, adjustments)
@@ -121,7 +119,7 @@ def guard(
     hint_id = hint_text = None
     if action == "give_hint":
         # Rule 8 checked that this index exists.
-        hints = snapshot.hints.for_phase(content_phase(phase))
+        hints = scenario.hints.for_phase(content_phase(phase))
         hint = hints[state.domain_state.hints_used_in(phase)]
         hint_id, hint_text = hint.id, hint.text
 
@@ -187,7 +185,7 @@ def _action(
     state: GuardState,
     config: PhaseConfig,
     statuses: dict[str, CoverageStatus],
-    snapshot: ScenarioSnapshot,
+    scenario: TurnProjection,
     adjustments: _Adjustments,
 ) -> tuple[ProposedAction, TurnExitReason | None]:
     """Step C. The first matching row decides; a changed action is recorded
@@ -202,7 +200,7 @@ def _action(
 
     # 1. The backend's own count forces the exit, whatever was proposed. It
     # counts this turn (Q2): with max_turns 3 the third turn is the last.
-    max_turns = phase_limits(snapshot.scenario.phases, phase).max_turns
+    max_turns = phase_limits(scenario.phases, phase).max_turns
     if state.phase_turn_count + 1 >= max_turns:
         return changed("turn_limit", "advance_phase"), "turn_limit"
     # 2.
@@ -222,7 +220,7 @@ def _action(
     # 7., 8. Hints in file order; hints_used is the next index (P5).
     if proposed == "give_hint":
         used = state.domain_state.hints_used_in(phase)
-        available = len(snapshot.hints.for_phase(content_phase(phase)))
+        available = len(scenario.hints.for_phase(content_phase(phase)))
         if used >= MAX_HINTS_PER_PHASE or used >= available:
             return changed("hint_unavailable", "redirect"), None
         return proposed, None

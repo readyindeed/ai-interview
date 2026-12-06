@@ -13,7 +13,13 @@ from app.interview.domain.decision import GuardAdjustment
 from app.interview.domain.guards import ACTION_BRIEF, UNTRUSTED_BRIEF, GuardState, guard
 from app.interview.domain.phases import Phase
 from app.interview.domain.state import DomainState
-from tests.interview_domain_fixtures import decision, snapshot, snapshot_with, update
+from tests.interview_domain_fixtures import (
+    decision,
+    snapshot,
+    turn_scenario,
+    turn_scenario_with,
+    update,
+)
 
 INTRO = Phase.PROBLEM_INTRODUCTION
 REQS = Phase.REQUIREMENTS_CLARIFICATION
@@ -44,7 +50,7 @@ def state(
 
 
 def run(state_: GuardState | None = None, **fields: Any) -> Any:
-    return guard(decision(**fields), state_ or state(), snapshot())
+    return guard(decision(**fields), state_ or state(), turn_scenario())
 
 
 def adj(rule: str, original: str | None, applied: str | None) -> GuardAdjustment:
@@ -270,7 +276,9 @@ def test_turn_limit_is_recorded_silently_when_advance_was_proposed() -> None:
 
 def test_turn_limit_uses_the_scenario_override() -> None:
     phases = snapshot().scenario.phases.model_dump(mode="json")
-    custom = snapshot_with(phases={"requirements_clarification": {**phases[REQS], "max_turns": 2}})
+    custom = turn_scenario_with(
+        phases={"requirements_clarification": {**phases[REQS], "max_turns": 2}}
+    )
     result = guard(decision(), state(turns=1), custom)
     assert result.approved.exit_reason == "turn_limit"
 
@@ -442,7 +450,7 @@ def test_hints_come_from_the_snapshot_in_file_order() -> None:
 def test_at_most_two_hints_per_phase() -> None:
     hints = [h.model_dump(mode="json") for h in snapshot().hints.hints]
     extra = {"id": "third-hint", "phase": REQS.value, "text": "A third hint."}
-    custom = snapshot_with(hints=[*hints, extra])
+    custom = turn_scenario_with(hints=[*hints, extra])
     result = guard(decision(proposed_action="give_hint"), state(hints_used=2), custom)
     assert result.approved.action == "redirect"
     assert result.approved.hint_id is None
@@ -486,7 +494,7 @@ def test_the_guard_refuses_a_completed_session() -> None:
         candidate_message_ids=frozenset(),
     )
     with pytest.raises(ValueError, match="completed"):
-        guard(decision(), completed, snapshot())
+        guard(decision(), completed, turn_scenario())
 
 
 def test_the_guard_does_not_change_its_inputs() -> None:

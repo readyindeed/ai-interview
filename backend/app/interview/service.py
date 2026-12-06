@@ -40,7 +40,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.content.loader import ScenarioCatalog
-from app.content.projection import SNAPSHOT_SCHEMA_VERSION, ScenarioSnapshot
+from app.content.projection import SNAPSHOT_SCHEMA_VERSION, ScenarioSnapshot, TurnProjection
 from app.interview.domain.state import DomainState
 from app.interview.models import (
     ONE_RUNNING_TURN_INDEX,
@@ -178,7 +178,8 @@ class TurnInputs:
     session_id: uuid.UUID
     turn_id: uuid.UUID
     candidate_message_id: uuid.UUID
-    snapshot: ScenarioSnapshot
+    # Never the full snapshot: the reference design is report-only (M03 A17).
+    scenario: TurnProjection
     current_phase: str
     phase_turn_count: int
     phase_active_ms: int
@@ -780,7 +781,7 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
         session_id=row.id,
         turn_id=current.id,
         candidate_message_id=candidate_id,
-        snapshot=snapshot,
+        scenario=TurnProjection.from_snapshot(snapshot),
         current_phase=row.current_phase,
         phase_turn_count=row.phase_turn_count,
         phase_active_ms=row.phase_active_ms,
