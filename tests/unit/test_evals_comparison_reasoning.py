@@ -63,3 +63,29 @@ def test_result_records_effective_reasoning_even_before_any_call(
     assert {key: value["reasoning_effort"] for key, value in versions.items()} == {
         arm.id: arm.reasoning_effort for arm in experiment.arms
     }
+
+
+def test_result_records_each_arms_context_strategy() -> None:
+    """REA-126 (A18): a stored result says which context each arm built."""
+    experiment = load_experiment(EXPERIMENTS_DIR / "m02_single_vs_decision_first.yaml")
+    assert isinstance(experiment, ComparisonExperiment)
+    decide_only = experiment.arms[1].model_copy(
+        update={"id": "full-history", "component": "decision", "context": "full_history"}
+    )
+    experiment = experiment.model_copy(update={"arms": (*experiment.arms, decide_only)})
+    now = datetime.now(UTC)
+    result = build_comparison_result(
+        experiment=experiment,
+        adapter="fake",
+        catalog=load_catalog(),
+        cases=[],
+        runs=[],
+        started_at=now,
+        finished_at=now,
+    )
+    assert {key: value["context"] for key, value in result["versions"]["arms"].items()} == {
+        # The M01 baseline builds no M03 context pack.
+        "single-pass": None,
+        "decision-first": "phase_summaries",
+        "full-history": "full_history",
+    }

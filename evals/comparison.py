@@ -263,6 +263,10 @@ def build_comparison_result(
                     "component": arm.component,
                     "reasoning_effort": arm.reasoning_effort,
                     "effective_reasoning_effort": _reasoning_effort(experiment, arm),
+                    # M03 A18: how a decision-first arm built its context.
+                    "context": (
+                        None if arm.workflow_version == "baseline-single-pass@1" else arm.context
+                    ),
                 }
                 for arm in experiment.arms
             },

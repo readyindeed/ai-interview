@@ -15,7 +15,7 @@ from app.llm.adapters.baseten import REASONING_EFFORT, BasetenAdapter
 from app.llm.contracts import ChatMessage, LlmRequest, ModelConfig, PromptRef, Task
 from app.settings.credentials import CredentialStore
 from evals.experiment import DECISION_FIRST_PROMPT, REPO_ROOT, Arm
-from evals.runners.decision import _gateway_factory
+from evals.runners.decision import gateway_factory
 from evals.runners.reasoning import NoReasoningBasetenAdapter, no_reasoning_gateway
 
 
@@ -111,7 +111,7 @@ def test_a_live_arm_builds_its_gateway_on_the_adapter_its_effort_names(
         component="decision",
         reasoning_effort=effort,  # type: ignore[arg-type]
     )
-    factory = _gateway_factory(_live_settings(), CredentialStore({}), arm, None)
+    factory = gateway_factory(_live_settings(), CredentialStore({}), arm, [])
     gateway = factory("baseten", ModelConfig.single("some/model"), None, None)  # type: ignore[arg-type]
     assert type(gateway._adapter) is adapter
 
@@ -127,6 +127,6 @@ def test_fake_mode_ignores_the_effort_and_never_builds_a_provider_adapter() -> N
     settings = Settings(  # type: ignore[call-arg]
         database_url="postgresql+asyncpg://u:p@127.0.0.1:1/db", llm_adapter="fake"
     )
-    factory = _gateway_factory(settings, CredentialStore({}), arm, "{}")
+    factory = gateway_factory(settings, CredentialStore({}), arm, ["{}"])
     gateway = factory("baseten", ModelConfig.single("some/model"), None, None)  # type: ignore[arg-type]
     assert gateway.adapter_name == "fake"

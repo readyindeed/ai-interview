@@ -20,6 +20,13 @@ guard, then the real response call). ``reasoning_effort: none`` sends Baseten
 ``reasoning_effort="none"`` for that arm's calls through an eval-only adapter
 (``evals/runners/reasoning.py``); ``runtime`` keeps the app's D11 table.
 
+``context`` (M03 A18, REA-126) is how a decision arm builds its pack:
+``phase_summaries`` (default) is the app's M03 context, ``full_history`` the
+retention experiment's baseline (``evals/runners/full_history.py``): every
+completed phase's messages verbatim on the same ``decision@N`` prompt, with no
+summary call. Only a ``component: decision`` arm may use it, because the
+runtime turn graph is never changed for an eval.
+
 ``pace_seconds`` (REA-119) makes a live comparison wait that long between two
 runs that call the provider (``evals.comparison.run_paced``), to stay under a
 provider's rate limit. It is eval pacing only: the gateway's retry policy (M01
@@ -62,6 +69,8 @@ WORKFLOW_PROMPTS: dict[str, str] = {
 type Mode = Literal["fake", "live"]
 type Component = Literal["decision", "response"]
 type ReasoningEffort = Literal["runtime", "none"]
+# How a decision arm builds its context (M03 D15, A18; REA-126).
+type ContextStrategy = Literal["phase_summaries", "full_history"]
 
 
 class ExperimentError(ValueError):
@@ -118,6 +127,7 @@ class Arm(BaseModel):
     prompt: str
     component: Component | None = None
     reasoning_effort: ReasoningEffort = "runtime"
+    context: ContextStrategy = "phase_summaries"
 
     @model_validator(mode="after")
     def _current_versions(self) -> Self:
@@ -131,6 +141,9 @@ class Arm(BaseModel):
             )
         if self.component is not None and self.workflow_version != DECISION_FIRST_WORKFLOW_VERSION:
             raise ValueError(f"a component arm runs one call of {DECISION_FIRST_WORKFLOW_VERSION}")
+        if self.context == "full_history" and self.component != "decision":
+            # A18: the runtime turn graph always builds the phase-summary packs.
+            raise ValueError("context full_history is for a component: decision arm only")
         return self
 
 
