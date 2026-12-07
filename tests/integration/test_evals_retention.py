@@ -159,7 +159,7 @@ async def test_both_arms_run_the_same_case_keyless_with_the_same_prompt_and_mode
         (decided[0].prompt_version, decided[0].prompt_sha256)
     }
     policies = [ContextMeta.model_validate(c.context_meta).policy_version for c in decided]
-    assert policies == ["decision-context@2", "decision-context-full-history@1"]
+    assert policies == ["decision-context@3", "decision-context-full-history@2"]
 
 
 @pytest.mark.parametrize("case", _cases(), ids=lambda c: c.id)
@@ -226,7 +226,7 @@ async def test_a_full_history_decision_arm_also_runs_a_decision_case(
     async with sessionmaker() as db:
         (call,) = (await db.execute(select(LlmCall))).scalars()
     assert ContextMeta.model_validate(call.context_meta).policy_version == (
-        "decision-context-full-history@1"
+        "decision-context-full-history@2"
     )
 
 

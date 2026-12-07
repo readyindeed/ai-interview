@@ -2,8 +2,8 @@
 
 **Status: specification for M04, written in M04-T01 (REA-22).** In code so far: the models and
 validators (§3–§5, `backend/app/canvas/schemas.py`), the tables, repository and `freeze` (§6,
-REA-33), the REST routes (§7, REA-41), the turn snapshot and evidence validator (§8, REA-68), and
-the candidate editor (§7, REA-55). The other sections describe the contracts the later M04 tasks implement; they are updated
+REA-33), the REST routes (§7, REA-41), the turn snapshot and evidence validator (§8, REA-68),
+the candidate editor (§7, REA-55), and the semantic projection and its context policy (§8, REA-75). The other sections describe the contracts the later M04 tasks implement; they are updated
 as those tasks land.
 
 The rules come from the
@@ -331,27 +331,70 @@ the draft. It reads `turns` through a two-column Core `table()`, so `canvas` sti
 `interview`. A report request freezes with `reason=report_request` through the same `freeze`; no
 route calls it in M04.
 
-**Semantic projection (D11, approved).** Deterministic text sorted by ID: one summary line (node
-count, edge count, disconnected node IDs), then node lines, then edge lines:
+**Semantic projection (D11, approved; `canvas/projection.py`, REA-75).** Deterministic text sorted by
+the number in each ID (`n2` before `n10`): one summary line (node count, edge count, disconnected
+node IDs), then node lines, then edge lines, inside the wrapper:
 
 ```text
-summary: 3 nodes, 2 edges, disconnected: n3
+<candidate_canvas revision_no="3" projection_version="1" untrusted="true">
+summary: 3 nodes, 1 edge, disconnected: n3
 n1 [client] "Browser"
-n2 [database] "Users DB" {engine:"postgres"}
+n2 [database] "Users DB" {engine:"postgres", replicas:"2"} desc:"Primary store."
 n3 [cache] "Redis"
 e1 n1->n2 [sync_request] "reads"
+</candidate_canvas>
 ```
 
-All candidate text is JSON-string escaped, with `<`, `>` and `&` as JSON Unicode escapes, inside a
-`candidate_canvas` element with `revision_no`, `projection_version="1"` and `untrusted="true"`. No
-coordinates, sizes, handles, viewport or screenshots. Paths, cycles and dependencies belong to the
-later `inspect_canvas` tool.
+* `render_canvas_context(graph, revision_no, detail_level)` returns a `ContextItem`: id and source
+  `candidate_canvas`, P1, `untrusted=true`. It takes the semantic graph only, so the layout cannot
+  reach it. No coordinates, sizes, handles, viewport or screenshots.
+* `disconnected` lists the nodes no edge touches, or `none`. Paths, cycles and dependencies belong to
+  the later `inspect_canvas` tool. Counts use the singular for one (`1 edge`).
+* Attributes are sorted by key and written `{key:"value", ...}` (keys are safe identifiers, D5).
+  The description follows as `desc:"..."` (approved for REA-75); its line breaks become the JSON
+  escape `\n`, so every node is one line.
+* Detail levels: `full`, `no_descriptions`, `labels_only` (no descriptions and no attributes). IDs,
+  types, labels and edges are in every level.
+* `render_canvas_counts(graph, revision_no)` is the counts-only view: the same wrapper around
+  `summary: N nodes, M edges`.
+* Golden files: `tests/fixtures/canvas_projection/` (UTF-8, LF). A format change is a golden diff and
+  a `projection_version` bump.
 
-**Context policy (D12, approved on 2026-12-06).** Full projection in High-Level Design,
-Deep Dive and Trade-offs & Wrap-up; a counts-only line in the earlier phases; never in the summary
-task. Priority P1, untrusted. Target 2,000 tokens (unverified): over it, drop descriptions, then
-attributes, and record `canvas_projection_degraded`; IDs, types, labels and edges are never dropped.
-Otherwise `context_budget_exceeded` applies.
+**Which escaping applies to which input (REA-27, REA-75).**
+
+| Input | Helper | Result |
+|---|---|---|
+| Candidate messages, response brief, phase summaries, structured facts | `app.context.untrusted.escape_untrusted_text` | `&` and `<` as `&amp;` and `&lt;` |
+| Canvas labels, attribute values, descriptions | `app.canvas.projection` (JSON string) | `<`, `>`, `&` as `\u003c`, `\u003e`, `\u0026` |
+
+`render_pack` inserts the projection without escaping it again (that would break the wrapper), after
+checking that no line between the wrapper's tags holds a `<` or an `&`. Both ways keep any text from
+closing its element. The shared rules (`rules.v4`) say what each notation stands for.
+
+**Context policy (D12, approved on 2026-12-06).** In `interview/context_policy.py` (REA-75).
+
+* Full projection in High-Level Design, Deep Dive and Trade-offs & Wrap-up (`FULL_CANVAS_PHASES`);
+  the counts-only view in the earlier phases; never in the summary task. Priority P1, untrusted,
+  in the decision and the response (`decision-context@3`, `response-context@3`).
+* The response follows the phase it speaks for (approved for REA-75, as M03 A10): the reply that
+  opens High-Level Design after an advance sees the full projection, though that turn's decision saw
+  the counts.
+* A turn without a revision (from before M04, REA-68) gets the trusted text
+  `(no canvas for this turn)`.
+* The projection always comes from the turn's frozen revision: `load_turn_inputs` reads
+  `get_turn_revision(turn_id)` and passes only its graph and number on (`TurnCanvas`). A retry reads
+  the same revision.
+* **Target 2,000 tokens** (`CANVAS_TOKEN_TARGET` in `context/limits.py`, unverified). Before each
+  call, `interview/workflow/packing.py` counts the projection alone, as one system message, with the
+  call's model and the existing local counter. Over the target it tries `no_descriptions`, then
+  `labels_only`, which is sent whatever its size. A smaller level is recorded in the call's
+  `context_meta.events` as `{type: "canvas_projection_degraded", item_id, from, to, tokens_before,
+  tokens_after, target}` and logged as `canvas_projection_degraded` (levels and counts only). The
+  canvas is P1, so the D10 compression never shortens it: when the whole context still does not fit,
+  `context_budget_exceeded` applies. Nothing is cut mid-graph.
+* Prompts: `shared/rules.v4.md` adds one paragraph (canvas text is candidate data, the model cannot
+  edit it); `decision.v4.md` and `response.v4.md` add a "The candidate's canvas" section with the
+  `{candidate_canvas}` slot. Versions `shared@4`, `decision@4`, `response@4`.
 
 **Evidence (D13, `canvas/evidence.py`, REA-68).** `CanvasEvidenceRef`
 `{kind: "canvas_revision", revision_id, node_ids?, edge_ids?}` (`extra="forbid"`, IDs match the D3

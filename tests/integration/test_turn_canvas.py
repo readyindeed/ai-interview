@@ -340,6 +340,42 @@ async def test_retry_after_an_edit_reuses_the_original_revision(
     assert len(logged(caplog, "canvas_revision_frozen")) == 1
 
 
+async def test_a_retry_sends_the_original_revisions_projection_not_the_newer_draft(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """M04 D10, D12 (REA-75): the calls read the frozen revision, never the draft."""
+    gateways = Gateways([fixture("interrupted"), fixture("baseline_ok")])
+    async with serve(create_app(fake_mode(test_settings), gateway_factory=gateways)) as client:
+        session_id = await new_session(client)
+        # High-Level Design shows the full projection (D12). Set directly: the
+        # phase walk is not what this test is about.
+        async with sessionmaker() as db, db.begin():
+            await db.execute(
+                text("UPDATE interview_sessions SET current_phase = :phase WHERE id = :id"),
+                {"phase": "high_level_design", "id": session_id},
+            )
+        await save_canvas(sessionmaker, session_id, "Original API")
+        failed = parse_sse((await submit(client, session_id, canvas_version=1)).text)
+        turn_id = failed[0].payload["turn_id"]
+        assert (await turn_of(sessionmaker, turn_id)).status == "failed"
+        await save_canvas(sessionmaker, session_id, "Edited API")
+        retried = parse_sse((await post_retry(client, session_id, turn_id)).text)
+
+    assert retried[-1].event == "turn_completed"
+    first, retry = gateways.adapters
+    ((decision, _),) = retry.structured_requests
+    (response,) = retry.requests
+    original = '<candidate_canvas revision_no="1" projection_version="1" untrusted="true">'
+    for request in (*(r for r, _ in first.structured_requests), decision, response):
+        system = request.messages[0].content
+        assert original in system
+        assert 'n1 [service] "Original API"' in system
+        assert "Edited API" not in system
+    assert decision.context_meta is not None and response.context_meta is not None
+    assert decision.context_meta["policy_version"] == "decision-context@3"
+    assert response.context_meta["policy_version"] == "response-context@3"
+
+
 async def test_a_save_during_a_running_turn_leaves_the_frozen_revision_alone(
     sessionmaker: Maker, test_settings: Settings
 ) -> None:

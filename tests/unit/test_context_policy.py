@@ -57,6 +57,7 @@ SUMMARIES = "Prior-phase summaries"
 CURRENT = "Current-phase messages (verbatim)"
 RAW = "Raw transcript of the completed phase"
 APPROVED = "Approved action and evaluation result"
+CANVAS = "Semantic canvas (M04 D12)"
 
 D4: dict[str, tuple[bool, bool, bool]] = {  # (decision, response, summary)
     RULES: (True, True, True),
@@ -68,6 +69,7 @@ D4: dict[str, tuple[bool, bool, bool]] = {  # (decision, response, summary)
     CURRENT: (True, True, False),
     RAW: (False, False, True),
     APPROVED: (False, True, False),
+    CANVAS: (True, True, False),
 }
 
 # Each input kind belongs to exactly one D4 row. The phase progress is part of
@@ -89,6 +91,7 @@ ROW_OF: dict[InputKind, str] = {
     "response_brief": APPROVED,
     "hint_text": APPROVED,
     "response_phase": APPROVED,
+    "candidate_canvas": CANVAS,
 }
 
 
@@ -376,7 +379,7 @@ def test_the_reply_that_opened_the_phase_is_a_current_phase_message(phase: Phase
             (str(_id(4)), "assistant", Priority.P2),
             (str(_id(5)), "user", Priority.P0),
         ], pack.task
-        assert pack.policy_version == f"{pack.task}-context@2"
+        assert pack.policy_version == f"{pack.task}-context@3"
     # It is offered once, as a current-phase message; the rest of the phase
     # before stays a completed-phase message (only the summary takes those).
     offers = turn_offers(ctx)

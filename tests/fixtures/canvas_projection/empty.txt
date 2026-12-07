@@ -1,0 +1,3 @@
+<candidate_canvas revision_no="1" projection_version="1" untrusted="true">
+summary: 0 nodes, 0 edges, disconnected: none
+</candidate_canvas>

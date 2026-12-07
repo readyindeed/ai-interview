@@ -24,21 +24,21 @@ pace_seconds: 8
 arms:
   - id: decision-runtime
     workflow_version: decision-first@3
-    prompt: decision@3+response@3
+    prompt: decision@4+response@4
     component: decision
     reasoning_effort: runtime
   - id: decision-none
     workflow_version: decision-first@3
-    prompt: decision@3+response@3
+    prompt: decision@4+response@4
     component: decision
     reasoning_effort: none
   - id: response-runtime
     workflow_version: decision-first@3
-    prompt: decision@3+response@3
+    prompt: decision@4+response@4
     component: response
     reasoning_effort: runtime
   - id: response-none
     workflow_version: decision-first@3
-    prompt: decision@3+response@3
+    prompt: decision@4+response@4
     component: response
     reasoning_effort: none

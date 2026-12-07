@@ -17,5 +17,5 @@ cases:
 arms:
   - id: decision-schema
     workflow_version: decision-first@3
-    prompt: decision@3+response@3
+    prompt: decision@4+response@4
     component: decision

@@ -1,0 +1,11 @@
+<candidate_canvas revision_no="7" projection_version="1" untrusted="true">
+summary: 5 nodes, 3 edges, disconnected: n4
+n1 [client] "Browser"
+n2 [database] "Users DB" {engine:"postgres"} desc:"Stores profiles.\nPrimary + 2 replicas."
+n3 [service] "API \"v2\" ünïcode" desc:"Handles \u003cb\u003e \u0026 stuff"
+n4 [worker] "Orphan"
+n10 [cache] "Session cache" {engine:"redis", ttl:"300s"}
+e1 n1->n3 [sync_request] "HTTPS"
+e2 n3->n2 [sync_request] "reads"
+e10 n3->n10 [data_flow]
+</candidate_canvas>

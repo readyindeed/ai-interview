@@ -42,6 +42,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.canvas import service as canvas_service
 from app.canvas.repository import ensure_draft, lock_draft_for_freeze
+from app.canvas.schemas import SemanticGraphV1
 from app.config import Settings
 from app.content.loader import ScenarioCatalog
 from app.content.projection import SNAPSHOT_SCHEMA_VERSION, ScenarioSnapshot, TurnProjection
@@ -182,6 +183,15 @@ class TranscriptEntry:
 
 
 @dataclass(frozen=True)
+class TurnCanvas:
+    """The canvas a turn's calls may see (M04 D10, D11; REA-75): the frozen
+    revision's semantic graph and number. Never the layout, never the draft."""
+
+    revision_no: int
+    graph: SemanticGraphV1
+
+
+@dataclass(frozen=True)
 class TurnInputs:
     """What a decision-first turn reads from the database before its calls (REA-19).
 
@@ -203,6 +213,9 @@ class TurnInputs:
     domain_state: DomainState
     transcript: list[TranscriptEntry]
     evidence_message_ids: frozenset[str]
+    # M04 D10: the revision frozen when the turn started (a retry reads the same
+    # one). ``None`` for a turn from before M04, which has no revision (REA-68).
+    canvas: TurnCanvas | None = None
 
 
 @dataclass(frozen=True)
@@ -821,6 +834,8 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
                 select(Message.id).where(Message.turn_id == turn_id, Message.role == "candidate")
             )
         ).scalar_one()
+        # The turn's frozen revision, never the draft (M04 D10; REA-75).
+        revision = await canvas_service.get_turn_revision(db, turn_id)
     try:
         snapshot = ScenarioSnapshot.model_validate(row.scenario_snapshot)
         domain_state = DomainState.model_validate(row.domain_state)
@@ -843,5 +858,10 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
             str(entry.message_id)
             for entry in transcript
             if entry.role == "candidate" and entry.phase == row.current_phase
+        ),
+        canvas=(
+            None
+            if revision is None
+            else TurnCanvas(revision_no=revision.revision_no, graph=revision.semantic_graph)
         ),
     )

@@ -94,7 +94,7 @@ An arm's `context` says how its decision call learns about earlier phases:
 | `full_history` | `runners/full_history.py`: every earlier message verbatim, facts `[]`, summaries `(none)` | the decision only |
 
 - `full_history` is only for a `component: decision` arm: the runtime turn graph always builds the phase-summary packs and is never changed for an eval.
-- Both use the same `decision@N` prompt, so `prompt_version` and `prompt_sha256` match; `context_meta.policy_version` tells them apart (`decision-context@N` vs `decision-context-full-history@1`). The template still says "Summaries of earlier phases: (none)" with the history above it.
+- Both use the same `decision@N` prompt, so `prompt_version` and `prompt_sha256` match; `context_meta.policy_version` tells them apart (`decision-context@N` vs `decision-context-full-history@2`). The template still says "Summaries of earlier phases: (none)" with the history above it.
 - Budget: the D8 budget applies to both. The baseline's earlier messages are P0 (never compressed), so a history that does not fit is reported as `error:context_budget_exceeded` instead of being elided into a partial history.
 - `versions.arms.<id>.context` records each arm's strategy (`null` for the single-pass baseline).
 - Fake mode for retention cases plays each phase's `fake_summary` (only the `phase_summaries` arm asks for them) and one fixed decision. That checks the wiring, not retention: the fake summaries keep every seeded fact by construction, and the full history keeps them trivially.

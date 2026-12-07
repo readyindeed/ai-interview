@@ -22,6 +22,7 @@ Prior-phase summaries                          yes (P3)  yes (P3)  no
 Current-phase messages (verbatim)              yes (P2)  yes (P2)  no
 Raw transcript of the completed phase          no        no        yes
 Approved action and evaluation result          no        yes       no
+Semantic canvas (M04 D12)                      yes (P1)  yes (P1)  no
 =============================================  ========  ========  =======
 
 * The phase progress the M02 decision sees (phase title, turn number and limit,
@@ -41,6 +42,23 @@ Approved action and evaluation result          no        yes       no
 * The reference design is no input kind at all: no source can offer it.
 * ``knowledge.md`` maps to no phase in the scenario schema (A8), so the whole
   file is one current-phase P1 item; P4 and P5 are empty for this scenario.
+
+**The canvas (M04 D12, approved 2026-12-06; REA-75).** One P1, untrusted
+item, ``candidate_canvas``, rendered by ``app.canvas.projection`` from the
+turn's frozen revision (never the draft):
+
+* High-Level Design, Deep Dive, Trade-offs & Wrap-up (``FULL_CANVAS_PHASES``):
+  the projection, at the detail level the caller gives (``full`` unless the
+  packing step degraded it to fit ``CANVAS_TOKEN_TARGET``, in the order
+  ``CANVAS_DEGRADE_ORDER``).
+* The earlier phases: the counts-only line.
+* The summary task: never.
+* The response follows the phase it speaks for (approved for REA-75, as A10):
+  the reply that opens High-Level Design sees the full projection.
+* A turn without a revision (from before M04): ``NO_CANVAS_TEXT``, trusted.
+
+P1 means the D10 compression never shortens it; only the degrade step does,
+and it never drops an ID, a type, a label or an edge. Policy versions ``@3``.
 
 **Trust (A1, approved for REA-18).** Untrusted items are candidate messages and
 model output derived from them: the response brief, prior-phase summaries and
@@ -68,6 +86,12 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Literal
 
+from app.canvas.projection import (
+    DETAIL_LEVELS,
+    DetailLevel,
+    render_canvas_context,
+    render_canvas_counts,
+)
 from app.content.projection import TurnProjection
 from app.content.prompts import PromptSource, default_registry
 from app.context.facts import StructuredFact
@@ -96,6 +120,7 @@ type InputKind = Literal[
     "response_brief",
     "hint_text",
     "response_phase",
+    "candidate_canvas",
 ]
 
 # The id of a prior-phase summary item is this prefix and the phase (``summary:deep_dive``).
@@ -128,9 +153,28 @@ class ContextPolicy:
 
 P0, P1, P2, P3 = Priority.P0, Priority.P1, Priority.P2, Priority.P3
 
+# --- The canvas (M04 D12) ----------------------------------------------------------------
+
+type CanvasView = Literal["full", "counts"]
+
+FULL_CANVAS_PHASES: frozenset[Phase] = frozenset(
+    {Phase.HIGH_LEVEL_DESIGN, Phase.DEEP_DIVE, Phase.TRADEOFFS_WRAPUP}
+)
+# Over the token target: drop descriptions, then attributes (D12).
+CANVAS_DEGRADE_ORDER: tuple[DetailLevel, ...] = DETAIL_LEVELS
+# A turn from before M04 has no frozen revision (REA-68). The template slot is
+# never left open, and the model is never shown an empty canvas that was not drawn.
+NO_CANVAS_TEXT = "(no canvas for this turn)"
+
+
+def canvas_view_for(phase: Phase) -> CanvasView:
+    """What a call speaking for ``phase`` sees of the canvas."""
+    return "full" if phase in FULL_CANVAS_PHASES else "counts"
+
+
 DECISION_POLICY = ContextPolicy(
     task="decision",
-    version="decision-context@2",
+    version="decision-context@3",
     inputs=MappingProxyType(
         {
             "shared_rules": P0,
@@ -143,13 +187,14 @@ DECISION_POLICY = ContextPolicy(
             "structured_facts": P0,
             "prior_phase_summaries": P3,
             "current_phase_messages": P2,
+            "candidate_canvas": P1,
         }
     ),
 )
 
 RESPONSE_POLICY = ContextPolicy(
     task="response",
-    version="response-context@2",
+    version="response-context@3",
     inputs=MappingProxyType(
         {
             "shared_rules": P0,
@@ -163,6 +208,7 @@ RESPONSE_POLICY = ContextPolicy(
             "response_brief": P0,
             "hint_text": P0,
             "response_phase": P0,
+            "candidate_canvas": P1,
         }
     ),
 )
@@ -307,13 +353,30 @@ def _message_offers(
     return offers
 
 
+def _canvas_offer(context: TurnContext, phase: Phase, detail_level: DetailLevel) -> Offer:
+    """The canvas as a call speaking for ``phase`` sees it (D12)."""
+    if context.canvas is None:
+        return Offer("candidate_canvas", "candidate_canvas", "system", NO_CANVAS_TEXT, True)
+    canvas = context.canvas
+    if canvas_view_for(phase) == "full":
+        item = render_canvas_context(canvas.graph, canvas.revision_no, detail_level)
+    else:
+        item = render_canvas_counts(canvas.graph, canvas.revision_no)
+    return Offer("candidate_canvas", item.id, item.role, item.content, trusted=item.trusted)
+
+
 def _turn_offers(
     context: TurnContext,
     *,
     summaries: Sequence[PriorPhaseSummary],
     approved: ApprovedAction | None,
+    canvas_detail: DetailLevel,
 ) -> list[Offer]:
-    """Everything a turn can supply besides template text, in render order."""
+    """Everything a turn can supply besides template text, in render order.
+
+    The canvas is offered as the call's phase sees it: the turn's phase for the
+    decision, the phase the reply speaks for when ``approved`` is given.
+    """
     phase = context.phase
     ordered = sorted(summaries, key=lambda s: INTERVIEW_PHASE_ORDER.index(s.phase))
     offers = [
@@ -345,6 +408,8 @@ def _turn_offers(
             for summary in ordered
         ),
     ]
+    canvas_phase = phase if approved is None else response_phase_for(phase, approved)[0]
+    offers.append(_canvas_offer(context, canvas_phase, canvas_detail))
     if approved is not None:
         response_phase, action = response_phase_for(phase, approved)
         offers += [
@@ -381,19 +446,29 @@ def turn_offers(
     *,
     summaries: Sequence[PriorPhaseSummary] = (),
     approved: ApprovedAction | None = None,
+    canvas_detail: DetailLevel = "full",
 ) -> list[Offer]:
     """Every non-template input of a turn; a policy picks from them (tests use this)."""
-    return _turn_offers(context, summaries=summaries, approved=approved)
+    return _turn_offers(
+        context, summaries=summaries, approved=approved, canvas_detail=canvas_detail
+    )
 
 
 # --- Packs ----------------------------------------------------------------------------------
 
 
 def decision_pack(
-    context: TurnContext, *, summaries: Sequence[PriorPhaseSummary] = ()
+    context: TurnContext,
+    *,
+    summaries: Sequence[PriorPhaseSummary] = (),
+    canvas_detail: DetailLevel = "full",
 ) -> ContextPack:
+    """``canvas_detail`` applies only where the policy shows the full projection."""
     source = default_registry().source("decision", context.phase.value)
-    offers = [*template_offers(source), *_turn_offers(context, summaries=summaries, approved=None)]
+    offers = [
+        *template_offers(source),
+        *_turn_offers(context, summaries=summaries, approved=None, canvas_detail=canvas_detail),
+    ]
     return build_pack(DECISION_POLICY, offers)
 
 
@@ -402,12 +477,13 @@ def response_pack(
     approved: ApprovedAction,
     *,
     summaries: Sequence[PriorPhaseSummary] = (),
+    canvas_detail: DetailLevel = "full",
 ) -> ContextPack:
     response_phase, _ = response_phase_for(context.phase, approved)
     source = default_registry().source("response", response_phase.value)
     offers = [
         *template_offers(source),
-        *_turn_offers(context, summaries=summaries, approved=approved),
+        *_turn_offers(context, summaries=summaries, approved=approved, canvas_detail=canvas_detail),
     ]
     return build_pack(RESPONSE_POLICY, offers)
 

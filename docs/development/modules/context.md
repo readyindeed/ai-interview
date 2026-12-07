@@ -52,8 +52,9 @@ A `ContextPack` is everything one call may see: an ordered tuple of `ContextItem
 Nothing outside the pack reaches the model.
 
 A policy is the list of inputs a task takes, each with its priority. It also has a version
-(`decision-context@2`, `response-context@2`, `summary-context@1`), which `context_meta` records.
-The decision and response policies are at `@2` since REA-125 (M03 A15, below).
+(`decision-context@3`, `response-context@3`, `summary-context@1`), which `context_meta` records.
+The decision and response policies were at `@2` since REA-125 (M03 A15, below) and are at `@3`
+since REA-75, which adds the candidate's canvas (M04 D12, `docs/development/modules/canvas.md`).
 
 | Input | Decision | Response | Summary |
 |---|---|---|---|
@@ -66,6 +67,7 @@ The decision and response policies are at `@2` since REA-125 (M03 A15, below).
 | Current-phase messages | P2 | P2 | |
 | Raw transcript of the phase being summarized | | | P0 |
 | Approved action, response brief, hint text, response phase (A10) | | P0 | |
+| Candidate's canvas (M04 D12, REA-75): full projection or counts, by phase | P1 | P1 | |
 
 Rules:
 
@@ -189,7 +191,8 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
 * Every file under `backend/app/prompts/` is in `lock.json`: its sha256 (`\r\n` normalised) and the
   task version it belongs to.
 * `manifest.yaml` maps each task to an integer version and its ordered parts. Current versions:
-  `shared@3`, `decision@3`, `response@3`, `summary@1`, `baseline_response@1`.
+  `shared@4`, `decision@4`, `response@4`, `summary@1`, `baseline_response@1` (REA-75: the canvas
+  rule and slot).
 * A changed file without a version bump fails the check. An invalid manifest stops startup with
   `prompt_manifest_invalid`.
 * Commands: `uv run python -m app.content.prompts` checks; add `--write-lock` after a bump.
@@ -206,9 +209,13 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
   `tokenizer_fallback`, and per item `{item_id, priority, tokens, action}`.
   * The item tokens are counted on raw content, so they do not add up to the total.
   * `estimate_error_ratio` is filled once actual usage is known, else null.
+  * `events` (REA-75, M04 D12): what was done to an item before the D10 compression, today only
+    `canvas_projection_degraded` (`from`, `to`, `tokens_before`, `tokens_after`, `target`). Empty
+    by default, so older rows still validate; `schema_version` stays 1.
   * When LiteLLM made up the usage of a GPT-5 output-limit 400, usage, cost and model are unknown, and
     the ratio is null (A13).
-* **Log events.** `context_assembled`, `context_compressed`, `phase_summary_created` (`facts_kept`,
+* **Log events.** `context_assembled`, `context_compressed`, `canvas_projection_degraded`
+  (`from_level`, `to_level`, `estimated_before`, `estimated_after`, `target`), `phase_summary_created` (`facts_kept`,
   `facts_dropped`) and `turn_node_finished` (node timings). They carry counts only, never content.
   Their keys avoid the word `token` (`estimated_input`, `fallback_encoding`), because the M00
   redaction masks such keys.
