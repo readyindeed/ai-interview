@@ -1,9 +1,14 @@
 """Uniform JSON error bodies: ``{"error": {"code": ..., "message": ...}}``.
 
 Responses never contain stack traces, exception text, input values or settings.
+
+M04 D8 (REA-41) adds an optional ``details`` list of ``{path, code}`` pairs,
+used by the canvas PUT's ``invalid_canvas_graph``. It is left out of the JSON
+when a route does not set it, so every other error body is unchanged.
 """
 
 import re
+from collections.abc import Sequence
 from http import HTTPStatus
 
 from fastapi import FastAPI, Request
@@ -13,18 +18,37 @@ from pydantic import BaseModel
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 
+class ErrorDetailEntry(BaseModel):
+    """Where a request failed and why. Never holds a submitted value."""
+
+    path: str
+    code: str
+
+
 class ErrorDetail(BaseModel):
     code: str
     message: str
+    details: list[ErrorDetailEntry] | None = None
 
 
 class ErrorBody(BaseModel):
     error: ErrorDetail
 
 
-def error_response(status_code: int, code: str, message: str) -> JSONResponse:
-    body = ErrorBody(error=ErrorDetail(code=code, message=message))
-    return JSONResponse(body.model_dump(), status_code=status_code)
+def error_response(
+    status_code: int,
+    code: str,
+    message: str,
+    *,
+    details: Sequence[ErrorDetailEntry] | None = None,
+) -> JSONResponse:
+    error = ErrorDetail(
+        code=code, message=message, details=None if details is None else list(details)
+    )
+    # ``exclude_none``: no ``"details": null`` on the errors that have none.
+    return JSONResponse(
+        ErrorBody(error=error).model_dump(exclude_none=True), status_code=status_code
+    )
 
 
 def _status_code_name(status_code: int) -> str:

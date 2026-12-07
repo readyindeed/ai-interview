@@ -2,7 +2,7 @@
 
 **Status: specification for M04, written in M04-T01 (REA-22).** In code so far: the models and
 validators (§3–§5, `backend/app/canvas/schemas.py`), the tables, repository and `freeze` (§6,
-REA-33), and the turn snapshot and evidence validator (§8, REA-68). The other sections describe the contracts the later M04 tasks implement; they are updated
+REA-33), the REST routes (§7, REA-41), and the turn snapshot and evidence validator (§8, REA-68). The other sections describe the contracts the later M04 tasks implement; they are updated
 as those tasks land.
 
 The rules come from the
@@ -31,8 +31,8 @@ measured token counts and T10 re-checks it.
 |---|---|---|
 | Graph and layout models, validation, canonical JSON | `backend/app/canvas/schemas.py` | T01 (built) |
 | Drafts and revisions in PostgreSQL | `backend/app/canvas/repository.py` | T03 (built) |
-| Save, freeze, get revision | `backend/app/canvas/service.py` | T03 (`freeze`), T07 (`get_turn_revision`) |
-| REST routes | `backend/app/canvas/api.py` | T04 |
+| Save, freeze, get revision | `backend/app/canvas/service.py` | T03 (`freeze`), T04 (`save_draft`, reads), T07 (`get_turn_revision`) |
+| REST routes | `backend/app/canvas/api.py` | T04 (built) |
 | Semantic projection | `backend/app/canvas/projection.py` | T08 |
 | Evidence validator | `backend/app/canvas/evidence.py` | T07 |
 | Context policy | `backend/app/interview/context_policy.py` | T08 |
@@ -169,6 +169,12 @@ Its `details` is a list of `{path, code}` pairs; the API returns them as `error.
 | `unknown_layout_key` | A layout key names no node or edge of the graph |
 | `invalid_value` | Any other failure (for example a bad handle) |
 
+The PUT body adds its own codes (REA-41): `invalid_json` at path `""` (not UTF-8, not JSON, `NaN` or
+`Infinity`, or nested too deeply for the parser; where that limit lies depends on the platform, since
+CPython 3.14 bounds recursion by the C stack), `invalid_type` at `""` (not an object), `missing_field` at the
+field name, `unknown_field` at `*` (the name could be candidate text), and
+`unsupported_schema_version` at `schema_version`.
+
 The list is not capped; the 256 KiB request body limit (D8) bounds it.
 
 ## 6. Drafts, revisions and the content hash (D7)
@@ -223,22 +229,57 @@ hash matches (whatever its reason), otherwise insert `revision_no = latest + 1`.
 the canvas and changing it back makes a new revision. `freeze` does not log; the caller logs
 `canvas_revision_frozen` after its commit, with the turn ID it knows (REA-33).
 
-## 7. REST contract (D8, D9, D10)
+## 7. REST contract (D8, D9, D10; REA-41)
 
-* `GET /api/sessions/{id}/canvas` → `{version, schema_version, semantic_graph, layout}`, strong
-  `ETag: "<version>"`.
-* `PUT /api/sessions/{id}/canvas` with `If-Match: "<version>"` replaces the draft with one
-  compare-and-set. `412 stale_canvas_write` on a mismatch (with the current `ETag`), `428
-  precondition_required` without `If-Match`, `If-Match: *` and weak ETags are `412`. `422
-  invalid_canvas_graph` with `error.details`, `413 payload_too_large` over 256 KiB, `404 not_found`,
-  `409 session_completed`. Editing is allowed while paused and while a turn runs.
-* `GET /api/sessions/{id}/canvas/revisions/{revision_id}` → the frozen revision; another session's
-  revision is 404.
-* Lock order: a PUT takes the session row `FOR SHARE`, then the draft; turn start takes the session
-  row `FOR UPDATE`, then the draft `FOR UPDATE`.
-* Autosave (D9): 1000 ms trailing debounce, 5000 ms max wait, one request in flight, flush before a
-  turn submit, best-effort `keepalive` on `pagehide`, and the status set Saved, Saving, Unsaved,
-  Retrying, Conflict, Invalid.
+Routes in `canvas/api.py`, all under `/api`. M00 D7 applies (`OriginMiddleware`: allowed `Origin`,
+`X-App-Request: 1`, JSON content type for the PUT). No route imports `app.llm`.
+
+* `GET /api/sessions/{id}/canvas` → `200 {version, schema_version, semantic_graph, layout}` with a
+  strong `ETag: "<version>"`. A session without a draft row reads as the empty graph at version 0,
+  and nothing is written (M00 D6). A completed session still reads.
+* `PUT /api/sessions/{id}/canvas` with `If-Match: "<version>"` and body
+  `{schema_version, semantic_graph, layout}` replaces the draft with one compare-and-set →
+  `200 {version}` and the new `ETag`. The first PUT with `If-Match: "0"` creates the row.
+* `GET /api/sessions/{id}/canvas/revisions/{revision_id}` → `{id, revision_no, reason, created_at,
+  semantic_graph, layout}`.
+* Responses leave unset optional fields out (no `null`), so a GET returns what the PUT stored and the
+  loaded document is a valid PUT body.
+
+**ETags.** The value includes the quotes and is compared as an exact string: only `"<digits>"`
+without a leading zero names a version. `*`, weak ETags (`W/"3"`), lists and anything else never
+match, so they get the same 412 as a stale version.
+
+**PUT error order (approved on REA-41).** The first that applies:
+
+| Status | Code | When |
+|---|---|---|
+| 413 | `payload_too_large` | Body over 256 KiB (262,144 bytes). A larger `Content-Length` is refused unread; otherwise the bytes are counted while read |
+| 428 | `precondition_required` | No `If-Match` |
+| 422 | `invalid_canvas_graph` | Body or canvas invalid; `error.details: [{path, code}]` (§5) |
+| 404 | `not_found` | Unknown session |
+| 409 | `session_completed` | The session is completed; editing is locked |
+| 412 | `stale_canvas_write` | `If-Match` is not the current version; the response carries the current `ETag` |
+
+Cheap checks come first, so no row is locked for a body that cannot be stored. A revision GET answers
+`404 not_found` for an unknown session, an unknown revision and another session's revision alike.
+
+**Error body (extends M00 D6).** `{"error": {"code", "message", "details"?}}`: `details` appears only
+on `invalid_canvas_graph`; every other error body is unchanged. Details never echo submitted text.
+
+**Transaction and locks (D8).** `canvas.service.save_draft`, in one transaction: the session row
+`FOR SHARE` (unknown → 404, completed → 409; paused sessions and sessions with a running turn are
+editable), then, for `If-Match: "0"` only, insert the missing version-0 row, then one
+compare-and-set. A mismatch therefore never leaves a row behind. Turn start takes the session row
+`FOR UPDATE`, then the draft `FOR UPDATE`; finish also locks the session row `FOR UPDATE`, so a save
+never lands after the session became completed. `canvas` reads `interview_sessions` through a
+two-column Core `table()` and does not import `interview`.
+
+**Logging (D14).** After the commit: `canvas_saved` with `session_id`, `version`, `node_count`,
+`edge_count` and `bytes` (body size). Never labels, descriptions, attributes or the body.
+
+**Autosave (D9, T06).** 1000 ms trailing debounce, 5000 ms max wait, one request in flight, flush
+before a turn submit, best-effort `keepalive` on `pagehide`, and the status set Saved, Saving,
+Unsaved, Retrying, Conflict, Invalid.
 
 ## 8. Turn snapshot, projection, context and evidence (D10–D13)
 

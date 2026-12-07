@@ -23,9 +23,10 @@ for the caller).
 refuses every ``UPDATE``. Readers filter by session, so another session's
 revision is "not found", never an error that confirms it exists.
 
-**Turns.** ``turns`` belongs to ``app.interview``, which this package never
-imports (D2). ``turn_revision`` reads the one column it needs through a
-two-column Core ``table()`` of its own, not the ORM mapping.
+**Turns and sessions.** ``turns`` and ``interview_sessions`` belong to
+``app.interview``, which this package never imports (D2). ``turn_revision``
+and the session reads below use small Core ``table()``s of their own with
+only the columns they need, not the ORM mappings.
 
 **Validation.** JSONB goes through ``validate_canvas`` on every write and every
 read, so the layout-keys-are-graph-IDs rule is checked too, not only each model
@@ -117,6 +118,14 @@ _TURNS = table(
     "turns",
     column("id", UUID(as_uuid=True)),
     column("canvas_revision_id", UUID(as_uuid=True)),
+)
+
+
+# Only the columns a canvas save and read need (REA-41).
+_SESSIONS = table(
+    "interview_sessions",
+    column("id", UUID(as_uuid=True)),
+    column("status", Text),
 )
 
 
@@ -243,6 +252,34 @@ def _draft_query(session_id: uuid.UUID) -> Select[CanvasDraftRow]:
         .where(CanvasDraftRow.session_id == session_id)
         .execution_options(populate_existing=True)
     )
+
+
+# --- sessions (REA-41) ----------------------------------------------------------------------
+
+
+async def session_status(db: AsyncSession, session_id: uuid.UUID) -> str | None:
+    """The session's status, or ``None`` for an unknown session. No lock."""
+    return (
+        await db.execute(select(_SESSIONS.c.status).where(_SESSIONS.c.id == session_id))
+    ).scalar_one_or_none()
+
+
+async def lock_session_for_save(db: AsyncSession, session_id: uuid.UUID) -> str | None:
+    """``SELECT status ... FOR SHARE`` on the session row, or ``None`` for an unknown session.
+
+    D8 lock order: a save takes the session row ``FOR SHARE``, then the draft; a
+    turn start takes the session row ``FOR UPDATE``, then the draft. Saves do not
+    block each other, but finish (``FOR UPDATE``) waits for a save in progress,
+    and a save waits for a finish, so a save never lands after the session
+    became completed.
+    """
+    return (
+        await db.execute(
+            select(_SESSIONS.c.status)
+            .where(_SESSIONS.c.id == session_id)
+            .with_for_update(read=True)
+        )
+    ).scalar_one_or_none()
 
 
 # --- drafts ---------------------------------------------------------------------------------
