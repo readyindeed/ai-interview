@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useState } from 'react'
-import { type ProviderStatus, getProviders } from './api/interview'
+import {
+  type ProviderStatus,
+  type SessionStateView,
+  getProviders,
+} from './api/interview'
+import CanvasPanel from './canvas/CanvasPanel'
 import ChatView from './components/ChatView'
 import DebugTracingSettings from './components/DebugTracingSettings'
 import ProviderSettings from './components/ProviderSettings'
@@ -37,6 +42,14 @@ export default function App() {
   const [providersError, setProvidersError] = useState<string | null>(null)
   // In the chat view the settings are hidden until a configure_key error asks for them.
   const [showSettings, setShowSettings] = useState(false)
+  // The chat reports the committed session status. The canvas is editable
+  // only while the session is active or paused: read-only once completed,
+  // and until the status is known (M04 D8 locks editing after completion).
+  const [sessionStatus, setSessionStatus] = useState<
+    SessionStateView['status'] | null
+  >(null)
+  const canvasEditable =
+    sessionStatus === 'active' || sessionStatus === 'paused'
 
   const loadProviders = useCallback(() => {
     getProviders().then(
@@ -62,7 +75,7 @@ export default function App() {
   )
 
   return (
-    <main className="app">
+    <main className={view.kind === 'chat' ? 'app app-wide' : 'app'}>
       <header className="app-header">
         <h1>AI Interview Platform</h1>
         <ServiceStatus />
@@ -91,18 +104,27 @@ export default function App() {
             className="link"
             onClick={() => {
               setHash('')
+              setSessionStatus(null)
               setView({ kind: 'setup' })
             }}
           >
             New interview
           </button>
           {showSettings && settings}
-          <ChatView
-            sessionId={view.sessionId}
-            onConfigureKey={() => {
-              setShowSettings(true)
-            }}
-          />
+          {/* Chat and canvas side by side (stacked on narrow screens). */}
+          <div className="workspace">
+            <ChatView
+              sessionId={view.sessionId}
+              onConfigureKey={() => {
+                setShowSettings(true)
+              }}
+              onStatusChange={setSessionStatus}
+            />
+            <CanvasPanel
+              sessionId={view.sessionId}
+              readOnly={!canvasEditable}
+            />
+          </div>
         </>
       )}
     </main>

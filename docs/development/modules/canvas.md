@@ -2,7 +2,8 @@
 
 **Status: specification for M04, written in M04-T01 (REA-22).** In code so far: the models and
 validators (§3–§5, `backend/app/canvas/schemas.py`), the tables, repository and `freeze` (§6,
-REA-33), the REST routes (§7, REA-41), and the turn snapshot and evidence validator (§8, REA-68). The other sections describe the contracts the later M04 tasks implement; they are updated
+REA-33), the REST routes (§7, REA-41), the turn snapshot and evidence validator (§8, REA-68), and
+the candidate editor (§7, REA-55). The other sections describe the contracts the later M04 tasks implement; they are updated
 as those tasks land.
 
 The rules come from the
@@ -36,7 +37,7 @@ measured token counts and T10 re-checks it.
 | Semantic projection | `backend/app/canvas/projection.py` | T08 |
 | Evidence validator | `backend/app/canvas/evidence.py` | T07 |
 | Context policy | `backend/app/interview/context_policy.py` | T08 |
-| Editor, API client, ID allocator, icons | `frontend/src/canvas/` | T05 |
+| Editor, API client, ID allocator, icons | `frontend/src/canvas/` | T05 (built) |
 | Autosave hook | `frontend/src/canvas/` | T06 |
 | CSP and compatibility spike | `spikes/m04-react-flow-csp/` | T02 |
 
@@ -123,7 +124,9 @@ before n10), so equal graphs dump to equal JSON and hash equally (§6).
 * Node entry: `x`, `y` required; `w`, `h` optional. Finite numbers only; |x| and |y| ≤ 1e6;
   `w` and `h` > 0 and ≤ 1e4.
 * Edge entry: `source_handle` and `target_handle` optional, matching `^[A-Za-z0-9_-]{1,32}$`
-  (REA-22; the editor generates them).
+  (REA-22; only the editor would generate them). The T05 editor gives every node one unnamed
+  target handle (left) and one unnamed source handle (right), so it writes no handle entries and
+  ignores any it loads (REA-55).
 * Layout keys must be a subset of the graph's IDs (nodes for `nodes`, edges for `edges`). A missing
   entry is allowed: the editor auto-places it.
 * The viewport is never persisted. The editor calls `fitView` on load.
@@ -276,6 +279,22 @@ two-column Core `table()` and does not import `interview`.
 
 **Logging (D14).** After the commit: `canvas_saved` with `session_id`, `version`, `node_count`,
 `edge_count` and `bytes` (body size). Never labels, descriptions, attributes or the body.
+
+**Editor (T05, REA-55).** `frontend/src/canvas/`: `CanvasEditor` (React Flow, no network
+calls), `Palette` (one button per D4 type; a new node lands at the viewport centre and is
+selected), `Inspector` (node label, description, up to 8 attributes; edge kind and label),
+`icons/` (hand-written SVG, no icon package), `ids.ts` (D3), `model.ts` (React Flow ↔
+`{semantic_graph, layout}`; never the viewport or React Flow's own fields such as `selected`,
+`dragging` or `measured`), `validation.ts` (client-side mirror of D5; the server stays the
+authority) and `api.ts` (`getCanvas`, `putCanvas` with `If-Match`). `CanvasPanel` loads the draft
+and, until T06, saves only through an explicit "Save" button. A new connection is a
+`sync_request` edge; self-loops and duplicate `(source, target, kind)` connections are refused,
+and a duplicate made by changing the kind in the Inspector blocks saving. Labels render as React
+text only. The canvas sits next to the chat and is read-only unless the session is active or
+paused: no palette, no Save, no Inspector inputs, no keyboard delete, and the node handles stay
+(React Flow anchors edges to them) but are hidden and not connectable. The editor applies a graph
+only from `GET /canvas`. Never render a `<style>` element in the editor (T02 spike); the browser
+test `frontend/e2e/canvas.spec.ts` asserts zero CSP violations against the production stack.
 
 **Autosave (D9, T06).** 1000 ms trailing debounce, 5000 ms max wait, one request in flight, flush
 before a turn submit, best-effort `keepalive` on `pagehide`, and the status set Saved, Saving,

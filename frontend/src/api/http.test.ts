@@ -189,6 +189,18 @@ describe('sendJson', () => {
     })
   })
 
+  it('adds extra headers without dropping the CSRF header', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ version: 4 }))
+    await sendJson('PUT', '/api/x', { a: 1 }, { 'If-Match': '"3"' })
+    const [, init] = fetchMock.mock.calls[0] ?? []
+    expect(init?.headers).toEqual({
+      Accept: 'application/json',
+      'Content-Type': 'application/json',
+      'X-App-Request': '1',
+      'If-Match': '"3"',
+    })
+  })
+
   it('returns null for 204 No Content', async () => {
     fetchMock.mockResolvedValue(new Response(null, { status: 204 }))
     expect(await sendJson('DELETE', '/api/x')).toBeNull()

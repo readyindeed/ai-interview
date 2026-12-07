@@ -22,6 +22,7 @@
   "include": [
     "vite.config.ts",
     "vite.config.test.ts",
+    "eslint.config.test.ts",
     "playwright.config.ts",
     "playwright.config.test.ts",
     "e2e"
