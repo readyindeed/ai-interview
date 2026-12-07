@@ -17,6 +17,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.api import health, scenarios
 from app.api.errors import install_error_handlers
 from app.api.frontend import install_frontend
+from app.canvas import api as canvas_api
 from app.config import Settings
 from app.content.loader import CONTENT_DIR, ScenarioContentError, load_catalog
 from app.content.prompts import PROMPTS_DIR, PromptManifestError, default_registry, load_registry
@@ -242,6 +243,7 @@ def create_app(
     app.include_router(scenarios.router, prefix=API_PREFIX)
     app.include_router(settings_router.router, prefix=API_PREFIX)
     app.include_router(interview_router.router, prefix=API_PREFIX)
+    app.include_router(canvas_api.router, prefix=API_PREFIX)
     app.include_router(debug_router.router, prefix=API_PREFIX)
     if settings.static_dir is not None:
         install_frontend(app, settings.static_dir)

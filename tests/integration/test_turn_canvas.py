@@ -1,9 +1,9 @@
 """Turn snapshot freeze, retry reuse and the turn's canvas revision (M04 D7, D8, D10, D14; REA-68).
 
-Real PostgreSQL, fake gateway. The canvas PUT route does not exist yet (T04,
-REA-41), so ``save_canvas`` stands in for it: one transaction that takes the
-session row ``FOR SHARE`` and then compare-and-sets the draft, the D8 lock order
-of the PUT. The HTTP PUT is covered end to end in T09.
+Real PostgreSQL, fake gateway. ``save_canvas`` writes the draft directly, in
+the D8 lock order of the PUT (session row ``FOR SHARE``, then one
+compare-and-set), so these tests do not depend on the HTTP route. The PUT route
+itself is covered in ``test_canvas_api`` (REA-41) and end to end in T09.
 """
 
 import asyncio
