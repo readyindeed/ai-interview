@@ -4,9 +4,19 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest'
 import App from './App'
+import { installReactFlowJsdom } from './canvas/testing/reactFlowJsdom'
 
 const SESSION = '11111111-1111-4111-8111-111111111111'
 
@@ -82,12 +92,30 @@ const PROVIDERS = [
   },
 ]
 
+// GET /api/sessions/{id}/canvas (M04 D8): one saved node.
+const CANVAS = {
+  version: 2,
+  schema_version: 1,
+  semantic_graph: {
+    schema_version: 1,
+    nodes: [{ id: 'n1', type: 'client', label: 'Browser' }],
+    edges: [],
+  },
+  layout: { nodes: { n1: { x: 0, y: 0 } }, edges: {} },
+}
+
+beforeAll(() => {
+  installReactFlowJsdom()
+})
+
 // The session id lives in the URL hash (no router, M00 D4), so reloading the
 // page returns to the same chat instead of the setup view (REA-86 review).
 describe('App', () => {
   const fetchMock = vi.fn<typeof fetch>()
+  let sessionState: typeof SESSION_STATE
 
   beforeEach(() => {
+    sessionState = SESSION_STATE
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockImplementation((input, init) => {
       const url = input as string
@@ -122,7 +150,9 @@ describe('App', () => {
       if (url === `/api/sessions/${SESSION}`)
         return Promise.resolve(jsonResponse(SESSION_DETAIL))
       if (url === `/api/sessions/${SESSION}/state`)
-        return Promise.resolve(jsonResponse(SESSION_STATE))
+        return Promise.resolve(jsonResponse(sessionState))
+      if (url === `/api/sessions/${SESSION}/canvas`)
+        return Promise.resolve(jsonResponse(CANVAS))
       return Promise.reject(new Error(`unexpected request: ${url}`))
     })
   })
@@ -150,6 +180,33 @@ describe('App', () => {
     render(<App />)
     expect(await screen.findByText('Stored message')).toBeDefined()
     expect(screen.queryByRole('checkbox', { name: 'Debug tracing' })).toBeNull()
+  })
+
+  it('shows the design canvas next to the chat, editable in an active session', async () => {
+    window.location.hash = `#/session/${SESSION}`
+    render(<App />)
+    const canvas = await screen.findByRole('region', { name: 'Design canvas' })
+    expect(await within(canvas).findByText('Browser')).toBeDefined()
+    expect(
+      await within(canvas).findByRole('group', { name: 'Add component' }),
+    ).toBeDefined()
+  })
+
+  it('shows the canvas read-only once the session is completed', async () => {
+    sessionState = {
+      ...SESSION_STATE,
+      status: 'completed',
+      completion_kind: 'early_finish',
+      current_phase: 'completed',
+    } as unknown as typeof SESSION_STATE
+    window.location.hash = `#/session/${SESSION}`
+    render(<App />)
+    const canvas = await screen.findByRole('region', { name: 'Design canvas' })
+    expect(await within(canvas).findByText(/read-only/)).toBeDefined()
+    expect(
+      within(canvas).queryByRole('group', { name: 'Add component' }),
+    ).toBeNull()
+    expect(within(canvas).queryByRole('button', { name: 'Save' })).toBeNull()
   })
 
   it('ignores a hash that is not a session id', async () => {

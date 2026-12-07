@@ -276,3 +276,193 @@ button:disabled {
 .debug [role='alert'] {
   margin-top: 0.75rem;
 }
+
+/* --- Chat and design canvas side by side (REA-55) ----------------------- */
+
+.app.app-wide {
+  max-width: 90rem;
+}
+
+.workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+@media (max-width: 64rem) {
+  .workspace {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+.canvas-panel {
+  padding: 0.75rem 1rem;
+  border: 1px solid #d1d9e0;
+  border-radius: 6px;
+  background-color: #ffffff;
+}
+
+.canvas-header {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  justify-content: space-between;
+  margin-bottom: 0.75rem;
+}
+
+.canvas-header h2 {
+  margin: 0;
+}
+
+.canvas-save {
+  display: flex;
+  gap: 0.75rem;
+  align-items: center;
+}
+
+.canvas-save .hint {
+  margin: 0;
+}
+
+.canvas-editor {
+  display: grid;
+  grid-template-columns: 9.5rem minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.canvas-editor.read-only {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+/* Inspector and canvas-wide problems span the full width under the canvas. */
+.canvas-editor > .inspector,
+.canvas-editor > .field-issues {
+  grid-column: 1 / -1;
+}
+
+.palette {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+
+.palette button {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  padding: 0.25rem 0.4rem;
+  font-size: 0.8125rem;
+  text-align: left;
+}
+
+/* React Flow needs a parent with an explicit height. */
+.canvas-flow {
+  height: 34rem;
+  border: 1px solid #d1d9e0;
+  border-radius: 6px;
+}
+
+.component-node {
+  display: flex;
+  gap: 0.4rem;
+  align-items: center;
+  min-width: 8rem;
+  max-width: 14rem;
+  padding: 0.4rem 0.6rem;
+  border: 1px solid #8c959f;
+  border-radius: 6px;
+  background-color: #ffffff;
+  color: #1f2328;
+  font-size: 0.8125rem;
+}
+
+.react-flow__node.selected .component-node {
+  border-color: #0969da;
+  box-shadow: 0 0 0 2px #b6d4fe;
+}
+
+.node-icon {
+  flex: none;
+  color: #59636e;
+}
+
+/* Plain text: wraps long words, never interprets markup. */
+.component-label {
+  overflow-wrap: anywhere;
+}
+
+/* Read-only nodes keep their handles for edge anchoring, but hidden. */
+.react-flow__handle.handle-hidden {
+  visibility: hidden;
+}
+
+.react-flow__edge-path.edge-async_message {
+  stroke-dasharray: 6 4;
+}
+
+.react-flow__edge-path.edge-replication {
+  stroke-dasharray: 2 3;
+}
+
+.react-flow__edge-path.edge-data_flow {
+  stroke-width: 2;
+}
+
+.edge-label {
+  position: absolute;
+  padding: 0 0.25rem;
+  border-radius: 3px;
+  background-color: #ffffff;
+  font-size: 0.75rem;
+  /* Display only: clicks reach the edge below. */
+  pointer-events: none;
+}
+
+.inspector {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid #d1d9e0;
+  border-radius: 6px;
+}
+
+.inspector label {
+  display: block;
+  margin-top: 0.5rem;
+  font-size: 0.8125rem;
+}
+
+.inspector input,
+.inspector select,
+.inspector textarea {
+  box-sizing: border-box;
+  width: 100%;
+  font: inherit;
+}
+
+.inspector dd {
+  margin: 0 0 0.5rem;
+  overflow-wrap: anywhere;
+}
+
+.attributes {
+  margin-top: 0.75rem;
+}
+
+.attribute-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr) auto;
+  gap: 0.25rem;
+  margin-bottom: 0.25rem;
+}
+
+.attribute-row .field-issues {
+  grid-column: 1 / -1;
+}
+
+.field-issues {
+  margin: 0.25rem 0;
+  padding-left: 1.25rem;
+  color: #d1242f;
+  font-size: 0.8125rem;
+}

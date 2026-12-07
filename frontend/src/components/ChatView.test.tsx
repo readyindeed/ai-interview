@@ -982,6 +982,38 @@ describe('ChatView', () => {
     expect(screen.queryByRole('button', { name: 'Pause' })).toBeNull()
   })
 
+  it('reports the session status to its parent, also after a finish (REA-55)', async () => {
+    const onStatusChange = vi.fn<(status: string | null) => void>()
+    render(
+      <ChatView
+        sessionId={SESSION}
+        onConfigureKey={() => undefined}
+        onStatusChange={onStatusChange}
+      />,
+    )
+    await waitFor(() => {
+      expect(onStatusChange).toHaveBeenLastCalledWith('active')
+    })
+
+    const finish = await enabledButton('Finish interview')
+    fireEvent.click(finish)
+    postAnswers = [
+      jsonResponse({
+        ...stateView({ status: 'completed', state_version: 2 }),
+        completion_kind: 'early_finish',
+        current_phase: 'completed',
+      }),
+    ]
+    fireEvent.click(
+      within(
+        screen.getByRole('dialog', { name: 'Finish the interview?' }),
+      ).getByRole('button', { name: 'Finish now' }),
+    )
+    await waitFor(() => {
+      expect(onStatusChange).toHaveBeenLastCalledWith('completed')
+    })
+  })
+
   it('shows how a completed interview ended, never as a score', async () => {
     sessionState = {
       ...stateView({ status: 'completed', state_version: 9 }),

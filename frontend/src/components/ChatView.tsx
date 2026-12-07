@@ -124,6 +124,12 @@ interface Props {
   sessionId: string
   /** Shows the provider settings (for a `configure_key` error). */
   onConfigureKey: () => void
+  /**
+   * Told the committed session status whenever it changes, and `null` while
+   * it is unknown. The page uses it to lock the canvas once the interview is
+   * completed (REA-55).
+   */
+  onStatusChange?: (status: SessionStateView['status'] | null) => void
   /** Tests shorten the wait between status checks. */
   pollDelayMs?: number
   /** Tests shorten the interval of the idle state poll. */
@@ -133,6 +139,7 @@ interface Props {
 export default function ChatView({
   sessionId,
   onConfigureKey,
+  onStatusChange,
   pollDelayMs = POLL_DELAY_MS,
   statePollMs = STATE_POLL_MS,
 }: Props) {
@@ -213,6 +220,13 @@ export default function ChatView({
       ignore = true
     }
   }, [sessionId])
+
+  // Tell the parent about each status change. The state is set in several
+  // places (load, events, lifecycle answers, polls); one effect covers all.
+  const status = sessionState?.status ?? null
+  useEffect(() => {
+    onStatusChange?.(status)
+  }, [status, onStatusChange])
 
   // When the view goes away: abort a running stream and stop polling.
   useEffect(() => {

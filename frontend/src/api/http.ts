@@ -90,6 +90,8 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'PUT' | 'DELETE'
   body?: unknown
   timeoutMs?: number
+  /** Added to the default headers, for example `If-Match` (M04 D8). */
+  headers?: Record<string, string>
 }
 
 /**
@@ -116,8 +118,12 @@ async function request(
     try {
       response = await fetch(path, {
         method: method === 'GET' ? undefined : method,
-        headers:
-          method === 'GET' ? { Accept: 'application/json' } : MUTATION_HEADERS,
+        headers: {
+          ...(method === 'GET'
+            ? { Accept: 'application/json' }
+            : MUTATION_HEADERS),
+          ...options.headers,
+        },
         body:
           options.body === undefined ? undefined : JSON.stringify(options.body),
         signal: controller.signal,
@@ -155,13 +161,17 @@ export function fetchJson(path: string, timeoutMs?: number): Promise<unknown> {
   return request(path, { timeoutMs })
 }
 
-/** POST, PUT or DELETE with an optional JSON body. Resolves `null` for 204. */
+/**
+ * POST, PUT or DELETE with an optional JSON body. Resolves `null` for 204.
+ * `headers` are added to the mutation headers, never instead of them.
+ */
 export function sendJson(
   method: 'POST' | 'PUT' | 'DELETE',
   path: string,
   body?: unknown,
+  headers?: Record<string, string>,
 ): Promise<unknown> {
-  return request(path, { method, body })
+  return request(path, { method, body, headers })
 }
 
 function hasStatus(body: unknown): body is { status: unknown } {
