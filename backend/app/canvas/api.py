@@ -117,7 +117,9 @@ def _load_json(raw: bytes) -> object:
         return json.loads(raw.decode("utf-8"), parse_constant=_reject_constant)
     except UnicodeDecodeError, ValueError, RecursionError:
         # ValueError includes JSONDecodeError (also for a UTF-8 BOM). RecursionError:
-        # deeply nested arrays fit easily in 256 KiB.
+        # deeply nested arrays fit easily in 256 KiB. Where the parser gives up
+        # depends on the platform (CPython 3.14 bounds recursion by the C stack);
+        # a nesting it does parse is then refused by the checks below.
         pass
     raise _invalid("", "invalid_json")
 

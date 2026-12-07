@@ -170,7 +170,8 @@ Its `details` is a list of `{path, code}` pairs; the API returns them as `error.
 | `invalid_value` | Any other failure (for example a bad handle) |
 
 The PUT body adds its own codes (REA-41): `invalid_json` at path `""` (not UTF-8, not JSON, `NaN` or
-`Infinity`, or nested too deeply), `invalid_type` at `""` (not an object), `missing_field` at the
+`Infinity`, or nested too deeply for the parser; where that limit lies depends on the platform, since
+CPython 3.14 bounds recursion by the C stack), `invalid_type` at `""` (not an object), `missing_field` at the
 field name, `unknown_field` at `*` (the name could be candidate text), and
 `unsupported_schema_version` at `schema_version`.
 

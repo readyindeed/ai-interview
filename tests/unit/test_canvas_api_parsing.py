@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from app.canvas import api as canvas_api
 from app.canvas.api import expected_version, parse_canvas_body
 from app.canvas.schemas import CanvasValidationError
 
@@ -78,14 +79,32 @@ def test_a_valid_body_gives_the_validated_models() -> None:
         b"{",
         b"not json",
         b"\xff\xfe{}",
-        '﻿{"a": 1}'.encode(),
+        b'\xef\xbb\xbf{"a": 1}',  # a UTF-8 BOM
         b'{"schema_version": NaN}',
         b'{"schema_version": Infinity}',
-        b"[" * 100_000 + b"]" * 100_000,
     ],
 )
 def test_malformed_json_is_invalid_json(raw: bytes) -> None:
     assert details_of(raw) == [("", "invalid_json")]
+
+
+def test_a_parser_recursion_error_is_invalid_json(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Too deep for the parser: ``RecursionError`` is a client error, never a 500."""
+
+    def too_deep(*args: object, **kwargs: object) -> object:
+        raise RecursionError("maximum recursion depth exceeded")
+
+    monkeypatch.setattr(canvas_api.json, "loads", too_deep)
+    assert details_of(b"[[[]]]") == [("", "invalid_json")]
+
+
+def test_deeply_nested_json_is_rejected_on_every_platform() -> None:
+    """Where the parser's depth limit lies depends on the platform: CPython 3.14
+    bounds recursion by the C stack. Too deep is ``invalid_json`` (Windows, in our
+    runs); parsed, the array is not an object, so ``invalid_type`` (Linux CI).
+    Either way it is a 422 detail, never an exception that escapes."""
+    raw = b"[" * 100_000 + b"]" * 100_000
+    assert details_of(raw) in ([("", "invalid_json")], [("", "invalid_type")])
 
 
 @pytest.mark.parametrize("raw", [b"[]", b"1", b'"x"', b"null"])
