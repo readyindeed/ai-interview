@@ -123,6 +123,8 @@ def test_context_meta_uses_the_d13_keys_and_a_schema_version() -> None:
         "items",
         # Filled per attempt by the recorder (REA-31); null until then.
         "estimate_error_ratio",
+        # M04 D12 (REA-75): e.g. canvas_projection_degraded; empty by default.
+        "events",
     }
     assert dumped["schema_version"] == 1
     assert dumped["estimate_error_ratio"] is None

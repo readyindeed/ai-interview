@@ -62,7 +62,7 @@ def _write(path: Path, **overrides: Any) -> Path:
 
 def test_the_decision_first_prompt_names_both_task_versions() -> None:
     """M03 A2: the manifest's task versions; ``lock.json`` pins the files."""
-    assert DECISION_FIRST_PROMPT == "decision@3+response@3"
+    assert DECISION_FIRST_PROMPT == "decision@4+response@4"
 
 
 @pytest.mark.parametrize("path", sorted(EXPERIMENTS_DIR.glob("*.yaml")), ids=lambda p: p.name)

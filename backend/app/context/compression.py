@@ -49,7 +49,7 @@ the messages that are counted and sent (``app.interview.workflow.prompts.render_
 in the app: rendering uses LangChain, which ``context`` does not import).
 """
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import cast
 
@@ -57,6 +57,7 @@ import structlog
 
 from app.context.budget import (
     Budget,
+    CanvasProjectionDegraded,
     ContextMeta,
     ContextMetaItem,
     GatewayTokenCounter,
@@ -160,11 +161,14 @@ async def fit_pack(
     counter: TokenCounter,
     render: Render,
     log_context: Mapping[str, object] | None = None,
+    events: Sequence[CanvasProjectionDegraded] = (),
 ) -> FittedPack:
     """``pack`` within ``budget``, compressed in the D10 order; see the module docstring.
 
     Raises ``LlmError(context_budget_exceeded)`` when it cannot fit.
     ``log_context`` is added to every log line (ids only, never content).
+    ``events`` are what the caller did to an item before (M04 D12); they are
+    copied into ``meta`` as given.
     """
     ids = dict(log_context or {})
     if pack.task != budget.task:
@@ -229,6 +233,7 @@ async def fit_pack(
         estimator=estimate.estimator,
         tokenizer_fallback=estimate.tokenizer_fallback,
         items=_meta_items(pack, tokens, actions, marker),
+        events=tuple(events),
     )
     if actions:
         counts = list(actions.values())
@@ -267,6 +272,7 @@ async def fit_for_gateway(
     gateway: LlmGateway,
     render: Render,
     log_context: Mapping[str, object] | None = None,
+    events: Sequence[CanvasProjectionDegraded] = (),
 ) -> FittedPack:
     """``pack`` fitted to the D8 budget of the session's model for its task.
 
@@ -290,6 +296,7 @@ async def fit_for_gateway(
         counter=GatewayTokenCounter(gateway),
         render=render,
         log_context=log_context,
+        events=events,
     )
 
 

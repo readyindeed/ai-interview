@@ -42,8 +42,17 @@ the budget step (tests and the prompt checks use them).
   ``<structured_facts>`` (REA-31).
 
 All go through ``escape_untrusted_text`` (``app.context.untrusted``), the one
-escaping helper, so none can open or close a tag. The shared rules say that
-tagged text is data.
+escaping helper for them, so none can open or close a tag. The shared rules say
+that tagged text is data.
+
+**The canvas (M04 D11, D12; REA-75)** is the one untrusted value that is not
+escaped here: ``app.canvas.projection`` already wrote every candidate string as
+a JSON string with ``<``, ``>`` and ``&`` as JSON escapes, and wrapped it in
+``<candidate_canvas ...>``. Escaping it again would break the wrapper.
+``render_pack`` inserts it as is, after checking that nothing between the
+wrapper's tags holds a ``<`` or an ``&``, so it could not close the wrapper
+even if the renderer had a bug. A turn without a revision sends the trusted
+``NO_CANVAS_TEXT`` instead.
 """
 
 from typing import Literal
@@ -51,6 +60,7 @@ from typing import Literal
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
+from app.canvas.projection import CANVAS_ITEM_ID, CLOSING_TAG
 from app.content.prompts import PROMPTS_DIR, default_registry
 from app.context.models import ContextItem, ContextPack
 from app.context.untrusted import candidate_message, escape_untrusted_text
@@ -161,7 +171,7 @@ def render_pack(pack: ContextPack) -> list[ChatMessage]:
         raise ValueError("an untrusted item cannot be template text")
     template = _chat_template("\n\n".join(item.content for item in template_items))
     values = {
-        item.id: item.content if item.trusted else escape_untrusted_text(item.content)
+        item.id: _value(item)
         for item in pack.items
         if item.role == "system"
         and item.source not in TEMPLATE_SOURCES
@@ -184,6 +194,36 @@ def render_pack(pack: ContextPack) -> list[ChatMessage]:
         elif item.role == "assistant":
             transcript.append(AIMessage(content=item.content))
     return _chat_messages(template.format_messages(**values, transcript=transcript))
+
+
+def _value(item: ContextItem) -> str:
+    """A ``system`` value item's text as it fills its variable."""
+    if item.trusted:
+        return item.content
+    if item.source == "candidate_canvas":
+        return _checked_canvas(item)
+    return escape_untrusted_text(item.content)
+
+
+_CANVAS_OPENING = "<candidate_canvas "
+
+
+def _checked_canvas(item: ContextItem) -> str:
+    """The projection as rendered, once it is certain no text can close its wrapper."""
+    lines = item.content.splitlines()
+    opening = lines[0] if lines else ""
+    well_formed = (
+        item.id == CANVAS_ITEM_ID
+        and len(lines) >= 3
+        and opening.startswith(_CANVAS_OPENING)
+        and opening.endswith(">")
+        and opening.count("<") == 1
+        and "&" not in opening
+        and lines[-1] == CLOSING_TAG
+    )
+    if not well_formed or any("<" in line or "&" in line for line in lines[1:-1]):
+        raise ValueError("the candidate_canvas item is not a projection that keeps its wrapper")
+    return item.content
 
 
 def _phase_summaries(items: tuple[ContextItem, ...]) -> str:

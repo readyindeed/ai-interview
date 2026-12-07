@@ -432,7 +432,7 @@ async def test_every_call_sends_its_context_meta() -> None:
     (response_request,) = harness.adapter.requests
     for request, policy in ((decision_request, "decision"), (response_request, "response")):
         meta = ContextMeta.model_validate(request.context_meta)
-        assert meta.policy_version == f"{policy}-context@2"
+        assert meta.policy_version == f"{policy}-context@3"
         assert (meta.W, meta.R, meta.estimator) == (128_000, 1024, "fake")
         assert meta.estimated_input_tokens > 0
         assert meta.estimate_error_ratio is None  # filled per attempt by the recorder

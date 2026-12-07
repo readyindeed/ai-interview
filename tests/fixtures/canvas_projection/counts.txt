@@ -1,0 +1,3 @@
+<candidate_canvas revision_no="7" projection_version="1" untrusted="true">
+summary: 5 nodes, 3 edges
+</candidate_canvas>

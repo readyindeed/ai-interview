@@ -28,13 +28,21 @@ holds: the call sends it with its request and every attempt row stores it
 ``kept`` appears with its action: nothing leaves a pack without a record (D10).
 ``estimate_error_ratio`` is ``None`` when the call is sent; the recorder fills
 it per attempt, once the reported usage is known (``app.observability.llm_calls``).
+
+**Events (M04 D12, REA-75).** ``events`` lists what was done to an item before
+the D10 compression ran. Today that is only ``canvas_projection_degraded``: the
+canvas projection was over its token target and a smaller detail level was
+sent. The field is additive with an empty default, so rows written before it
+still validate and ``schema_version`` stays 1. ``from`` and ``to`` are the JSON
+keys (D12); in Python they are ``from_level`` and ``to_level``, because
+``from`` is a keyword.
 """
 
 import asyncio
 from dataclasses import dataclass
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field
 
 from app.context.limits import (
     SAFETY_MARGIN_PERCENT,
@@ -63,6 +71,28 @@ class ContextMetaItem(BaseModel):
     action: ItemAction
 
 
+class CanvasProjectionDegraded(BaseModel):
+    """The canvas projection was sent at a smaller detail level than ``full`` (D12)."""
+
+    # Written as ``from`` / ``to``; read from either name.
+    model_config = ConfigDict(frozen=True, extra="forbid", serialize_by_alias=True)
+
+    type: Literal["canvas_projection_degraded"] = "canvas_projection_degraded"
+    item_id: str = Field(min_length=1)
+    from_level: str = Field(
+        min_length=1,
+        validation_alias=AliasChoices("from", "from_level"),
+        serialization_alias="from",
+    )
+    to_level: str = Field(
+        min_length=1, validation_alias=AliasChoices("to", "to_level"), serialization_alias="to"
+    )
+    # The projection alone, as one system message, before and after.
+    tokens_before: int = Field(ge=0)
+    tokens_after: int = Field(ge=0)
+    target: int = Field(ge=0)
+
+
 class ContextMeta(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -77,6 +107,7 @@ class ContextMeta(BaseModel):
     estimator: TokenEstimator
     tokenizer_fallback: bool
     items: tuple[ContextMetaItem, ...]
+    events: tuple[CanvasProjectionDegraded, ...] = ()
     # D13: estimated / reported input tokens of the attempt; null while unknown, never 0.
     estimate_error_ratio: float | None = Field(default=None, gt=0)
 

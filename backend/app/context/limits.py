@@ -37,6 +37,11 @@ measurements (REA-36, ``docs/development/experiments/M03-token-calibration.md``)
   compression; ``CONDENSED_SUMMARY_CHARS`` is how much of a prior-phase
   ``summary_text`` P3 compression keeps.
 * Text longer than ``THREAD_COUNT_CHARS`` is counted in a thread (D9).
+* ``CANVAS_TOKEN_TARGET`` (M04 D12, approved 2026-12-06; unverified until
+  measured): over it, the canvas projection drops descriptions, then
+  attributes (``app.interview.workflow.packing``). It is a target, not a cap:
+  the labels-only projection is sent whatever its size, and the call's input
+  budget decides (``context_budget_exceeded``).
 """
 
 from collections.abc import Mapping
@@ -58,3 +63,4 @@ SAFETY_MARGIN_PERCENT: Mapping[str, int] = MappingProxyType(
 KEEP_LAST_MESSAGES = 8
 CONDENSED_SUMMARY_CHARS = 300
 THREAD_COUNT_CHARS = 50_000
+CANVAS_TOKEN_TARGET = 2_000

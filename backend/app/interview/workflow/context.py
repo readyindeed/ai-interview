@@ -23,7 +23,7 @@ from app.context.summaries import PhaseSummaryContent
 from app.interview.domain.guards import GuardState
 from app.interview.domain.phases import Phase, PhaseLimits, phase_limits
 from app.interview.domain.state import DomainState, active_ms
-from app.interview.service import TranscriptEntry, TurnInputs
+from app.interview.service import TranscriptEntry, TurnCanvas, TurnInputs
 
 
 @dataclass(frozen=True)
@@ -54,6 +54,8 @@ class TurnContext:
     evidence_message_ids: frozenset[str]
     # The summaries of the completed phases, in phase order (M03 D5).
     summaries: tuple[PriorPhaseSummary, ...] = ()
+    # The frozen canvas revision of this turn (M04 D10); ``None`` before M04.
+    canvas: TurnCanvas | None = None
 
     def guard_state(self) -> GuardState:
         return GuardState(
@@ -103,4 +105,5 @@ def build_turn_context(inputs: TurnInputs, *, now: datetime) -> TurnContext:
         domain_state=inputs.domain_state,
         transcript=tuple(inputs.transcript),
         evidence_message_ids=inputs.evidence_message_ids,
+        canvas=inputs.canvas,
     )

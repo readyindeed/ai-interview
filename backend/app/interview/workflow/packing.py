@@ -20,6 +20,17 @@ turn's context that needs a model call, and D5 puts that call before the
 decision. Every other step is local and deterministic, so the packs are built
 when each call is prepared, from the same ``TurnContext``.
 
+**The canvas (M04 D12; REA-75).** Before a call is fitted, its canvas item is
+sized: when the policy shows the full projection (``canvas_view_for``),
+``fit_canvas_projection`` counts the projection alone, as one system message,
+with the call's model, and walks ``CANVAS_DEGRADE_ORDER`` until it is within
+``CANVAS_TOKEN_TARGET``: ``full``, then ``no_descriptions``, then
+``labels_only``, which is sent whatever its size. A smaller level is a
+``canvas_projection_degraded`` event in the call's ``context_meta`` and a log
+line (levels and counts only). The decision and the response size it
+separately: each task may use another model, so another count. Then the D10
+compression runs as before; the canvas is P1, so it never shortens it.
+
 **Coverage evidence (A5).** ``PreparedCall.evidence_message_ids`` are the ids of
 the ``<candidate_message>`` elements of the decision pack as sent: a current-
 phase candidate message that P2 compression replaced by the elision marker is
@@ -39,21 +50,37 @@ between Tx1 and the commit, outside any transaction.
 """
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
+import structlog
+
+from app.canvas.projection import CANVAS_ITEM_ID, DetailLevel, render_canvas_context
+from app.context.budget import CanvasProjectionDegraded, GatewayTokenCounter
 from app.context.compression import FittedPack, fit_for_gateway
+from app.context.limits import CANVAS_TOKEN_TARGET
+from app.context.ports import TokenCounter
 from app.interview import service
-from app.interview.context_policy import decision_pack, response_pack, response_phase_for
+from app.interview.context_policy import (
+    CANVAS_DEGRADE_ORDER,
+    canvas_view_for,
+    decision_pack,
+    response_pack,
+    response_phase_for,
+)
 from app.interview.domain.decision import ApprovedAction
+from app.interview.domain.phases import Phase
 from app.interview.phase_summaries import ensure_phase_summaries
-from app.interview.service import Sessionmaker
+from app.interview.service import Sessionmaker, TurnCanvas
 from app.interview.workflow.context import TurnContext, build_turn_context
 from app.interview.workflow.prompts import prompt_ref_for, render_pack
 from app.llm.contracts import ChatMessage, Correlation, PromptRef
 from app.llm.gateway import LlmGateway
 from app.observability.debug_traces import DebugTraceWriter
+
+logger = structlog.stdlib.get_logger(__name__)
 
 
 class SummarizedContextAssembler:
@@ -123,6 +150,78 @@ async def trace_prepared(
     )
 
 
+@dataclass(frozen=True)
+class CanvasFit:
+    """The detail level a call sends, and the event when it is not ``full``."""
+
+    detail_level: DetailLevel
+    event: CanvasProjectionDegraded | None
+
+
+async def fit_canvas_projection(
+    canvas: TurnCanvas,
+    *,
+    counter: TokenCounter,
+    model: str,
+    target: int = CANVAS_TOKEN_TARGET,
+) -> CanvasFit:
+    """The first level of ``CANVAS_DEGRADE_ORDER`` within ``target`` tokens, else the last.
+
+    Deterministic for a given counter: the same graph, model and target give
+    the same level. IDs, types, labels and edges are in every level.
+    """
+    measured: dict[DetailLevel, int] = {}
+    level: DetailLevel = CANVAS_DEGRADE_ORDER[0]
+    for level in CANVAS_DEGRADE_ORDER:
+        item = render_canvas_context(canvas.graph, canvas.revision_no, level)
+        message = ChatMessage(role=item.role, content=item.content)
+        measured[level] = (await counter.count(model=model, messages=[message])).tokens
+        if measured[level] <= target:
+            break
+    first = CANVAS_DEGRADE_ORDER[0]
+    if level == first:
+        return CanvasFit(detail_level=level, event=None)
+    event = CanvasProjectionDegraded(
+        item_id=CANVAS_ITEM_ID,
+        from_level=first,
+        to_level=level,
+        tokens_before=measured[first],
+        tokens_after=measured[level],
+        target=target,
+    )
+    return CanvasFit(detail_level=level, event=event)
+
+
+async def _canvas_detail(
+    gateway: LlmGateway,
+    context: TurnContext,
+    *,
+    phase: Phase,
+    task: Literal["decision", "response"],
+    log_context: Mapping[str, object],
+) -> tuple[DetailLevel, tuple[CanvasProjectionDegraded, ...]]:
+    """The canvas detail level of one call speaking for ``phase``, and its event."""
+    if context.canvas is None or canvas_view_for(phase) != "full":
+        return CANVAS_DEGRADE_ORDER[0], ()  # the counts or the no-canvas text: nothing to size
+    fit = await fit_canvas_projection(
+        context.canvas, counter=GatewayTokenCounter(gateway), model=gateway.model_for(task)
+    )
+    if fit.event is None:
+        return fit.detail_level, ()
+    # Levels and counts only. No key contains "token": the M00 redaction masks it.
+    logger.info(
+        "canvas_projection_degraded",
+        **log_context,
+        task=task,
+        from_level=fit.event.from_level,
+        to_level=fit.event.to_level,
+        estimated_before=fit.event.tokens_before,
+        estimated_after=fit.event.tokens_after,
+        target=fit.event.target,
+    )
+    return fit.detail_level, (fit.event,)
+
+
 async def prepare_decision(
     gateway: LlmGateway,
     context: TurnContext,
@@ -134,9 +233,12 @@ async def prepare_decision(
 
     Raises ``context_window_unknown`` or ``context_budget_exceeded`` (D14).
     """
-    pack = decision_pack(context, summaries=context.summaries)
+    detail, events = await _canvas_detail(
+        gateway, context, phase=context.phase, task="decision", log_context=log_context
+    )
+    pack = decision_pack(context, summaries=context.summaries, canvas_detail=detail)
     fitted = await fit_for_gateway(
-        pack, gateway=gateway, render=render_pack, log_context=log_context
+        pack, gateway=gateway, render=render_pack, log_context=log_context, events=events
     )
     current = context.phase.value
     current_ids = {str(entry.message_id) for entry in context.transcript if entry.phase == current}
@@ -163,9 +265,12 @@ async def prepare_response(
 ) -> PreparedCall:
     """The response call for ``approved``: its pack fitted to the budget and rendered."""
     rules_phase, _ = response_phase_for(context.phase, approved)
-    pack = response_pack(context, approved, summaries=context.summaries)
+    detail, events = await _canvas_detail(
+        gateway, context, phase=rules_phase, task="response", log_context=log_context
+    )
+    pack = response_pack(context, approved, summaries=context.summaries, canvas_detail=detail)
     fitted = await fit_for_gateway(
-        pack, gateway=gateway, render=render_pack, log_context=log_context
+        pack, gateway=gateway, render=render_pack, log_context=log_context, events=events
     )
     prompt_ref = prompt_ref_for("response", rules_phase)
     await trace_prepared(trace, fitted, prompt_ref)

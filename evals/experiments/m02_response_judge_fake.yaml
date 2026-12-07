@@ -14,7 +14,7 @@ arms:
     prompt: baseline_response@1
   - id: decision-first
     workflow_version: decision-first@3
-    prompt: decision@3+response@3
+    prompt: decision@4+response@4
 
 # Opt in with --judge response_quality@1. No judge calls without the flag.
 judge:

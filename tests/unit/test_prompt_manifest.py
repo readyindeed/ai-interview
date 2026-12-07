@@ -59,9 +59,9 @@ def _append(root: Path, relative: str, text: str) -> None:
 def test_the_real_manifest_and_lock_are_valid() -> None:
     registry = load_registry(PROMPTS_DIR)
     assert registry.versions() == {
-        "shared": 3,
-        "decision": 3,
-        "response": 3,
+        "shared": 4,
+        "decision": 4,
+        "response": 4,
         "baseline_response": 1,
         "summary": 1,
     }
@@ -87,15 +87,15 @@ def test_the_lock_on_disk_is_what_the_writer_would_write(root: Path) -> None:
     assert (root / "lock.json").read_bytes() == before
 
 
-def test_decision_parts_are_the_m03_files_in_order() -> None:
+def test_decision_parts_are_the_m04_files_in_order() -> None:
     source = default_registry().source("decision", "deep_dive")
     assert [part.path for part in source.parts] == [
-        "shared/rules.v3.md",
-        "decision/decision.v3.md",
+        "shared/rules.v4.md",
+        "decision/decision.v4.md",
         "decision/phases/deep_dive.v1.md",
     ]
     assert source.prompt_id == "decision"
-    assert source.prompt_version == "decision@3"
+    assert source.prompt_version == "decision@4"
 
 
 @pytest.mark.parametrize("phase", INTERVIEW_PHASES)
@@ -127,34 +127,34 @@ def test_a_phase_task_needs_a_phase_and_a_plain_task_refuses_one() -> None:
 
 
 def test_a_changed_file_without_a_version_bump_is_refused(root: Path) -> None:
-    _append(root, "decision/decision.v3.md", "\nOne more rule.\n")
+    _append(root, "decision/decision.v4.md", "\nOne more rule.\n")
     with pytest.raises(
         PromptManifestError,
-        match=r"decision@3 needs a version bump: decision/decision\.v3\.md changed",
+        match=r"decision@4 needs a version bump: decision/decision\.v4\.md changed",
     ):
         write_lock(root)
 
 
 def test_a_changed_file_passes_after_the_bump(root: Path) -> None:
-    _append(root, "decision/decision.v3.md", "\nOne more rule.\n")
+    _append(root, "decision/decision.v4.md", "\nOne more rule.\n")
     _bump(root, "decision")
     write_lock(root)
-    assert load_registry(root).source("decision", "deep_dive").prompt_version == "decision@4"
+    assert load_registry(root).source("decision", "deep_dive").prompt_version == "decision@5"
 
 
 def test_a_shared_file_needs_a_bump_of_every_task_that_uses_it(root: Path) -> None:
-    _append(root, "shared/rules.v3.md", "\nAnother shared rule.\n")
+    _append(root, "shared/rules.v4.md", "\nAnother shared rule.\n")
     _bump(root, "shared")
     with pytest.raises(PromptManifestError) as raised:
         write_lock(root)
-    for task in ("decision@3", "response@3"):
+    for task in ("decision@4", "response@4"):
         assert task in str(raised.value)
     # The summary task still joins ``rules.v2.md`` (summary@1, REA-31): not affected.
     assert "summary@" not in str(raised.value)
     _bump(root, "decision")
     _bump(root, "response")
     write_lock(root)
-    assert load_registry(root).versions()["response"] == 4
+    assert load_registry(root).versions()["response"] == 5
 
 
 def test_a_retained_shared_file_still_in_use_needs_its_users_bump(root: Path) -> None:
@@ -173,7 +173,7 @@ def test_changing_the_parts_list_needs_a_bump(root: Path) -> None:
     data = _manifest(root)
     data["tasks"]["response"]["parts"][1] = "response/response.v2.md"  # type: ignore[index]
     (root / "manifest.yaml").write_text(yaml.safe_dump(data, sort_keys=False), encoding="utf-8")
-    with pytest.raises(PromptManifestError, match="response@3"):
+    with pytest.raises(PromptManifestError, match="response@4"):
         write_lock(root)
 
 
@@ -264,6 +264,6 @@ async def test_a_valid_manifest_lets_startup_continue(root: Path, settings: Sett
     default_registry.cache_clear()
     application = create_app(settings, readiness_check=_ready, prompts_dir=root)
     async with application.router.lifespan_context(application):
-        assert application.state.prompts.versions()["decision"] == 3
+        assert application.state.prompts.versions()["decision"] == 4
         # The registry the calls use is loaded at startup, not by the first turn.
         assert default_registry.cache_info().currsize == 1
