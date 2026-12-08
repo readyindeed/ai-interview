@@ -294,7 +294,7 @@ Labels render as React text only. The canvas sits next to the chat and is read-o
 session is active or paused: no palette, no save status, no Inspector inputs, no keyboard delete, and the node handles stay
 (React Flow anchors edges to them) but are hidden and not connectable. The editor applies a graph
 only from `GET /canvas`. Never render a `<style>` element in the editor (T02 spike); the browser
-test `frontend/e2e/canvas.spec.ts` asserts zero CSP violations against the production stack.
+test `frontend/e2e/canvas-csp.spec.ts` asserts zero CSP violations against the production stack.
 
 **Autosave (D9, T06, REA-60).** `frontend/src/canvas/autosave.ts` holds the rules in a plain
 class, `CanvasSaver` (tested with fake timers); `useCanvasAutosave.ts` connects it to React and the
@@ -459,6 +459,18 @@ text.
   `evals/experiments/m04_canvas_grounding.yaml`, judge `evals/judges/canvas_grounding.v1.md`, summary
   `docs/development/experiments/M04-canvas-grounding.md`. Paid runs need explicit approval per run.
   Built in REA-94 and run keyless; every live measurement is pending until an approved run.
+* Keyless E2E (REA-87): `frontend/e2e/canvas-*.spec.ts` run on the Compose E2E stack
+  (`scripts/e2e-smoke.sh`, fake adapter, no key). `canvas-autosave` (5-node reload with positions,
+  drag-stop save, 20 autosaves without a turn), `canvas-conflict` (two tabs, Load latest and
+  Overwrite), `canvas-turn-snapshot` (edits while turn 3 of the E2E script streams),
+  `canvas-retry` (the retry keeps the first attempt's revision), `canvas-completed` (read-only,
+  PUT 409 `session_completed`) and `canvas-csp` (add, drag, connect, zoom, edit, delete). The
+  fixture in `frontend/e2e/support/guard.ts` fails any of them on a `securitypolicyviolation`,
+  a request to another origin, a page error or an unexpected console error. After the browser
+  run, the script checks that the logs hold `canvas_saved` and `canvas_revision_frozen` but not
+  the per-run sentinel label (which must be stored in a canvas), and that no session without a
+  turn has an `llm_calls` row. The in-process twin of that last check is
+  `test_twenty_saves_make_no_llm_call`.
 
 ## 10. Open questions
 

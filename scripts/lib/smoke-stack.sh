@@ -111,6 +111,11 @@ http_get() {
     --write-out '%{http_code}' "${BASE}$1"
 }
 
+# Runs one SQL statement in the smoke database; prints the bare result.
+psql_smoke() {
+  compose exec -T db psql -U smoke -d smoke -v ON_ERROR_STOP=1 -tA -c "$1"
+}
+
 wait_for_ready() {
   for _ in $(seq 1 30); do
     [ "$(http_get /api/ready || true)" = "200" ] && return 0

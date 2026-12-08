@@ -152,8 +152,8 @@ jobs:
           POSTGRES_PASSWORD=unused
           docker compose --project-name ready-indeed-smoke -f compose.yaml
           down -v --remove-orphans
-      # Traces of failed tests only. They hold the status page's requests and
-      # responses, nothing confidential.
+      # Traces of failed tests only. They hold the requests and responses of
+      # the E2E pages (synthetic sessions and canvases), nothing confidential.
       - name: Upload the Playwright trace
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
