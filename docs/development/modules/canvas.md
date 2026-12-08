@@ -458,9 +458,11 @@ text.
 * Eval (D16): `evals/datasets/component/canvas_grounding/{dev,heldout}/cases.jsonl`, experiment
   `evals/experiments/m04_canvas_grounding.yaml`, judge `evals/judges/canvas_grounding.v1.md`, summary
   `docs/development/experiments/M04-canvas-grounding.md`. Paid runs need explicit approval per run.
+  Built in REA-94 and run keyless; every live measurement is pending until an approved run.
 
 ## 10. Open questions
 
-* Whether 100 nodes / 200 edges and the D5 text limits are enough for real designs (T10).
+* Whether 100 nodes / 200 edges and the D5 text limits are enough for real designs. The T10 cases
+  (at most 24 nodes) cannot answer it; it stays open (`M04-canvas-grounding.md`).
 * Out of scope until decided: groups or zones (for example regions) and "revert to an earlier
   revision".

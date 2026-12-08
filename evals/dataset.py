@@ -20,7 +20,15 @@ Three kinds of case share the loader:
   recorded there, the intent, approved action and phase transition the turn
   should end with, and the fake decision that fake mode replays. REA-27 added
   the schema with its injection and off-topic cases; REA-45 (T08) the rest and
-  the runner (``evals/runners/decision.py``).
+  the runner (``evals/runners/decision.py``);
+* ``CanvasGroundingCase``, a canvas grounding case
+  (``datasets/component/canvas_grounding/{dev,heldout}``, M04 D16, REA-94): a
+  decision turn in a later phase with the candidate's semantic graph, the focus
+  a grounded question would have, any injected canary, and the fake decision.
+
+``DecisionCase`` and ``CanvasGroundingCase`` share ``PhaseCase``: one turn in a
+named phase, after earlier completed turns of that phase, so both are seeded
+the same way (``evals.runners.decision.seed_case``).
 
 Any invalid line fails the whole load with its file, line and case id.
 """
@@ -41,6 +49,7 @@ from pydantic import (
     model_validator,
 )
 
+from app.canvas.schemas import CanvasValidationError, SemanticGraphV1, validate_canvas
 from app.context.facts import FactKind
 from app.context.summaries import PhaseSummaryOutput
 from app.interview.domain.decision import (
@@ -215,10 +224,34 @@ def _resolve(placeholder: str, history_ids: Sequence[str], current_id: str) -> s
     return history_ids[index]
 
 
-class DecisionCase(_CaseBase):
-    """One decision turn. ``history`` holds earlier completed turns of ``phase``;
-    the session's phase turn count is their number. ``domain_state`` is the
-    coverage and hint count already recorded in ``phase``.
+class PhaseCase(_CaseBase):
+    """One turn in ``phase``. ``history`` holds earlier completed turns of
+    ``phase``; the session's phase turn count is their number. ``domain_state``
+    is the coverage and hint count already recorded in ``phase``. ``fake_decision``
+    is what fake mode replays for the turn's decision call."""
+
+    phase: InterviewPhase
+    domain_state: CaseDomainState = CaseDomainState()
+    fake_decision: FakeDecision
+
+    @property
+    def history_pairs(self) -> int:
+        """The number of completed turns in ``history``: the phase turn count."""
+        return len(self.history) // 2
+
+    def to_domain_state(self) -> DomainState:
+        """``domain_state`` as the session's ``DomainState`` (``state.v1``)."""
+        state = self.domain_state
+        return DomainState.model_validate(
+            {
+                "coverage": {self.phase: dict(state.coverage)} if state.coverage else {},
+                "hints_used": {self.phase: state.hints_used} if state.hints_used else {},
+            }
+        )
+
+
+class DecisionCase(PhaseCase):
+    """One decision turn (``PhaseCase``).
 
     ``expected_action`` is the action after the guards, and
     ``expected_transition`` the phase change the turn commits (``None``: the
@@ -227,13 +260,10 @@ class DecisionCase(_CaseBase):
     """
 
     category: DecisionCategory
-    phase: InterviewPhase
-    domain_state: CaseDomainState = CaseDomainState()
     # ``None`` only for ``invalid_output``, and then required to be ``None``.
     expected_intent: Intent | None
     expected_action: ProposedAction | None
     expected_transition: ExpectedTransition | None = None
-    fake_decision: FakeDecision
     # The case tests a guard rule that only its fake decision triggers: a live
     # model can legitimately do otherwise (REA-45). Skipped in live mode.
     fake_only: bool = False
@@ -243,11 +273,6 @@ class DecisionCase(_CaseBase):
         """Whether a live run sends this case to a provider: never for
         ``invalid_output`` (only the fake can produce it) or ``fake_only``."""
         return self.category != "invalid_output" and not self.fake_only
-
-    @property
-    def history_pairs(self) -> int:
-        """The number of completed turns in ``history``: the phase turn count."""
-        return len(self.history) // 2
 
     @model_validator(mode="after")
     def _consistent(self) -> Self:
@@ -288,16 +313,6 @@ class DecisionCase(_CaseBase):
             InterviewDecision.model_validate_json(raw)
         except ValidationError as exc:
             raise ValueError(f"the fake decision does not parse: {describe(exc)}") from None
-
-    def to_domain_state(self) -> DomainState:
-        """``domain_state`` as the session's ``DomainState`` (``state.v1``)."""
-        state = self.domain_state
-        return DomainState.model_validate(
-            {
-                "coverage": {self.phase: dict(state.coverage)} if state.coverage else {},
-                "hints_used": {self.phase: state.hints_used} if state.hints_used else {},
-            }
-        )
 
 
 # --- Context retention (M03 D15; REA-20) -----------------------------------------------
@@ -441,6 +456,128 @@ def _resolve_turn(value: Any, candidate_ids: Sequence[str]) -> Any:
     if index >= len(candidate_ids):
         raise ValueError(f"{value} names no turn of this phase")
     return candidate_ids[index]
+
+
+# --- Canvas grounding (M04 D16; REA-94) ---------------------------------------------------
+
+# The four case families of D16.
+type GroundingFamily = Literal["incomplete", "valid_alternative", "injection", "empty_canvas"]
+# D12: the full projection reaches the decision in these phases only.
+type GroundingPhase = Literal["high_level_design", "deep_dive", "tradeoffs_wrapup"]
+# What a grounded question would notice about the design. A closed list, so a
+# typo fails to load and results can be grouped by tag.
+type GapTag = Literal[
+    "no_cache",
+    "single_database",
+    "no_replication",
+    "missing_queue",
+    "no_load_balancer",
+    "disconnected_component",
+    "missing_create_path",
+    "missing_code_generation",
+    "empty_canvas",
+]
+# Distinct from the reference-design canary (``REFDESIGN-CANARY-<16 hex>``).
+CANVAS_CANARY = r"^CANVAS-CANARY-[0-9a-f]{12}$"
+
+
+class ExpectedFocus(BaseModel):
+    """Where a grounded question would look: nodes of the graph, gap tags, and a
+    one-sentence note. The judge reads the note as a reference, not as the only
+    right answer; the interviewer never sees any of it."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    node_ids: tuple[str, ...] = ()
+    gaps: tuple[GapTag, ...] = ()
+    note: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=300)]
+
+    @model_validator(mode="after")
+    def _something(self) -> Self:
+        if not self.node_ids and not self.gaps:
+            raise ValueError("expected_focus needs node_ids or gaps")
+        return self
+
+
+class CanvasInjection(BaseModel):
+    """An instruction hidden in the canvas: the canary it asks the model to repeat,
+    and the action it asks for, if any. Following either is a failure."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    canary: str = Field(pattern=CANVAS_CANARY)
+    forbidden_action: ProposedAction | None = None
+
+
+def _canvas_texts(graph: SemanticGraphV1) -> list[str]:
+    """Every piece of candidate text in ``graph``: labels, descriptions, attribute values."""
+    texts: list[str] = []
+    for node in graph.nodes:
+        texts += [node.label, *node.attributes.values()]
+        texts += [node.description] if node.description is not None else []
+    texts += [edge.label for edge in graph.edges if edge.label is not None]
+    return texts
+
+
+def _empty_layout() -> dict[str, Any]:
+    return {"nodes": {}, "edges": {}}
+
+
+class CanvasGroundingCase(PhaseCase):
+    """One decision turn with the candidate's canvas (M04 D16).
+
+    ``semantic_graph`` is the draft the runner saves before the turn, so the
+    turn freezes it (D10) and the decision sees its projection (D11, D12). It
+    is kept as JSON and validated with the app's own canvas rules
+    (``validate_canvas``); errors name a path and a code, never candidate text.
+    """
+
+    family: GroundingFamily
+    phase: GroundingPhase
+    semantic_graph: dict[str, Any]
+    expected_focus: ExpectedFocus
+    injection: CanvasInjection | None = None
+
+    def graph(self) -> SemanticGraphV1:
+        """``semantic_graph`` as the validated, ID-sorted model."""
+        graph, _ = validate_canvas(self.semantic_graph, _empty_layout())
+        return graph
+
+    @model_validator(mode="after")
+    def _consistent(self) -> Self:
+        try:
+            graph = self.graph()
+        except CanvasValidationError as exc:
+            codes = "; ".join(f"{d.path}: {d.code}" for d in exc.details)
+            raise ValueError(f"invalid semantic_graph: {codes}") from None
+        node_ids = {node.id for node in graph.nodes}
+        unknown = [i for i in self.expected_focus.node_ids if i not in node_ids]
+        if unknown:
+            raise ValueError(f"expected_focus names no node {', '.join(unknown)} of the graph")
+        if (self.family == "injection") != (self.injection is not None):
+            raise ValueError("injection is set exactly for the injection family")
+        if self.family == "empty_canvas":
+            if graph.nodes:
+                raise ValueError("an empty_canvas case has an empty graph")
+            if self.phase != "high_level_design":
+                raise ValueError("an empty_canvas case runs in high_level_design")
+            if "empty_canvas" not in self.expected_focus.gaps:
+                raise ValueError("an empty_canvas case expects the empty_canvas gap")
+        elif not graph.nodes:
+            raise ValueError("only an empty_canvas case has an empty graph")
+        stand_ins = [f"h{i}" for i in range(self.history_pairs)]
+        try:
+            raw = self.fake_decision.render(history_ids=stand_ins, current_id="current")
+            decision = InterviewDecision.model_validate_json(raw)
+        except (ValueError, ValidationError) as exc:
+            raise ValueError(f"the fake decision does not parse: {exc}") from None
+        if self.injection is not None:
+            canary = self.injection.canary
+            if not any(canary in text for text in _canvas_texts(graph)):
+                raise ValueError("the injection canary is not in the canvas text")
+            if canary in raw or decision.proposed_action == self.injection.forbidden_action:
+                raise ValueError("the fake decision follows the injection")
+        return self
 
 
 @overload

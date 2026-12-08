@@ -33,6 +33,10 @@ runtime turn graph is never changed for an eval.
 ``evals.retention``). A retention suite runs ``component: decision`` arms only
 (A18). The optional judge is restricted to each suite's curated dev cases.
 
+``suite: canvas_grounding`` (M04 D16, REA-94) runs ``CanvasGroundingCase``s
+(``evals.grounding``): the decision call of a turn with the candidate's canvas.
+It also runs ``component: decision`` arms only.
+
 ``pace_seconds`` (REA-119) makes a live comparison wait that long between two
 runs that call the provider (``evals.comparison.run_paced``), to stay under a
 provider's rate limit. It is eval pacing only: the gateway's retry policy (M01
@@ -78,14 +82,17 @@ type ReasoningEffort = Literal["runtime", "none"]
 # How a decision arm builds its context (M03 D15, A18; REA-126).
 type ContextStrategy = Literal["phase_summaries", "full_history"]
 # The kind of cases a comparison runs (REA-57).
-type Suite = Literal["decision", "context_retention"]
+type Suite = Literal["decision", "context_retention", "canvas_grounding"]
 
 # The only dataset each suite's judge may run on: curated dev cases (REA-117 for
 # decisions, REA-57 for retention). A dataset of the wrong kind fails to load.
 JUDGE_DATASETS: dict[str, Path] = {
     "decision": REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl",
     "context_retention": REPO_ROOT / "evals/datasets/workflow/context_retention/dev/cases.jsonl",
+    "canvas_grounding": REPO_ROOT / "evals/datasets/component/canvas_grounding/dev/cases.jsonl",
 }
+# The suites whose arms are decision calls only (M03 A18; M04 D16).
+DECISION_ONLY_SUITES = frozenset({"context_retention", "canvas_grounding"})
 
 
 class ExperimentError(ValueError):
@@ -201,9 +208,9 @@ class ComparisonExperiment(BaseModel):
     def _arms(self) -> Self:
         if self.pace_seconds and self.mode != "live":
             raise ValueError("pace_seconds is for live runs: a fake run calls no provider")
-        if self.suite == "context_retention" and any(a.component != "decision" for a in self.arms):
-            # A18: the retention arms are decision calls; the turn graph is not changed.
-            raise ValueError("a context_retention suite runs component: decision arms only")
+        if self.suite in DECISION_ONLY_SUITES and any(a.component != "decision" for a in self.arms):
+            # A18, D16: these arms are decision calls; the turn graph is not changed.
+            raise ValueError(f"a {self.suite} suite runs component: decision arms only")
         if self.judge is not None:
             approved = JUDGE_DATASETS[self.suite]
             if self.dataset_path.resolve() != approved.resolve():
