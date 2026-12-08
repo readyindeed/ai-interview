@@ -28,7 +28,19 @@ export interface ReadinessResponse {
   status: 'ready' | 'not_ready'
 }
 
-export type ApiErrorKind = 'http' | 'network' | 'timeout' | 'invalid_response'
+export type ApiErrorKind =
+  | 'http'
+  | 'network'
+  | 'timeout'
+  | 'invalid_response'
+  /** The caller's own `signal` cancelled the request (not the timeout). */
+  | 'aborted'
+
+/** One entry of `error.details` (M04 D8): a path and a code, never a value. */
+export interface ErrorDetail {
+  path: string
+  code: string
+}
 
 /** Every failure of these helpers is an `ApiError`, so callers can check `kind`. */
 export class ApiError extends Error {
@@ -37,18 +49,29 @@ export class ApiError extends Error {
   readonly status: number | undefined
   /** The backend's error code (`{"error": {"code": ...}}`), when it sent one. */
   readonly code: string | undefined
+  /**
+   * The response's `ETag` header, when it sent one. A 412 `stale_canvas_write`
+   * and a 409 `canvas_out_of_sync` carry the draft's current version there
+   * (M04 D8, D10).
+   */
+  readonly etag: string | undefined
+  /** `error.details` of a refusal (M04 D8); empty when it sent none. */
+  readonly details: readonly ErrorDetail[]
 
   constructor(
     kind: ApiErrorKind,
     message: string,
     status?: number,
     code?: string,
+    extra: { etag?: string; details?: readonly ErrorDetail[] } = {},
   ) {
     super(message)
     this.name = 'ApiError'
     this.kind = kind
     this.status = status
     this.code = code
+    this.etag = extra.etag
+    this.details = extra.details ?? []
   }
 }
 
@@ -56,10 +79,23 @@ export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
 
+/** The well-formed `{path, code}` entries of `error.details`; others are dropped. */
+function detailsOf(value: unknown): ErrorDetail[] {
+  if (!Array.isArray(value)) return []
+  return value.flatMap((entry: unknown) =>
+    isObject(entry) &&
+    typeof entry.path === 'string' &&
+    typeof entry.code === 'string'
+      ? [{ path: entry.path, code: entry.code }]
+      : [],
+  )
+}
+
 /**
  * The `ApiError` for a non-2xx response. The backend's error body
  * (`{"error": {"code", "message"}}`, M00 D6) carries a message written for
- * users, so it is shown as is; anything else gets a generic message.
+ * users, so it is shown as is; anything else gets a generic message. The
+ * `ETag` header and `error.details` are kept for the canvas (M04 D8).
  */
 export async function errorFromResponse(
   path: string,
@@ -72,17 +108,23 @@ export async function errorFromResponse(
     // Not JSON (a proxy error page, for example): keep the generic message.
   }
   const error = isObject(body) ? body.error : undefined
+  const etag = response.headers.get('ETag') ?? undefined
   if (
     isObject(error) &&
     typeof error.code === 'string' &&
     typeof error.message === 'string'
   ) {
-    return new ApiError('http', error.message, response.status, error.code)
+    return new ApiError('http', error.message, response.status, error.code, {
+      etag,
+      details: detailsOf(error.details),
+    })
   }
   return new ApiError(
     'http',
     `${path} answered ${String(response.status)}`,
     response.status,
+    undefined,
+    { etag },
   )
 }
 
@@ -92,6 +134,8 @@ interface RequestOptions {
   timeoutMs?: number
   /** Added to the default headers, for example `If-Match` (M04 D8). */
   headers?: Record<string, string>
+  /** Lets the caller cancel the request, for example when a view goes away. */
+  signal?: AbortSignal
 }
 
 /**
@@ -112,6 +156,18 @@ async function request(
   const timer = setTimeout(() => {
     controller.abort()
   }, options.timeoutMs ?? REQUEST_TIMEOUT_MS)
+  // The caller's signal aborts the same controller; `aborted()` tells the two
+  // causes apart afterwards.
+  const caller = options.signal
+  const onCallerAbort = () => {
+    controller.abort()
+  }
+  if (caller?.aborted === true) controller.abort()
+  caller?.addEventListener('abort', onCallerAbort)
+  const aborted = (): ApiError =>
+    caller?.aborted === true
+      ? new ApiError('aborted', `${path} was cancelled`)
+      : new ApiError('timeout', `${path} timed out`)
 
   try {
     let response: Response
@@ -129,9 +185,7 @@ async function request(
         signal: controller.signal,
       })
     } catch {
-      if (controller.signal.aborted) {
-        throw new ApiError('timeout', `${path} timed out`)
-      }
+      if (controller.signal.aborted) throw aborted()
       throw new ApiError('network', `${path} could not be reached`)
     }
 
@@ -146,13 +200,12 @@ async function request(
       return (await response.json()) as unknown
     } catch {
       // The timeout also cancels a body that is still downloading.
-      if (controller.signal.aborted) {
-        throw new ApiError('timeout', `${path} timed out`)
-      }
+      if (controller.signal.aborted) throw aborted()
       throw new ApiError('invalid_response', `${path} did not return JSON`)
     }
   } finally {
     clearTimeout(timer)
+    caller?.removeEventListener('abort', onCallerAbort)
   }
 }
 
@@ -170,8 +223,9 @@ export function sendJson(
   path: string,
   body?: unknown,
   headers?: Record<string, string>,
+  signal?: AbortSignal,
 ): Promise<unknown> {
-  return request(path, { method, body, headers })
+  return request(path, { method, body, headers, signal })
 }
 
 function hasStatus(body: unknown): body is { status: unknown } {

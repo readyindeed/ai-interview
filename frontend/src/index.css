@@ -316,14 +316,43 @@ button:disabled {
   margin: 0;
 }
 
-.canvas-save {
-  display: flex;
-  gap: 0.75rem;
-  align-items: center;
+/* The autosave status (M04 D9): a small badge next to the heading. */
+.canvas-status {
+  margin: 0;
+  padding: 0.1rem 0.5rem;
+  border: 1px solid #d1d9e0;
+  border-radius: 999px;
+  color: #59636e;
+  font-size: 0.8125rem;
 }
 
-.canvas-save .hint {
-  margin: 0;
+.canvas-status.status-retrying {
+  border-color: #d4a72c;
+  color: #9a6700;
+}
+
+.canvas-status.status-conflict,
+.canvas-status.status-invalid {
+  border-color: #d1242f;
+  color: #d1242f;
+}
+
+.canvas-banner {
+  margin-bottom: 0.75rem;
+}
+
+.canvas-banner p {
+  margin: 0 0 0.5rem;
+}
+
+.canvas-banner-actions {
+  display: flex;
+  gap: 0.5rem;
+  margin-bottom: 0.5rem;
+}
+
+.canvas-block {
+  color: #9a6700;
 }
 
 .canvas-editor {
@@ -381,6 +410,16 @@ button:disabled {
 .react-flow__node.selected .component-node {
   border-color: #0969da;
   box-shadow: 0 0 0 2px #b6d4fe;
+}
+
+/* A node or edge the server refused in the last save (422). */
+.component-node.has-issue {
+  border-color: #d1242f;
+  box-shadow: 0 0 0 2px #ffcecb;
+}
+
+.react-flow__edge-path.has-issue {
+  stroke: #d1242f;
 }
 
 .node-icon {

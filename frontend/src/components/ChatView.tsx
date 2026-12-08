@@ -17,6 +17,8 @@ import {
   type TurnEvent,
   streamTurn,
 } from '../api/sse'
+import { versionFromEtag } from '../canvas/api'
+import { FlushError } from '../canvas/autosave'
 import CompletedSummary from './CompletedSummary'
 import PhaseStepper from './PhaseStepper'
 import SafeMarkdown from './SafeMarkdown'
@@ -43,6 +45,8 @@ const STATE_POLL_MS = 30_000
 interface TurnBody {
   client_turn_id: string
   content: string
+  /** The canvas version saved by the flush before sending (M04 D10). */
+  canvas_version?: number
 }
 
 /** What the page shows under the transcript after a turn that did not complete. */
@@ -53,7 +57,8 @@ type Notice =
   | { kind: 'still_running' }
   | null
 
-type Phase = 'idle' | 'streaming' | 'syncing'
+// `saving`: the canvas is flushed before a new message is sent (M04 D10).
+type Phase = 'idle' | 'saving' | 'streaming' | 'syncing'
 
 const CONNECTION_LOST: TurnErrorData = {
   code: 'connection_lost',
@@ -112,6 +117,23 @@ function localMessage(
   }
 }
 
+/** Why a turn was not sent: the canvas flush before it failed. */
+function canvasNotSaved(error: unknown): TurnErrorData {
+  return {
+    code: 'canvas_not_saved',
+    message:
+      error instanceof FlushError
+        ? error.message
+        : 'The canvas could not be saved, so the message was not sent.',
+    retryable: false,
+    user_action: 'none',
+  }
+}
+
+function isOutOfSync(error: unknown): error is ApiError {
+  return error instanceof ApiError && error.code === 'canvas_out_of_sync'
+}
+
 function isOutdated(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === 'session_outdated'
 }
@@ -130,6 +152,17 @@ interface Props {
    * completed (REA-55).
    */
   onStatusChange?: (status: SessionStateView['status'] | null) => void
+  /**
+   * Saves the canvas now and resolves its version, which the turn sends as
+   * `canvas_version` (M04 D10). Rejects with a `FlushError` when the canvas
+   * cannot be saved; the message is then not sent. Without it (tests of the
+   * chat alone) turns are sent without `canvas_version`.
+   */
+  flushCanvas?: () => Promise<number>
+  /** Why the canvas blocks sending now (conflict, problems, not loaded). */
+  canvasBlockReason?: string | null
+  /** A turn stayed `canvas_out_of_sync` after its one resubmit. */
+  onCanvasOutOfSync?: (serverVersion: number | null) => void
   /** Tests shorten the wait between status checks. */
   pollDelayMs?: number
   /** Tests shorten the interval of the idle state poll. */
@@ -140,6 +173,9 @@ export default function ChatView({
   sessionId,
   onConfigureKey,
   onStatusChange,
+  flushCanvas,
+  canvasBlockReason = null,
+  onCanvasOutOfSync,
   pollDelayMs = POLL_DELAY_MS,
   statePollMs = STATE_POLL_MS,
 }: Props) {
@@ -377,22 +413,52 @@ export default function ChatView({
     // function after an await (it sees the value of its own render).
     let answer = ''
     let outcome: StreamOutcome
-    try {
-      outcome = await streamTurn(path, sent, {
-        signal: controller.signal,
-        onEvent: (event) => {
-          if (event.type === 'turn_started') started = true
-          if (event.type === 'message_delta') answer += event.data.text
-          handleEvent(event)
-        },
-      })
-    } catch (error) {
-      // A JSON refusal is a known answer. Anything else (no answer at all)
-      // leaves the outcome unknown until the server is asked below.
-      outcome =
-        error instanceof ApiError && error.kind === 'http'
-          ? { kind: 'error', error: refusal(error) }
-          : { kind: 'disconnected' }
+    // A new message refused with `canvas_out_of_sync` (the draft moved on
+    // between the flush and the request, for example a save that was already
+    // running) is flushed once more and sent once more, with the same
+    // client_turn_id, so the server's idempotency still applies (D10).
+    let body = sent
+    let resubmitted = false
+    for (;;) {
+      try {
+        outcome = await streamTurn(path, body, {
+          signal: controller.signal,
+          onEvent: (event) => {
+            if (event.type === 'turn_started') started = true
+            if (event.type === 'message_delta') answer += event.data.text
+            handleEvent(event)
+          },
+        })
+      } catch (error) {
+        if (
+          isOutOfSync(error) &&
+          body !== null &&
+          flushCanvas !== undefined &&
+          !resubmitted
+        ) {
+          resubmitted = true
+          try {
+            body = { ...body, canvas_version: await flushCanvas() }
+          } catch (flushError) {
+            outcome = { kind: 'error', error: canvasNotSaved(flushError) }
+            break
+          }
+          if (!isAlive()) return
+          continue
+        }
+        if (isOutOfSync(error)) {
+          // Still out of sync: the draft was saved somewhere else. The
+          // canvas shows its conflict banner, so the candidate can choose.
+          onCanvasOutOfSync?.(versionFromEtag(error.etag))
+        }
+        // A JSON refusal is a known answer. Anything else (no answer at all)
+        // leaves the outcome unknown until the server is asked below.
+        outcome =
+          error instanceof ApiError && error.kind === 'http'
+            ? { kind: 'error', error: refusal(error) }
+            : { kind: 'disconnected' }
+      }
+      break
     }
     abortRef.current = null
     if (!isAlive()) return
@@ -416,8 +482,8 @@ export default function ChatView({
       // retried turn's message is already in the transcript.
       const key = clientTurnId ?? crypto.randomUUID()
       const kept = [
-        ...(sent !== null
-          ? [localMessage(key, 'candidate', sent.content)]
+        ...(body !== null
+          ? [localMessage(key, 'candidate', body.content)]
           : []),
         localMessage(key, 'assistant', answer),
       ]
@@ -429,7 +495,32 @@ export default function ChatView({
     }
     setShownMessage(null)
     setDraft('')
-    settle(outcome, loaded, clientTurnId, sent, started)
+    settle(outcome, loaded, clientTurnId, body, started)
+  }
+
+  /**
+   * Send a new message: flush the canvas first and send the version it saved
+   * as `canvas_version` (M04 D10). If the canvas cannot be saved, nothing is
+   * sent and the reason is shown; the text stays in the composer.
+   */
+  async function submit(base: TurnBody) {
+    let body = base
+    if (flushCanvas !== undefined) {
+      setPhase('saving')
+      setNotice(null)
+      try {
+        // A message sent again after an unknown outcome is flushed again:
+        // the canvas may have changed since.
+        body = { ...base, canvas_version: await flushCanvas() }
+      } catch (error) {
+        if (!isAlive()) return
+        setPhase('idle')
+        setNotice({ kind: 'error', error: canvasNotSaved(error) })
+        return
+      }
+      if (!isAlive()) return
+    }
+    await run(turnPath(sessionId), body, body.client_turn_id)
   }
 
   function handleSend(event: React.SubmitEvent<HTMLFormElement>) {
@@ -442,7 +533,7 @@ export default function ChatView({
       unsent !== null && unsent.content === content
         ? unsent
         : { client_turn_id: crypto.randomUUID(), content }
-    void run(turnPath(sessionId), sent, sent.client_turn_id)
+    void submit(sent)
   }
 
   const lastTurn = detail?.turns.at(-1)
@@ -455,9 +546,11 @@ export default function ChatView({
   function handleRetry() {
     if (unsent !== null) {
       // The server never stored this message: send it again, same id.
-      void run(turnPath(sessionId), unsent, unsent.client_turn_id)
+      void submit(unsent)
     } else if (retryableTurn !== null) {
-      // Retry targets the latest turn when it failed or was stopped (D7).
+      // Retry targets the latest turn when it failed or was stopped (D7). It
+      // needs no flush: the turn keeps the canvas frozen when it was first
+      // sent (M04 D10).
       void run(
         retryPath(sessionId, retryableTurn.id),
         null,
@@ -535,11 +628,18 @@ export default function ChatView({
   const active = sessionState?.status === 'active'
   const completed = sessionState?.status === 'completed'
   const trimmed = input.trim().length
-  const canSend = !busy && active && trimmed > 0 && trimmed <= MAX_MESSAGE_CHARS
+  // The canvas can block a new message: it must be saved first (M04 D10).
+  const canvasBlocked = flushCanvas !== undefined && canvasBlockReason !== null
+  const canSend =
+    !busy &&
+    active &&
+    !canvasBlocked &&
+    trimmed > 0 &&
+    trimmed <= MAX_MESSAGE_CHARS
   const canRetry =
     !busy &&
     active &&
-    (unsent !== null || retryableTurn !== null) &&
+    (unsent !== null ? !canvasBlocked : retryableTurn !== null) &&
     (notice?.kind === 'stopped' ||
       (notice?.kind === 'error' && notice.error.retryable))
 
@@ -613,6 +713,11 @@ export default function ChatView({
         </p>
       )}
 
+      {phase === 'saving' && (
+        <p className="notice" role="status">
+          Saving the canvas…
+        </p>
+      )}
       {phase === 'syncing' && (
         <p className="notice">Checking the turn on the server…</p>
       )}
@@ -664,6 +769,9 @@ export default function ChatView({
               setInput(event.target.value)
             }}
           />
+          {canvasBlocked && active && !busy && (
+            <p className="hint canvas-block">{canvasBlockReason}</p>
+          )}
           <p className="hint">
             {trimmed > MAX_MESSAGE_CHARS
               ? `Too long: ${String(trimmed)} of ${String(MAX_MESSAGE_CHARS)} characters.`

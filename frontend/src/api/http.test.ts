@@ -225,6 +225,48 @@ describe('sendJson', () => {
     })
   })
 
+  it('keeps the ETag header and the error details of a refusal (M04 D8)', async () => {
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          error: {
+            code: 'invalid_canvas_graph',
+            message: 'The canvas is not valid.',
+            details: [
+              { path: 'semantic_graph.nodes[0].label', code: 'too_long' },
+              { path: 42, code: 'not a detail' },
+            ],
+          },
+        }),
+        { status: 422, headers: { ETag: '"7"' } },
+      ),
+    )
+    const error = await sendJson('PUT', '/api/x', {}).catch((e: unknown) => e)
+    expect(error).toMatchObject({
+      status: 422,
+      etag: '"7"',
+      // Only well-formed `{path, code}` string pairs are kept.
+      details: [{ path: 'semantic_graph.nodes[0].label', code: 'too_long' }],
+    })
+  })
+
+  it('has no ETag or details when the refusal carries none', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({ error: { code: 'not_found', message: 'Not Found' } }, 404),
+    )
+    const error = await sendJson('PUT', '/api/x', {}).catch((e: unknown) => e)
+    expect(error).toMatchObject({ etag: undefined, details: [] })
+  })
+
+  it('aborts with an aborted ApiError when the caller signal fires', async () => {
+    fetchMock.mockImplementation(hangingFetch)
+    const caller = new AbortController()
+    const pending = sendJson('PUT', '/api/x', {}, undefined, caller.signal)
+    caller.abort()
+    const error = await pending.catch((e: unknown) => e)
+    expect(error).toMatchObject({ kind: 'aborted' })
+  })
+
   it('keeps a generic message when the error body is not the D6 shape', async () => {
     fetchMock.mockResolvedValue(new Response('<html>', { status: 500 }))
     const error = await sendJson('POST', '/api/x').catch((e: unknown) => e)

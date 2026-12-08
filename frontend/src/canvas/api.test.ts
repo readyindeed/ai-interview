@@ -1,6 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/http'
-import { getCanvas, putCanvas } from './api'
+import {
+  getCanvas,
+  keepaliveBody,
+  putCanvas,
+  sendKeepalive,
+  versionFromEtag,
+} from './api'
 import type { CanvasDocument } from './model'
 
 const SESSION = '11111111-1111-4111-8111-111111111111'
@@ -90,6 +96,77 @@ describe('canvas API client (M04 D8)', () => {
     expect(error).toBeInstanceOf(ApiError)
     expect((error as ApiError).status).toBe(412)
     expect((error as ApiError).code).toBe('stale_canvas_write')
+  })
+
+  it('putCanvas is cancelled by the caller signal while it runs', async () => {
+    fetchMock.mockImplementation(
+      (_input, init) =>
+        new Promise<Response>((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => {
+            reject(new DOMException('aborted', 'AbortError'))
+          })
+        }),
+    )
+    const controller = new AbortController()
+    const pending = putCanvas(SESSION, 3, DOCUMENT, controller.signal)
+    controller.abort()
+    const error = await pending.catch((e: unknown) => e)
+    expect(error).toMatchObject({ kind: 'aborted' })
+  })
+
+  it('versionFromEtag reads a strong ETag only', () => {
+    expect(versionFromEtag('"12"')).toBe(12)
+    expect(versionFromEtag('"0"')).toBe(0)
+    expect(versionFromEtag('W/"3"')).toBeNull()
+    expect(versionFromEtag('"03"')).toBeNull()
+    expect(versionFromEtag('*')).toBeNull()
+    expect(versionFromEtag(undefined)).toBeNull()
+  })
+
+  it('keepaliveBody measures the encoded bytes, not the string length', () => {
+    // 30 000 three-byte characters: 30 000 string units but 90 000 bytes.
+    const big: CanvasDocument = {
+      ...DOCUMENT,
+      semantic_graph: {
+        ...DOCUMENT.semantic_graph,
+        nodes: [
+          {
+            id: 'n1',
+            type: 'client',
+            label: 'Browser',
+            description: '\u20ac'.repeat(30_000),
+          },
+        ],
+      },
+    }
+    expect(keepaliveBody(DOCUMENT)).not.toBeNull()
+    expect(keepaliveBody(big)).toBeNull()
+  })
+
+  it('sendKeepalive sends one keepalive PUT with If-Match and the CSRF header', () => {
+    fetchMock.mockResolvedValue(jsonResponse({ version: 4 }))
+    const body = keepaliveBody(DOCUMENT)
+    expect(body).not.toBeNull()
+    sendKeepalive(SESSION, 3, body ?? '')
+    const [path, init] = fetchMock.mock.calls[0] ?? []
+    expect(path).toBe(`/api/sessions/${SESSION}/canvas`)
+    expect(init).toMatchObject({ method: 'PUT', keepalive: true })
+    expect(init?.headers).toMatchObject({
+      'If-Match': '"3"',
+      'X-App-Request': '1',
+      'Content-Type': 'application/json',
+    })
+    expect(JSON.parse(init?.body as string)).toEqual({
+      schema_version: 1,
+      ...DOCUMENT,
+    })
+  })
+
+  it('sendKeepalive never throws, even when fetch rejects', () => {
+    fetchMock.mockRejectedValue(new TypeError('offline'))
+    expect(() => {
+      sendKeepalive(SESSION, 3, '{}')
+    }).not.toThrow()
   })
 
   it('putCanvas refuses an answer without a numeric version', async () => {

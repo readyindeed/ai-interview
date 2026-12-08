@@ -1,115 +1,148 @@
-// Loads the canvas draft and saves it with an explicit "Save" button.
+// The canvas next to the chat: the editor, the save status and the banners.
 //
-// The button is temporary: T06 replaces it with debounced autosave, retries
-// and the conflict banner (M04 D9). Until then a failed save only shows the
-// server's message and keeps the local changes; nothing is retried.
+// Loading and saving belong to `useCanvasAutosave` (called in App, so the chat
+// can flush before a turn). This component only shows what the hook reports
+// and passes the candidate's choices back:
 //
-// This is the only canvas component that talks to the network. The editor
-// below it gets the loaded document once and reports changes back.
+// * the status: Saved, Saving, Unsaved, Retrying, Conflict, Invalid (D9);
+// * a conflict (412): "Load latest" or "Overwrite";
+// * a refusal (422, 413, ...): what was refused, next to the affected node or
+//   edge; it saves again after the next edit.
 
-import { useCallback, useEffect, useState } from 'react'
-import { ApiError } from '../api/http'
-import { getCanvas, putCanvas } from './api'
+import type { SaverSnapshot, SaveStatus } from './autosave'
 import CanvasEditor from './CanvasEditor'
-import type { CanvasDocument } from './model'
+import type { CanvasAutosave } from './useCanvasAutosave'
 import type { CanvasIssue } from './validation'
 
 interface Props {
-  sessionId: string
-  /** True for a Completed session (or before its state is known). */
+  autosave: CanvasAutosave
+  /** True unless the session is active or paused (or its state is unknown). */
   readOnly: boolean
 }
 
-type Load =
-  | { kind: 'loading' }
-  | { kind: 'failed' }
-  | { kind: 'ready'; initial: CanvasDocument }
-
-/** The editor's latest content, when it differs from the saved draft. */
-interface Pending {
-  document: CanvasDocument
-  issues: CanvasIssue[]
+const STATUS_TEXT: Record<SaveStatus, string> = {
+  saved: 'Saved',
+  saving: 'Saving',
+  unsaved: 'Unsaved',
+  retrying: 'Retrying',
+  conflict: 'Conflict',
+  invalid: 'Invalid',
 }
+
+const NO_ISSUES: CanvasIssue[] = []
 
 function problemCount(count: number): string {
-  return `Fix ${String(count)} ${count === 1 ? 'problem' : 'problems'} before saving.`
+  return `Fix ${String(count)} ${count === 1 ? 'problem' : 'problems'} to save the canvas.`
 }
 
-export default function CanvasPanel({ sessionId, readOnly }: Props) {
-  const [load, setLoad] = useState<Load>({ kind: 'loading' })
-  // Bumped by "Load the canvas again" to run the load effect once more.
-  const [attempt, setAttempt] = useState(0)
-  // The version the next PUT sends as If-Match: from the GET, then from each
-  // successful PUT.
-  const [version, setVersion] = useState(0)
-  const [pending, setPending] = useState<Pending | null>(null)
-  const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState<string | null>(null)
+/** A server issue as one line: where it is, then the fixed message. */
+function issueLine(issue: CanvasIssue): string {
+  const where =
+    issue.elementId === null
+      ? 'Canvas'
+      : issue.field === ''
+        ? issue.elementId
+        : `${issue.elementId} ${issue.field}`
+  return `${where}: ${issue.message}`
+}
 
-  useEffect(() => {
-    // `ignore` drops a late answer after the session changed or the panel
-    // went away.
-    let ignore = false
-    getCanvas(sessionId).then(
-      (draft) => {
-        if (ignore) return
-        setVersion(draft.version)
-        setPending(null)
-        setLoad({ kind: 'ready', initial: draft.document })
-      },
-      () => {
-        if (!ignore) setLoad({ kind: 'failed' })
-      },
+/** The banner under the header for the current status, if it needs one. */
+function StatusDetail({
+  snapshot,
+  autosave,
+}: {
+  snapshot: SaverSnapshot
+  autosave: CanvasAutosave
+}) {
+  const { problem } = snapshot
+  if (snapshot.status === 'conflict') {
+    return (
+      <div className="error canvas-banner" role="alert">
+        <p>
+          The canvas was changed somewhere else, for example in another tab.
+          Your changes are kept here but not saved.
+        </p>
+        {autosave.loadLatestFailed && (
+          <p>The latest canvas could not be loaded. Try again.</p>
+        )}
+        <div className="canvas-banner-actions">
+          <button type="button" onClick={autosave.loadLatest}>
+            Load latest
+          </button>
+          <button
+            type="button"
+            disabled={snapshot.conflictVersion === null}
+            onClick={autosave.overwrite}
+          >
+            Overwrite
+          </button>
+        </div>
+        <p className="hint">
+          Load latest replaces your changes with the saved canvas. Overwrite
+          replaces the saved canvas with yours.
+        </p>
+      </div>
     )
-    return () => {
-      ignore = true
-    }
-  }, [sessionId, attempt])
-
-  // A stable function, so the editor's change effect does not re-run for it.
-  const handleChange = useCallback(
-    (document: CanvasDocument, issues: CanvasIssue[]) => {
-      setPending({ document, issues })
-      setSaveError(null)
-    },
-    [],
-  )
-
-  async function handleSave() {
-    if (pending === null) return
-    const sent = pending
-    setSaving(true)
-    setSaveError(null)
-    try {
-      const saved = await putCanvas(sessionId, version, sent.document)
-      setVersion(saved)
-      // Edits made while the request ran stay pending.
-      setPending((current) => (current === sent ? null : current))
-    } catch (error) {
-      setSaveError(
-        error instanceof ApiError
-          ? error.message
-          : 'The canvas could not be saved.',
-      )
-    } finally {
-      setSaving(false)
-    }
   }
+  if (snapshot.status === 'retrying') {
+    return (
+      <p className="hint">
+        The canvas could not be saved. Trying again automatically.
+      </p>
+    )
+  }
+  if (problem?.kind === 'local') {
+    return <p className="hint">{problemCount(problem.count)}</p>
+  }
+  if (problem?.kind === 'server') {
+    return (
+      <div className="error canvas-banner" role="alert">
+        <p>
+          The server refused the canvas. Fix the marked problems; it saves again
+          after your next edit.
+        </p>
+        <ul className="field-issues">
+          {problem.issues.map((issue, index) => (
+            <li key={`${String(index)}:${issue.code}`}>{issueLine(issue)}</li>
+          ))}
+        </ul>
+      </div>
+    )
+  }
+  if (problem?.kind === 'too_large') {
+    return (
+      <div className="error canvas-banner" role="alert">
+        <p>
+          The canvas is too large to save. Remove something; it saves again
+          after your next edit.
+        </p>
+      </div>
+    )
+  }
+  if (problem?.kind === 'rejected') {
+    return (
+      <div className="error canvas-banner" role="alert">
+        <p>The canvas could not be saved: {problem.message}</p>
+      </div>
+    )
+  }
+  return null
+}
+
+export default function CanvasPanel({ autosave, readOnly }: Props) {
+  const { load, snapshot } = autosave
+  // 409 `session_completed` on a save locks the editor even before the chat
+  // learns that the session ended.
+  const locked = readOnly || snapshot?.completed === true
 
   let body
-  if (load.kind === 'loading') {
+  if (load.kind === 'idle' || load.kind === 'loading') {
     body = <p>Loading the canvas…</p>
   } else if (load.kind === 'failed') {
     body = (
       <div className="error" role="alert">
         <p>The canvas could not be loaded.</p>
-        <button
-          type="button"
-          onClick={() => {
-            setLoad({ kind: 'loading' })
-            setAttempt((n) => n + 1)
-          }}
-        >
+        <button type="button" onClick={autosave.retryLoad}>
           Load the canvas again
         </button>
       </div>
@@ -117,51 +150,43 @@ export default function CanvasPanel({ sessionId, readOnly }: Props) {
   } else {
     body = (
       <CanvasEditor
-        // A new session (or a reload) mounts a fresh editor: it reads
-        // `initial` only when it mounts.
-        key={`${sessionId}:${String(attempt)}`}
+        // A new key mounts a fresh editor: it reads `initial` only when it
+        // mounts (a reload, or "Load latest").
+        key={load.editorKey}
         initial={load.initial}
-        readOnly={readOnly}
-        onChange={handleChange}
+        readOnly={locked}
+        serverIssues={
+          snapshot?.problem?.kind === 'server'
+            ? snapshot.problem.issues
+            : NO_ISSUES
+        }
+        onChange={autosave.edit}
       />
     )
   }
 
-  const problems = pending?.issues.length ?? 0
   return (
     <section className="canvas-panel" aria-label="Design canvas">
       <div className="canvas-header">
         <h2>Design</h2>
         {load.kind === 'ready' &&
-          (readOnly ? (
+          snapshot !== null &&
+          (locked ? (
             <p className="hint">
               The interview has ended: the canvas is read-only.
             </p>
           ) : (
-            <div className="canvas-save">
-              <p className="hint" role="status">
-                {saving
-                  ? 'Saving…'
-                  : pending === null
-                    ? 'All changes saved.'
-                    : problems > 0
-                      ? problemCount(problems)
-                      : 'Unsaved changes.'}
-              </p>
-              <button
-                type="button"
-                disabled={saving || pending === null || problems > 0}
-                onClick={() => void handleSave()}
-              >
-                Save
-              </button>
-            </div>
+            <p
+              className={`canvas-status status-${snapshot.status}`}
+              role="status"
+              data-testid="canvas-status"
+            >
+              {STATUS_TEXT[snapshot.status]}
+            </p>
           ))}
       </div>
-      {saveError !== null && (
-        <div className="error" role="alert">
-          <p>{saveError}</p>
-        </div>
+      {load.kind === 'ready' && snapshot !== null && !locked && (
+        <StatusDetail snapshot={snapshot} autosave={autosave} />
       )}
       {body}
     </section>

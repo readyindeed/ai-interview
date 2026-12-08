@@ -5,6 +5,7 @@ import {
   getProviders,
 } from './api/interview'
 import CanvasPanel from './canvas/CanvasPanel'
+import { useCanvasAutosave } from './canvas/useCanvasAutosave'
 import ChatView from './components/ChatView'
 import DebugTracingSettings from './components/DebugTracingSettings'
 import ProviderSettings from './components/ProviderSettings'
@@ -50,6 +51,10 @@ export default function App() {
   >(null)
   const canvasEditable =
     sessionStatus === 'active' || sessionStatus === 'paused'
+  // The canvas draft of the open session: loaded, autosaved and flushed
+  // before each turn (M04 D9, D10). It lives here because both the canvas
+  // panel and the chat's composer use it.
+  const canvas = useCanvasAutosave(view.kind === 'chat' ? view.sessionId : null)
 
   const loadProviders = useCallback(() => {
     getProviders().then(
@@ -119,11 +124,11 @@ export default function App() {
                 setShowSettings(true)
               }}
               onStatusChange={setSessionStatus}
+              flushCanvas={canvas.flush}
+              canvasBlockReason={canvas.blockReason}
+              onCanvasOutOfSync={canvas.markOutOfSync}
             />
-            <CanvasPanel
-              sessionId={view.sessionId}
-              readOnly={!canvasEditable}
-            />
+            <CanvasPanel autosave={canvas} readOnly={!canvasEditable} />
           </div>
         </>
       )}
