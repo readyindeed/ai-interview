@@ -4,7 +4,7 @@ A local-first, open-source system design interview simulator. It runs on your ow
 
 ## Status
 
-**Milestone M00 (project foundation): implementation complete, human acceptance pending. There are no AI features yet.** The app starts, serves a status page and checks that the API and the database work. Interviews, providers, canvas and reports arrive in later milestones (see the [roadmap](docs/development/ROADMAP.md)).
+**Work in progress.** The milestones are built one after another; each [milestone document](docs/development/milestones/) records what was built and its human review status. Reports and voice arrive in later milestones (see the [roadmap](docs/development/ROADMAP.md)).
 
 ## Prerequisites
 
@@ -188,6 +188,16 @@ curl http://127.0.0.1:8000/api/ready    # 200 {"status":"ready"} or 503 {"status
 - **The status page shows "Database: Unavailable".** Read the reason in the app log: `docker compose logs app | grep readiness_failed`. The `reason` is one of `db_unreachable`, `db_timeout` or `migration_pending`. For `migration_pending`, check `docker compose logs migrate`.
 - **Windows: Prettier fails on files you did not touch, bash scripts fail with `$'\r'`, or `git status` lists many files while `git diff` is empty.** Your clone predates `.gitattributes` and still has CRLF line endings. Check with `git ls-files --eol | grep -E 'w/(crlf|mixed)'`. To fix it, first commit or stash your work (the next command discards uncommitted changes to tracked files), then run `git rm --cached -r -q . && git reset --hard`.
 - **`scripts/<name>.sh: Permission denied`.** Run it as `bash scripts/<name>.sh`. Scripts added from Windows need `git add --chmod=+x`; `tests/unit/test_script_modes.py` checks this.
+
+## Design canvas
+
+During an interview you draw your design on a canvas next to the chat:
+
+- **Only you edit it.** The AI can read and discuss your design, but it cannot change it.
+- **It saves automatically to the local database**, about a second after you stop editing. Saving never calls a model and never sends the canvas anywhere else.
+- **It reaches the model only when you send a message.** The canvas is then frozen for that turn and sent as a short text block of components, connections, labels and notes. Positions, sizes, zoom and screenshots are never sent. In the early phases the model sees only the number of components and connections.
+
+The details are in the [canvas module specification](docs/development/modules/canvas.md).
 
 ## Security and privacy
 
