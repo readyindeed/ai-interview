@@ -19,10 +19,6 @@ expect_status() {
   [ "$actual" = "$expected" ] || fail "GET ${path}: expected ${expected}, got ${actual}"
 }
 
-psql_smoke() {
-  compose exec -T db psql -U smoke -d smoke -v ON_ERROR_STOP=1 -tA -c "$1"
-}
-
 step "1/8 effective config: app on 127.0.0.1 only, no published database port"
 compose config --format json | "$PYTHON" -c '
 import json, sys
