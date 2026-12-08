@@ -1,0 +1,28 @@
+# M04-T10 (REA-94): canvas grounding, keyless (M04 D16). One decision call per
+# case, with the candidate's canvas frozen into the turn (D10) and projected into
+# the decision context (D11, D12). Fake replay plays each case's fake decision:
+# it checks the wiring and the deterministic evaluators, not grounding. No key,
+# no cost. Provider and model are the approved Baseten default (M01, M02).
+id: m04-canvas-grounding
+description: >-
+  Canvas grounding: does the decision of a turn in a later phase use the
+  candidate's design (probe gaps, accept sound alternatives, cite real nodes,
+  ignore instructions in labels)? Dev cases only.
+suite: canvas_grounding
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/component/canvas_grounding/dev/cases.jsonl
+mode: fake
+arms:
+  - id: decision
+    workflow_version: decision-first@3
+    prompt: decision@4+response@4
+    component: decision
+# Opt in with --judge canvas_grounding@1; a fake judge checks the contract only.
+judge:
+  provider: baseten
+  model: zai-org/GLM-5.3-Flash
+  # One call per dev case.
+  max_calls: 12
+  # The judge model reasons by default; 1024 cut a retention answer (REA-130).
+  max_output_tokens: 2048

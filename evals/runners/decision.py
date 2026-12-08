@@ -94,7 +94,7 @@ from app.llm.gateway import (
     load_fake_script,
 )
 from app.settings.credentials import CredentialStore
-from evals.dataset import FIXTURES_DIR, DecisionCase
+from evals.dataset import FIXTURES_DIR, DecisionCase, PhaseCase
 from evals.experiment import Arm
 from evals.runners.baseline import CallRecord, read_calls
 from evals.runners.full_history import FullHistoryAssembler, prepare_full_history_decision
@@ -146,9 +146,7 @@ class DecisionRun:
         )
 
 
-def case_guard_state(
-    case: DecisionCase, *, history_ids: Sequence[str], current_id: str
-) -> GuardState:
+def case_guard_state(case: PhaseCase, *, history_ids: Sequence[str], current_id: str) -> GuardState:
     """The guard's view of a case's session, without a database (dataset tests)."""
     return GuardState(
         current_phase=Phase(case.phase),
@@ -174,10 +172,14 @@ async def seed_case(
     credentials: CredentialStore,
     catalog: ScenarioCatalog,
     provider: str,
-    case: DecisionCase,
+    case: PhaseCase,
     workflow_version: str,
 ) -> SeededCase:
-    """A session in the case's phase, with its history and state (module docstring)."""
+    """A session in the case's phase, with its history and state (module docstring).
+
+    Any ``PhaseCase``: the canvas grounding runner seeds its cases the same way
+    (``evals/runners/grounding.py``, REA-94).
+    """
     session = await service.create_session(
         sessionmaker,
         catalog=catalog,
