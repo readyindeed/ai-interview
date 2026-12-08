@@ -110,15 +110,48 @@ beforeAll(() => {
 
 // The session id lives in the URL hash (no router, M00 D4), so reloading the
 // page returns to the same chat instead of the setup view (REA-86 review).
+/** A turn stream that completes at once (M01 D8 envelope). */
+function completedTurn(): Response {
+  const block = (type: string, seq: number, data: unknown) =>
+    `event: ${type}\ndata: ${JSON.stringify({ type, seq, turn_id: 't2', data })}\n\n`
+  return new Response(
+    block('turn_started', 1, { session_id: SESSION, attempt: 1 }) +
+      block('turn_completed', 2, { assistant_message_id: 'm2' }),
+    { headers: { 'Content-Type': 'text/event-stream' } },
+  )
+}
+
 describe('App', () => {
   const fetchMock = vi.fn<typeof fetch>()
   let sessionState: typeof SESSION_STATE
+  // The canvas PUTs and turn POSTs the page sent, in order.
+  let writes: { method: string; url: string; body: unknown }[]
+  let canvasVersion: number
 
   beforeEach(() => {
     sessionState = SESSION_STATE
+    writes = []
+    canvasVersion = CANVAS.version
     vi.stubGlobal('fetch', fetchMock)
     fetchMock.mockImplementation((input, init) => {
       const url = input as string
+      if (init?.method === 'PUT' && url === `/api/sessions/${SESSION}/canvas`) {
+        writes.push({
+          method: 'PUT',
+          url,
+          body: JSON.parse(init.body as string),
+        })
+        canvasVersion += 1
+        return Promise.resolve(jsonResponse({ version: canvasVersion }))
+      }
+      if (init?.method === 'POST' && url === `/api/sessions/${SESSION}/turns`) {
+        writes.push({
+          method: 'POST',
+          url,
+          body: JSON.parse(init.body as string),
+        })
+        return Promise.resolve(completedTurn())
+      }
       if (init?.method === 'POST' && url === '/api/sessions') {
         return Promise.resolve(jsonResponse({ id: SESSION }, 201))
       }
@@ -190,6 +223,60 @@ describe('App', () => {
     expect(
       await within(canvas).findByRole('group', { name: 'Add component' }),
     ).toBeDefined()
+  })
+
+  it('saves the canvas before a turn and sends the saved version (M04 D10)', async () => {
+    window.location.hash = `#/session/${SESSION}`
+    render(<App />)
+    const canvas = await screen.findByRole('region', { name: 'Design canvas' })
+    fireEvent.click(await within(canvas).findByTestId('rf__node-n1'))
+    fireEvent.change(
+      within(
+        within(canvas).getByRole('complementary', { name: 'Inspector' }),
+      ).getByRole('textbox', { name: 'Label' }),
+      { target: { value: 'Web app' } },
+    )
+    expect(within(canvas).getByTestId('canvas-status').textContent).toBe(
+      'Unsaved',
+    )
+
+    // Send at once, long before the 1000 ms autosave debounce.
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your message' }), {
+      target: { value: 'Here is my design' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+    await waitFor(() => {
+      expect(writes.map((w) => w.method)).toEqual(['PUT', 'POST'])
+    })
+    const [put, post] = writes
+    expect(
+      (put.body as { semantic_graph: { nodes: { label: string }[] } })
+        .semantic_graph.nodes[0].label,
+    ).toBe('Web app')
+    // The turn carries exactly the version the flush saved.
+    expect(post.body).toMatchObject({
+      content: 'Here is my design',
+      canvas_version: 3,
+    })
+    expect(within(canvas).getByTestId('canvas-status').textContent).toBe(
+      'Saved',
+    )
+  })
+
+  it('sends the loaded version when the canvas has no unsaved change', async () => {
+    window.location.hash = `#/session/${SESSION}`
+    render(<App />)
+    const canvas = await screen.findByRole('region', { name: 'Design canvas' })
+    await within(canvas).findByTestId('canvas-status')
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your message' }), {
+      target: { value: 'Hello' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(writes.map((w) => w.method)).toEqual(['POST'])
+    })
+    expect(writes[0].body).toMatchObject({ canvas_version: 2 })
   })
 
   it('shows the canvas read-only once the session is completed', async () => {

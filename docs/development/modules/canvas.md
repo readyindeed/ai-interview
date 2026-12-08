@@ -286,19 +286,54 @@ selected), `Inspector` (node label, description, up to 8 attributes; edge kind a
 `icons/` (hand-written SVG, no icon package), `ids.ts` (D3), `model.ts` (React Flow ↔
 `{semantic_graph, layout}`; never the viewport or React Flow's own fields such as `selected`,
 `dragging` or `measured`), `validation.ts` (client-side mirror of D5; the server stays the
-authority) and `api.ts` (`getCanvas`, `putCanvas` with `If-Match`). `CanvasPanel` loads the draft
-and, until T06, saves only through an explicit "Save" button. A new connection is a
-`sync_request` edge; self-loops and duplicate `(source, target, kind)` connections are refused,
-and a duplicate made by changing the kind in the Inspector blocks saving. Labels render as React
-text only. The canvas sits next to the chat and is read-only unless the session is active or
-paused: no palette, no Save, no Inspector inputs, no keyboard delete, and the node handles stay
+authority) and `api.ts` (`getCanvas`, `putCanvas` with `If-Match`). `CanvasPanel` shows the
+editor, the save status and the banners; loading and saving belong to the autosave hook (below). A
+new connection is a `sync_request` edge; self-loops and duplicate `(source, target, kind)`
+connections are refused, and a duplicate made by changing the kind in the Inspector blocks saving.
+Labels render as React text only. The canvas sits next to the chat and is read-only unless the
+session is active or paused: no palette, no save status, no Inspector inputs, no keyboard delete, and the node handles stay
 (React Flow anchors edges to them) but are hidden and not connectable. The editor applies a graph
 only from `GET /canvas`. Never render a `<style>` element in the editor (T02 spike); the browser
 test `frontend/e2e/canvas.spec.ts` asserts zero CSP violations against the production stack.
 
-**Autosave (D9, T06).** 1000 ms trailing debounce, 5000 ms max wait, one request in flight, flush
-before a turn submit, best-effort `keepalive` on `pagehide`, and the status set Saved, Saving,
-Unsaved, Retrying, Conflict, Invalid.
+**Autosave (D9, T06, REA-60).** `frontend/src/canvas/autosave.ts` holds the rules in a plain
+class, `CanvasSaver` (tested with fake timers); `useCanvasAutosave.ts` connects it to React and the
+browser. The hook is called in `App`, so the canvas panel and the chat's composer share it.
+
+* **Timing.** 1000 ms trailing debounce, 5000 ms max wait counted from the first unsaved edit. The
+  editor reports a node position only when the drag stops, so a drag is one save.
+* **Single flight.** At most one request at a time. Edits made meanwhile wait and go out in one
+  follow-up PUT with the version the previous PUT returned. A newer edit never aborts a request in
+  flight; unmounting does (`AbortController`).
+* **Status.** Saved, Saving, Unsaved, Retrying, Conflict, Invalid.
+* **Errors.** Network failure, timeout, garbled answer or 5xx: retry after 2, 4, 8, 16 s, then every
+  30 s (Retrying). 412: pause; the banner offers "Load latest" (GET, a fresh editor on the server
+  draft) and "Overwrite" (PUT the local canvas with the version from the 412's `ETag`). 422: keep
+  the local canvas, map each `error.details` path to the node or edge ID of the sent document, mark
+  that element and show the fixed message for its code in the Inspector; nothing is sent until the
+  next edit. 413 and other refusals: a message, nothing sent until the next edit. 409
+  `session_completed`: the editor turns read-only and autosave stops. Client-side problems
+  (`validation.ts`) are Invalid too: nothing is sent while they exist.
+* **Own write after a lost answer** (approved on REA-60). A PUT that timed out may still have been
+  written; the next PUT then gets 412 for our own write. After a lost answer or a `keepalive` save,
+  a 412 first reads the draft. If it equals (key order ignored) a document whose write was
+  uncertain, its version is adopted silently; otherwise it is a conflict.
+* **Flush before a turn (D10).** The composer calls `flush()`: it saves now (skipping the debounce,
+  and while Retrying, skipping the backoff wait) and resolves the saved version, which the turn
+  sends as `canvas_version`. It rejects with a `FlushError` in conflict, while Invalid, after
+  completion, when the canvas is not loaded, or when the attempt fails; the message is then not
+  sent and the reason is shown. While the canvas is loading, failed to load, in conflict or
+  Invalid, Send is disabled with the reason. A message sent again after an unknown outcome is
+  flushed again. A retry of a stored turn does not flush: the turn keeps its frozen revision.
+* **`canvas_out_of_sync` on submit.** One flush and one resubmit with the same `client_turn_id`.
+  If the resubmit is out of sync too, the chat shows the error and the canvas opens the conflict
+  banner with the version from the 409's `ETag` (approved on REA-60).
+* **Leaving the page.** On `pagehide`, and when the hook's saver is disposed (session change,
+  unmount), unsaved work is sent with `fetch(..., {keepalive: true})` if the UTF-8 body is at most
+  60 KiB. Best effort; nobody reads the answer.
+* **Privacy and scope.** Canvas content stays in memory: no `localStorage`, `sessionStorage` or
+  IndexedDB (a Vitest spy test). The hook calls only the `/canvas` routes; saving never triggers
+  inference. No offline storage and no live sync between tabs.
 
 ## 8. Turn snapshot, projection, context and evidence (D10–D13)
 

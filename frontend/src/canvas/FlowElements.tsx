@@ -16,17 +16,20 @@ import {
 } from '@xyflow/react'
 import { NODE_ICONS } from './icons'
 import type { ComponentNode, ConnectionEdge } from './model'
-import { ReadOnlyContext } from './readOnlyContext'
+import { IssueIdsContext, ReadOnlyContext } from './readOnlyContext'
 
-export function ComponentNodeView({ data }: NodeProps<ComponentNode>) {
+export function ComponentNodeView({ id, data }: NodeProps<ComponentNode>) {
   const readOnly = useContext(ReadOnlyContext)
+  const refused = useContext(IssueIdsContext).has(id)
   const NodeIcon = NODE_ICONS[data.type]
   // One unnamed target handle on the left and one unnamed source handle on
   // the right. Read-only nodes keep them, hidden and not connectable: React
   // Flow anchors edges to handles and draws no edge without them.
   const handleClass = readOnly ? 'handle-hidden' : undefined
   return (
-    <div className={`component-node component-${data.type}`}>
+    <div
+      className={`component-node component-${data.type}${refused ? ' has-issue' : ''}`}
+    >
       <Handle
         type="target"
         position={Position.Left}
@@ -46,6 +49,7 @@ export function ComponentNodeView({ data }: NodeProps<ComponentNode>) {
 }
 
 export function ConnectionEdgeView({
+  id,
   data,
   sourceX,
   sourceY,
@@ -65,9 +69,14 @@ export function ConnectionEdgeView({
   })
   const kind = data?.kind ?? 'sync_request'
   const label = data?.label ?? ''
+  const refused = useContext(IssueIdsContext).has(id)
   return (
     <>
-      <BaseEdge path={path} markerEnd={markerEnd} className={`edge-${kind}`} />
+      <BaseEdge
+        path={path}
+        markerEnd={markerEnd}
+        className={`edge-${kind}${refused ? ' has-issue' : ''}`}
+      />
       {label !== '' && (
         <EdgeLabelRenderer>
           {/* Display only (edited in the Inspector), and it lets clicks pass

@@ -130,7 +130,7 @@ test('the listener catches an inline <style> and a style attribute', async ({
     .toEqual(['style-src-attr', 'style-src-elem'])
 })
 
-test('canvas editing causes no CSP violation, saves and survives a reload', async ({
+test('canvas editing causes no CSP violation, autosaves and survives a reload', async ({
   page,
   baseURL,
 }) => {
@@ -208,9 +208,13 @@ test('canvas editing causes no CSP violation, saves and survives a reload', asyn
   await page.keyboard.press('Delete')
   await expect(n3).toHaveCount(0)
 
-  // Save, then reload: graph and positions come back from the server.
-  await canvas.getByRole('button', { name: 'Save', exact: true }).click()
-  await expect(canvas.getByText('All changes saved.')).toBeVisible()
+  // Autosave (T06), then reload: graph and positions come back from the server.
+  // "Unsaved" lasts at least the 1000 ms debounce, so waiting for it first
+  // makes sure "Saved" is the save of these edits.
+  await expect(canvas.getByTestId('canvas-status')).toHaveText('Unsaved')
+  await expect(canvas.getByTestId('canvas-status')).toHaveText('Saved', {
+    timeout: 10_000,
+  })
   const before = await transformOf(n2)
 
   await page.reload()
@@ -226,6 +230,56 @@ test('canvas editing causes no CSP violation, saves and survives a reload', asyn
   await page.keyboard.press('Delete')
   await expect(n1).toHaveCount(0)
   await expect(edge).toHaveCount(0)
+
+  expect(await settledViolations(page, recorder)).toEqual([])
+  expect(recorder.pageErrors).toEqual([])
+  expect(recorder.consoleErrors).toEqual([])
+  expect(recorder.foreign).toEqual([])
+})
+
+test('a node drag saves nothing while it runs and once when it stops (M04 D9)', async ({
+  page,
+  baseURL,
+}) => {
+  test.setTimeout(60_000)
+  if (!baseURL) throw new Error('baseURL is not configured')
+  const recorder = await record(page, baseURL)
+  const canvas = await startSession(page)
+  const status = canvas.getByTestId('canvas-status')
+  await canvas
+    .getByRole('group', { name: 'Add component' })
+    .getByRole('button', { name: 'Service', exact: true })
+    .click()
+  const n1 = canvas.getByTestId('rf__node-n1')
+  await expect(n1).toBeVisible()
+  await expect(status).toHaveText('Unsaved')
+  await expect(status).toHaveText('Saved', { timeout: 10_000 })
+
+  const puts: string[] = []
+  page.on('request', (request) => {
+    if (request.method() === 'PUT' && request.url().endsWith('/canvas')) {
+      puts.push(request.url())
+    }
+  })
+
+  // A slow drag: longer than the 1000 ms debounce, but no save while the
+  // mouse button is down.
+  const from = await center(n1)
+  await page.mouse.move(from.x, from.y)
+  await page.mouse.down()
+  for (let step = 1; step <= 6; step += 1) {
+    await page.mouse.move(from.x + step * 20, from.y + step * 10, { steps: 3 })
+    await page.waitForTimeout(300)
+  }
+  expect(puts).toEqual([])
+  await page.mouse.up()
+
+  await expect(status).toHaveText('Unsaved')
+  await expect(status).toHaveText('Saved', { timeout: 10_000 })
+  expect(puts).toHaveLength(1)
+  // Nothing more after the save.
+  await page.waitForTimeout(1500)
+  expect(puts).toHaveLength(1)
 
   expect(await settledViolations(page, recorder)).toEqual([])
   expect(recorder.pageErrors).toEqual([])

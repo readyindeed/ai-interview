@@ -54,6 +54,11 @@ const MESSAGES: Record<string, string> = {
   too_many_edges: `At most ${String(MAX_EDGES)} connections.`,
 }
 
+/** The fixed text for an issue code, or `null` for a code this client does not know. */
+export function issueMessage(code: string): string | null {
+  return Object.hasOwn(MESSAGES, code) ? MESSAGES[code] : null
+}
+
 /** Length as the server counts it (code points after NFC). */
 export function textLength(value: string): number {
   // `Array.from` splits a string by code point, which is what the server

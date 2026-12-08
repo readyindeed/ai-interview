@@ -10,9 +10,11 @@
 // * every change to the saved content is reported through `onChange`, with
 //   the client-side issues (validation.ts).
 //
-// It makes no network call: loading and saving belong to the caller
-// (CanvasPanel now, the autosave hook in T06). Only the candidate edits the
-// graph; the editor applies no graph from anywhere but its `initial` prop.
+// It makes no network call: loading and saving belong to the autosave hook
+// (useCanvasAutosave.ts). Only the candidate edits the graph; the editor
+// applies no graph from anywhere but its `initial` prop. `serverIssues` (a
+// refused save, 422) are only shown, next to the fields and as marked nodes
+// and edges; they are not reported back through `onChange`.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
@@ -43,7 +45,7 @@ import {
   toCanvas,
 } from './model'
 import Palette from './Palette'
-import { ReadOnlyContext } from './readOnlyContext'
+import { IssueIdsContext, ReadOnlyContext } from './readOnlyContext'
 import {
   type CanvasIssue,
   checkCanvas,
@@ -55,6 +57,8 @@ interface Props {
   /** The loaded document. Read once, when the editor mounts. */
   initial: CanvasDocument
   readOnly: boolean
+  /** Problems the server found in the last save (422), shown with the local ones. */
+  serverIssues?: readonly CanvasIssue[]
   /** Called after each change to the saved content, not for selection or zoom. */
   onChange?: (document: CanvasDocument, issues: CanvasIssue[]) => void
 }
@@ -69,6 +73,7 @@ const DELETE_KEYS = ['Backspace', 'Delete']
 const FIT_VIEW_OPTIONS = { maxZoom: 1 }
 // About half a node, so a new node's centre lands at the viewport centre.
 const HALF_NODE = { x: 80, y: 20 }
+const NO_ISSUES: readonly CanvasIssue[] = []
 
 /** The arrow is display only: it is not part of the saved document. */
 function withArrow(edge: ConnectionEdge): ConnectionEdge {
@@ -88,18 +93,35 @@ function isDuplicate(
 }
 
 export default function CanvasEditor(props: Props) {
+  const serverIssues = props.serverIssues ?? NO_ISSUES
+  const refusedIds = useMemo(
+    () =>
+      new Set(
+        serverIssues.flatMap((issue) =>
+          issue.elementId === null ? [] : [issue.elementId],
+        ),
+      ),
+    [serverIssues],
+  )
   // `useReactFlow` (used below for the viewport centre) needs a provider
   // above the component that calls it.
   return (
     <ReactFlowProvider>
       <ReadOnlyContext value={props.readOnly}>
-        <Editor {...props} />
+        <IssueIdsContext value={refusedIds}>
+          <Editor {...props} serverIssues={serverIssues} />
+        </IssueIdsContext>
       </ReadOnlyContext>
     </ReactFlowProvider>
   )
 }
 
-function Editor({ initial, readOnly, onChange }: Props) {
+function Editor({
+  initial,
+  readOnly,
+  serverIssues = NO_ISSUES,
+  onChange,
+}: Props) {
   // A function initialiser runs on the first render only, so `initial` is
   // converted (and read) once, when the editor mounts.
   const [loaded] = useState(() => fromCanvas(initial))
@@ -243,9 +265,21 @@ function Editor({ initial, readOnly, onChange }: Props) {
       ? (edges.find((edge) => edge.selected === true) ?? null)
       : null
   const selectedId = selectedNode?.id ?? selectedEdge?.id ?? null
-  const selectedIssues = issues.filter(
-    (issue) => issue.elementId === selectedId,
-  )
+  // The Inspector and the list below show the local issues and the server's.
+  // A server issue the local checks also found is shown once.
+  const shown = [
+    ...issues,
+    ...serverIssues.filter(
+      (server) =>
+        !issues.some(
+          (local) =>
+            local.elementId === server.elementId &&
+            local.field === server.field &&
+            local.code === server.code,
+        ),
+    ),
+  ]
+  const selectedIssues = shown.filter((issue) => issue.elementId === selectedId)
   const canvasIssues = issues.filter((issue) => issue.elementId === null)
 
   return (

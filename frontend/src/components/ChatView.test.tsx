@@ -14,6 +14,7 @@ import type {
   SessionStateView,
   TurnInfo,
 } from '../api/interview'
+import { FlushError } from '../canvas/autosave'
 import ChatView from './ChatView'
 
 const SESSION = '11111111-1111-4111-8111-111111111111'
@@ -414,6 +415,243 @@ describe('ChatView', () => {
   })
 
   // --- Reconciling with the server (REA-86 review) -------------------------------
+
+  describe('canvas flush before a turn (M04 D9, D10)', () => {
+    function renderWithCanvas(
+      flushCanvas: () => Promise<number>,
+      extra: {
+        canvasBlockReason?: string | null
+        onCanvasOutOfSync?: (version: number | null) => void
+      } = {},
+    ) {
+      render(
+        <ChatView
+          sessionId={SESSION}
+          onConfigureKey={() => undefined}
+          pollDelayMs={5}
+          flushCanvas={flushCanvas}
+          {...extra}
+        />,
+      )
+    }
+
+    async function type(text: string) {
+      const box = await screen.findByRole('textbox', { name: 'Your message' })
+      fireEvent.change(box, { target: { value: text } })
+    }
+
+    function bodyOf(index: number) {
+      return JSON.parse(posts[index].init?.body as string) as {
+        client_turn_id: string
+        content: string
+        canvas_version?: number
+      }
+    }
+
+    function outOfSync() {
+      return jsonResponse(
+        {
+          error: {
+            code: 'canvas_out_of_sync',
+            message:
+              'The canvas changed since it was last saved. Save it and submit again.',
+          },
+        },
+        409,
+      )
+    }
+
+    function withEtag(response: Response, version: number): Response {
+      response.headers.set('ETag', `"${String(version)}"`)
+      return response
+    }
+
+    it('flushes first and sends the saved version as canvas_version', async () => {
+      const flushCanvas = vi.fn(() => Promise.resolve(7))
+      renderWithCanvas(flushCanvas)
+      await type('Hello')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => {
+        expect(posts).toHaveLength(1)
+      })
+      expect(bodyOf(0)).toMatchObject({ content: 'Hello', canvas_version: 7 })
+      // The flush ran before the turn request.
+      const postCall = fetchMock.mock.calls.findIndex(
+        ([, init]) => init?.method === 'POST',
+      )
+      expect(flushCanvas.mock.invocationCallOrder[0]).toBeLessThan(
+        fetchMock.mock.invocationCallOrder[postCall],
+      )
+    })
+
+    it('waits for a slow flush before it sends', async () => {
+      let finish!: (version: number) => void
+      const flushCanvas = vi.fn(
+        () =>
+          new Promise<number>((resolve) => {
+            finish = resolve
+          }),
+      )
+      renderWithCanvas(flushCanvas)
+      await type('Hello')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      expect(await screen.findByText('Saving the canvas…')).toBeDefined()
+      expect(posts).toHaveLength(0)
+      act(() => {
+        finish(4)
+      })
+      await waitFor(() => {
+        expect(posts).toHaveLength(1)
+      })
+      expect(bodyOf(0).canvas_version).toBe(4)
+    })
+
+    it('does not send when the flush fails, and says why', async () => {
+      const flushCanvas = vi.fn(() =>
+        Promise.reject(new FlushError('unavailable')),
+      )
+      renderWithCanvas(flushCanvas)
+      await type('Hello')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      expect((await screen.findByRole('alert')).textContent).toContain(
+        'The canvas could not be saved.',
+      )
+      expect(posts).toHaveLength(0)
+      expect(
+        screen.getByRole<HTMLTextAreaElement>('textbox', {
+          name: 'Your message',
+        }).value,
+      ).toBe('Hello')
+    })
+
+    it('keeps Send disabled with the reason while the canvas blocks it', async () => {
+      const flushCanvas = vi.fn(() => Promise.resolve(1))
+      renderWithCanvas(flushCanvas, {
+        canvasBlockReason: 'Fix the problems on the canvas before you send.',
+      })
+      await type('Hello')
+      expect(
+        screen.getByRole<HTMLButtonElement>('button', { name: 'Send' })
+          .disabled,
+      ).toBe(true)
+      expect(
+        screen.getByText('Fix the problems on the canvas before you send.'),
+      ).toBeDefined()
+      expect(flushCanvas).not.toHaveBeenCalled()
+    })
+
+    it('on canvas_out_of_sync flushes once and resubmits with the same client_turn_id', async () => {
+      const flushCanvas = vi
+        .fn<() => Promise<number>>()
+        .mockResolvedValueOnce(7)
+        .mockResolvedValueOnce(8)
+      const onCanvasOutOfSync = vi.fn()
+      renderWithCanvas(flushCanvas, { onCanvasOutOfSync })
+      postAnswers = [withEtag(outOfSync(), 8)]
+      await type('Hello')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      await waitFor(() => {
+        expect(posts).toHaveLength(2)
+      })
+      expect(flushCanvas).toHaveBeenCalledTimes(2)
+      expect(bodyOf(1)).toEqual({
+        client_turn_id: bodyOf(0).client_turn_id,
+        content: 'Hello',
+        canvas_version: 8,
+      })
+      expect(onCanvasOutOfSync).not.toHaveBeenCalled()
+      // The resubmit streams normally.
+      await waitFor(() => {
+        expect(streams).toHaveLength(1)
+      })
+    })
+
+    it('gives up after the resubmit is out of sync too, and opens the canvas conflict', async () => {
+      const flushCanvas = vi.fn(() => Promise.resolve(7))
+      const onCanvasOutOfSync = vi.fn()
+      renderWithCanvas(flushCanvas, { onCanvasOutOfSync })
+      postAnswers = [withEtag(outOfSync(), 9), withEtag(outOfSync(), 9)]
+      await type('Hello')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      expect((await screen.findByRole('alert')).textContent).toContain(
+        'The canvas changed since it was last saved.',
+      )
+      expect(posts).toHaveLength(2)
+      expect(flushCanvas).toHaveBeenCalledTimes(2)
+      expect(onCanvasOutOfSync).toHaveBeenCalledExactlyOnceWith(9)
+    })
+
+    it('stops when the flush before the resubmit fails', async () => {
+      const flushCanvas = vi
+        .fn<() => Promise<number>>()
+        .mockResolvedValueOnce(7)
+        .mockRejectedValueOnce(new FlushError('conflict'))
+      renderWithCanvas(flushCanvas)
+      postAnswers = [withEtag(outOfSync(), 9)]
+      await type('Hello')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+
+      expect((await screen.findByRole('alert')).textContent).toContain(
+        'The canvas was changed somewhere else.',
+      )
+      expect(posts).toHaveLength(1)
+    })
+
+    it('flushes again when an unsent message is sent again', async () => {
+      const flushCanvas = vi
+        .fn<() => Promise<number>>()
+        .mockResolvedValueOnce(7)
+        .mockResolvedValueOnce(8)
+      renderWithCanvas(flushCanvas)
+      dropNextPost = true
+      await type('Hello')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await screen.findByRole('alert')
+
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => {
+        expect(posts).toHaveLength(2)
+      })
+      expect(bodyOf(1)).toEqual({
+        client_turn_id: bodyOf(0).client_turn_id,
+        content: 'Hello',
+        canvas_version: 8,
+      })
+    })
+
+    it('a retry of a stored turn does not flush: it reuses the turn’s canvas', async () => {
+      const flushCanvas = vi.fn(() => Promise.resolve(7))
+      renderWithCanvas(flushCanvas)
+      await type('Hello')
+      fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+      await waitFor(() => {
+        expect(streams).toHaveLength(1)
+      })
+      session = detail({ turns: [turn('failed')] })
+      act(() => {
+        streams[0].send(
+          block('turn_started', 1, { session_id: SESSION, attempt: 1 }),
+        )
+        streams[0].send(
+          block('error', 2, {
+            code: 'stream_interrupted',
+            message: 'The answer was interrupted. Retry the turn.',
+            retryable: true,
+            user_action: 'retry',
+          }),
+        )
+      })
+      fireEvent.click(await screen.findByRole('button', { name: 'Retry' }))
+      await waitFor(() => {
+        expect(posts).toHaveLength(2)
+      })
+      expect(posts[1].url).toBe(`/api/sessions/${SESSION}/turns/${TURN}/retry`)
+      expect(flushCanvas).toHaveBeenCalledTimes(1)
+    })
+  })
 
   function turn(status: TurnInfo['status'], clientTurnId = 'c'): TurnInfo {
     return {
