@@ -75,8 +75,8 @@ def test_decision_and_response_take_the_canvas_as_p1_and_the_summary_never() -> 
     assert DECISION_POLICY.inputs["candidate_canvas"] is Priority.P1
     assert RESPONSE_POLICY.inputs["candidate_canvas"] is Priority.P1
     assert "candidate_canvas" not in SUMMARY_POLICY.inputs
-    assert DECISION_POLICY.version == "decision-context@3"
-    assert RESPONSE_POLICY.version == "response-context@3"
+    assert DECISION_POLICY.version == "decision-context@4"
+    assert RESPONSE_POLICY.version == "response-context@4"
 
 
 @pytest.mark.parametrize("phase", LATER)

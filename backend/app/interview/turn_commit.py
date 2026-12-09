@@ -16,7 +16,11 @@ transaction, so either all of it is part of the session or none of it is:
 4. compare-and-set ``state_version`` (``service.compare_and_set_version``);
 5. insert the assistant message, mark the turn ``completed`` and store the
    decision record (``turns.decision``);
-6. read the ``SessionStateView`` inside the same transaction.
+6. insert the staged constraint, if any, into ``session_constraints`` with the
+   turn and the phase it was staged in (M05 D10, REA-63). A second activation
+   of the same constraint violates ``UNIQUE(session_id, constraint_id)``: the
+   turn fails with ``state_conflict`` (retryable) and nothing is written;
+7. read the ``SessionStateView`` inside the same transaction.
 
 Any exception in these steps rolls the transaction back; the runner then marks
 the turn ``failed``. The row lock exists only inside this transaction: nothing
@@ -35,6 +39,7 @@ from typing import Any
 
 from pydantic import ValidationError
 from sqlalchemy import func, update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.interview.domain.decision import (
@@ -48,11 +53,14 @@ from app.interview.domain.state import DomainState, SessionStateView
 from app.interview.lifecycle import state_view
 from app.interview.models import Message, PhaseTransition, Turn
 from app.interview.service import (
+    InterviewError,
     Sessionmaker,
     StoredDataError,
     compare_and_set_version,
     lock_running_turn,
 )
+from app.interview.session_constraints import add_activation, is_duplicate_activation
+from app.interview.tools.contracts import StagedEffects
 
 
 @dataclass(frozen=True)
@@ -82,11 +90,13 @@ async def commit_turn(
     reply: str,
     record: TurnDecisionRecord,
     now: datetime,
+    staged: StagedEffects | None = None,
 ) -> CommittedTurn:
     """Commits a completed decision-first turn (see the module docstring).
 
-    Raises ``InterviewError`` with ``turn_not_running`` or ``state_conflict``;
-    any other exception is a bug or a database failure. Nothing is written in
+    ``staged`` is the turn attempt's ``StagedEffects`` (M05 D10). Raises
+    ``InterviewError`` with ``turn_not_running`` or ``state_conflict``; any
+    other exception is a bug or a database failure. Nothing is written in
     either case.
     """
     approved = record.approved
@@ -132,6 +142,8 @@ async def commit_turn(
             )
         )
         await db.flush()
+        if staged is not None and staged.constraint_ids:
+            await _activate(db, session.id, turn.id, phase, staged)
         view = await state_view(db, updated, now)
     return CommittedTurn(
         assistant_message_id=assistant.id,
@@ -139,6 +151,38 @@ async def commit_turn(
         phase_change=change,
         state=view,
     )
+
+
+async def _activate(
+    db: AsyncSession,
+    session_id: uuid.UUID,
+    turn_id: uuid.UUID,
+    phase: Phase,
+    staged: StagedEffects,
+) -> None:
+    """Inserts the staged constraints (at most one, D9) as active (D10, D11).
+
+    ``add_constraint`` is allowed in Deep Dive only (D3), so a constraint staged
+    in any other phase is a bug. The row records the phase the turn started in,
+    also when the same turn advances out of it.
+    """
+    if phase is not Phase.DEEP_DIVE:
+        raise RuntimeError("a constraint was staged outside deep_dive")
+    for constraint_id in staged.constraint_ids:
+        try:
+            await add_activation(
+                db,
+                session_id=session_id,
+                turn_id=turn_id,
+                phase=phase.value,
+                constraint_id=constraint_id,
+            )
+        except IntegrityError as exc:
+            if is_duplicate_activation(exc):
+                # Already active: a concurrent writer or a bug got past the tool's
+                # duplicate_constraint check. Retryable; the retry re-reads state.
+                raise InterviewError("state_conflict") from None
+            raise
 
 
 def _advance(

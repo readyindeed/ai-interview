@@ -41,6 +41,7 @@ from app.interview import service, turn_commit
 from app.interview.domain.decision import TurnDecisionRecord
 from app.interview.events import TurnErrorCode, TurnEvent
 from app.interview.service import BegunTurn, InterviewError, Sessionmaker
+from app.interview.tools.contracts import StagedEffects
 from app.interview.turn_attempt import TurnAttempt
 from app.interview.turn_commit import CommittedTurn
 from app.interview.workflow.context import ContextAssembler
@@ -102,7 +103,9 @@ async def run_turn(
         else None
     )
 
-    async def commit(reply: str, record: TurnDecisionRecord) -> CommittedTurn:
+    async def commit(
+        reply: str, record: TurnDecisionRecord, staged: StagedEffects
+    ) -> CommittedTurn:
         # Compared against the version Tx1 saw (D7); the commit time is read now,
         # after the response, from the same clock as the lifecycle calls.
         return await turn_commit.commit_turn(
@@ -112,6 +115,7 @@ async def run_turn(
             expected_state_version=begun.state_version,
             reply=reply,
             record=record,
+            staged=staged,
             now=clock(),
         )
 

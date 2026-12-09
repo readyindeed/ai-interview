@@ -33,7 +33,7 @@ from evals.runners.grounding import GroundingRun, layout_markers, marker_layout
 
 ARM = Arm(
     id="decision",
-    workflow_version="decision-first@3",
+    workflow_version="decision-first@4",
     prompt=DECISION_FIRST_PROMPT,
     component="decision",
 )
@@ -267,7 +267,7 @@ def test_evaluate_runs_every_check_in_order() -> None:
 def test_the_arm_summary_counts_checks_families_and_canvas_size() -> None:
     meta = {
         "schema_version": 1,
-        "policy_version": "decision-context@3",
+        "policy_version": "decision-context@4",
         "W": 1000,
         "R": 100,
         "m": 0.1,

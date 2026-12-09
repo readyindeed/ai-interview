@@ -15,7 +15,7 @@ what the case evaluates. Then the case's ``candidate_message`` starts a new turn
 **Arms** (``evals.experiment.Arm``):
 
 * ``baseline-single-pass@1``: ``app.interview.baseline.run_turn``, one call.
-* ``decision-first@3``: ``app.interview.workflow.runner.run_turn``, the whole
+* ``decision-first@4``: ``app.interview.workflow.runner.run_turn``, the whole
   turn graph: context (with any phase summary), decision, guard, response,
   commit.
 * ``component: decision``: the decision call alone (same assembler, budgeted

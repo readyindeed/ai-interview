@@ -65,6 +65,7 @@ from app.context.ports import TokenCounter
 from app.interview import service
 from app.interview.context_policy import (
     CANVAS_DEGRADE_ORDER,
+    NOTHING_STAGED,
     canvas_view_for,
     decision_pack,
     response_pack,
@@ -74,6 +75,7 @@ from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import Phase
 from app.interview.phase_summaries import ensure_phase_summaries
 from app.interview.service import Sessionmaker, TurnCanvas
+from app.interview.tools.contracts import StagedEffects
 from app.interview.workflow.context import TurnContext, build_turn_context
 from app.interview.workflow.prompts import prompt_ref_for, render_pack
 from app.llm.contracts import ChatMessage, Correlation, PromptRef
@@ -262,13 +264,19 @@ async def prepare_response(
     *,
     log_context: dict[str, object],
     trace: DebugTraceWriter | None = None,
+    staged: StagedEffects = NOTHING_STAGED,
 ) -> PreparedCall:
-    """The response call for ``approved``: its pack fitted to the budget and rendered."""
+    """The response call for ``approved``: its pack fitted to the budget and rendered.
+
+    ``staged`` is the turn's ``StagedEffects``; a staged constraint is introduced
+    by the reply (M05 D9)."""
     rules_phase, _ = response_phase_for(context.phase, approved)
     detail, events = await _canvas_detail(
         gateway, context, phase=rules_phase, task="response", log_context=log_context
     )
-    pack = response_pack(context, approved, summaries=context.summaries, canvas_detail=detail)
+    pack = response_pack(
+        context, approved, summaries=context.summaries, canvas_detail=detail, staged=staged
+    )
     fitted = await fit_for_gateway(
         pack, gateway=gateway, render=render_pack, log_context=log_context, events=events
     )

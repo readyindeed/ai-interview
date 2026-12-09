@@ -122,7 +122,7 @@ def test_the_policy_is_the_decision_policy_with_the_raw_transcript_instead_of_su
     expected["completed_phase_transcript"] = Priority.P0
     assert dict(FULL_HISTORY_DECISION_POLICY.inputs) == expected
     assert FULL_HISTORY_DECISION_POLICY.task == "decision"
-    assert FULL_HISTORY_DECISION_POLICY.version == "decision-context-full-history@2"
+    assert FULL_HISTORY_DECISION_POLICY.version == "decision-context-full-history@3"
 
 
 # --- The pack ---------------------------------------------------------------------------
@@ -268,6 +268,6 @@ async def test_the_prepared_call_uses_the_runtime_prompt_and_current_phase_evide
     prepared = await prepare_full_history_decision(_gateway(), context, log_context={})
     assert prepared.prompt_ref == prompt_ref_for("decision", phase)
     assert prepared.messages == render_pack(full_history_decision_pack(context))
-    assert prepared.context_meta["policy_version"] == "decision-context-full-history@2"
+    assert prepared.context_meta["policy_version"] == "decision-context-full-history@3"
     # A5: only current-phase candidate messages are coverage evidence, as at runtime.
     assert prepared.evidence_message_ids == frozenset({str(context.candidate_message_id)})

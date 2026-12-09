@@ -372,8 +372,8 @@ async def test_a_retry_sends_the_original_revisions_projection_not_the_newer_dra
         assert 'n1 [service] "Original API"' in system
         assert "Edited API" not in system
     assert decision.context_meta is not None and response.context_meta is not None
-    assert decision.context_meta["policy_version"] == "decision-context@3"
-    assert response.context_meta["policy_version"] == "response-context@3"
+    assert decision.context_meta["policy_version"] == "decision-context@4"
+    assert response.context_meta["policy_version"] == "response-context@4"
 
 
 async def test_a_save_during_a_running_turn_leaves_the_frozen_revision_alone(

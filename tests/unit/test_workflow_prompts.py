@@ -172,7 +172,7 @@ def test_the_decision_prompt_has_the_scenario_the_checklist_and_tagged_messages(
     assert transcript[1].content == "And the ratio?"
     assert "It shortens links." not in text_of(messages)
     # M03 A2: ``<task>@<N>`` from the manifest; the digest pins the phase's files.
-    assert (ref.prompt_id, ref.prompt_version) == ("decision", "decision@4")
+    assert (ref.prompt_id, ref.prompt_version) == ("decision", "decision@5")
     assert ref.prompt_sha256 == _sha("decision", "requirements_clarification")
 
 
@@ -200,7 +200,7 @@ def test_the_response_prompt_never_sees_knowledge_checklist_or_reference_design(
     assert SNAPSHOT.reference_design_markdown.strip().splitlines()[-1] not in text
     assert "`ask_question`" in messages[0].content
     assert "Ask how many redirects there are per new link." in messages[0].content
-    assert (ref.prompt_id, ref.prompt_version) == ("response", "response@4")
+    assert (ref.prompt_id, ref.prompt_version) == ("response", "response@5")
     assert ref.prompt_sha256 == _sha("response", "requirements_clarification")
 
 
@@ -359,6 +359,11 @@ def test_prompt_files_use_only_the_known_template_variables() -> None:
     # M04 D12 (REA-75): the candidate's canvas.
     assert found.pop("decision/decision.v4.md") == decision_vars | earlier | {"candidate_canvas"}
     assert found.pop("response/response.v4.md") == v3_response | {"candidate_canvas"}
+    # M05 D9, D10 (REA-63): active constraints (decision), the staged one (response).
+    v4_decision = decision_vars | earlier | {"candidate_canvas"}
+    assert found.pop("decision/decision.v5.md") == v4_decision | {"active_constraints"}
+    v4_response = v3_response | {"candidate_canvas"}
+    assert found.pop("response/response.v5.md") == v4_response | {"new_constraint"}
     assert found.pop("summary/phase_summary.v1.md") == summary_vars
     assert all(variables == set() for variables in found.values()), found
 

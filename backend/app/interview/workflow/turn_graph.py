@@ -17,12 +17,19 @@
 * ``respond``: the response pack with the approved action, fitted to its
   budget, then one streamed call, task ``response`` (profile Balanced), with no
   ``tools`` argument: it can only say what was approved.
-* ``commit``: hands the reply and the decision record (proposal, approved
-  action, guard adjustments) to ``TurnDeps.commit``, which writes them and every
-  state effect in one transaction (``app.interview.turn_commit``, REA-23). A
-  failure here takes the same path as in any other node.
+* ``commit``: hands the reply, the decision record (proposal, approved
+  action, guard adjustments) and the staged effects to ``TurnDeps.commit``,
+  which writes them and every state effect in one transaction
+  (``app.interview.turn_commit``, REA-23). A failure here takes the same path as
+  in any other node.
 * ``fail``: where a failed decision or guard leaves the graph, before any
   response call. It re-raises the error; the runner reports it.
+
+**Staged effects (M05 D10; REA-63).** ``TurnState.staged`` holds what the turn
+attempt staged: the constraint ``add_constraint`` added (T07's executor sets
+it). ``respond`` passes it to the response pack, so the reply introduces the
+constraint; ``commit`` passes it to the commit. A run that fails or is
+cancelled simply ends, and its state, staged effects included, goes with it.
 
 **No checkpointer, temporary execution.** The graph is compiled once, without a
 checkpointer, and every turn attempt is a fresh run. PostgreSQL holds the
@@ -61,9 +68,11 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
 from app.context.limits import TASK_MAX_OUTPUT_TOKENS
+from app.interview.context_policy import NOTHING_STAGED
 from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.domain.guards import GuardResult, guard
 from app.interview.events import EventSequencer, TurnEvent, UsageUpdated
+from app.interview.tools.contracts import StagedEffects
 from app.interview.turn_commit import CommittedTurn
 from app.interview.workflow.context import ContextAssembler, TurnContext
 from app.interview.workflow.packing import log_ids, prepare_decision, prepare_response
@@ -104,9 +113,9 @@ class TurnDeps:
     events: EventSequencer
     # The ``usage_updated`` events of the calls recorded so far (and forgets them).
     usage_events: Callable[[], list[UsageUpdated]]
-    # Commits the reply and the decision record with every state effect, in one
-    # transaction (``turn_commit.commit_turn``).
-    commit: Callable[[str, TurnDecisionRecord], Awaitable[CommittedTurn]]
+    # Commits the reply, the decision record and the staged effects with every
+    # state effect, in one transaction (``turn_commit.commit_turn``).
+    commit: Callable[[str, TurnDecisionRecord, StagedEffects], Awaitable[CommittedTurn]]
     correlation: Correlation
     now: datetime
     outcome: TurnOutcome
@@ -124,6 +133,8 @@ class TurnState(TypedDict, total=False):
     # Set by ``decide`` or ``guard``; ``fail`` raises it.
     failure: LlmError
     reply: str
+    # M05 D10: what this attempt staged; absent means nothing.
+    staged: StagedEffects
 
 
 async def _assemble_context(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
@@ -198,6 +209,7 @@ async def _respond(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         state["guarded"].approved,
         log_context=log_ids(deps.correlation, deps.attempt),
         trace=deps.trace,
+        staged=state.get("staged", NOTHING_STAGED),
     )
     request = deps.gateway.build_request(
         task="response",
@@ -231,7 +243,8 @@ async def _commit(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
     record = deps.outcome.decided
     if record is None:
         raise RuntimeError("commit reached without a guarded decision")
-    deps.outcome.committed = await deps.commit(state["reply"], record)
+    staged = state.get("staged", NOTHING_STAGED)
+    deps.outcome.committed = await deps.commit(state["reply"], record, staged)
     return {}
 
 

@@ -13,6 +13,11 @@ REA-16 (M02) adds what the structured interview needs, specified in
 * every hint names the one phase it may be given in (M02 D4).
 
 The checklist decides when a phase may end. It is not a scoring rubric.
+
+REA-63 (M05 D9) adds an optional ``constraints:`` list to ``scenario.yaml``:
+predefined events the decision model may introduce in Deep Dive with the
+``add_constraint`` tool. A missing key is an empty list, so the file's schema
+version stays 2.
 """
 
 from typing import Annotated, Any, Literal, Self, get_args
@@ -36,7 +41,7 @@ ContentHash = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]  # sh
 Markdown = Annotated[str, StringConstraints(pattern=r"\S")]
 
 
-def _exact_int(value: Any) -> Any:
+def exact_int(value: Any) -> Any:
     """``Literal[1]`` alone also accepts ``True`` and ``1.0``, which equal 1 in Python."""
     if type(value) is not int:
         raise ValueError("must be an integer")
@@ -44,7 +49,7 @@ def _exact_int(value: Any) -> Any:
 
 
 # Schema versions are compared by value, so only a real int is accepted.
-SchemaVersion2 = Annotated[Literal[2], BeforeValidator(_exact_int)]
+SchemaVersion2 = Annotated[Literal[2], BeforeValidator(exact_int)]
 
 # The phases that have turns, in order (M02 D1). The terminal ``completed``
 # phase has no turns, so content never configures it. T02's ``Phase`` enum is
@@ -125,6 +130,56 @@ class PhaseConfigs(ContentModel):
         return config
 
 
+# M05 D9. The same rule as the tool argument ``app.interview.tools.contracts.ConstraintId``
+# (a test keeps them equal; content does not import the interview module).
+# ``[a-z0-9]``, never ``\w``: that matches non-ASCII characters too.
+CONSTRAINT_ID_PATTERN = r"^[a-z0-9_-]{1,64}$"
+MAX_CONSTRAINT_TITLE_CHARS = 80
+MAX_CONSTRAINT_CANDIDATE_TEXT_CHARS = 600
+MAX_CONSTRAINT_INTERVIEWER_NOTE_CHARS = 400
+
+
+ConstraintTitle = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_CONSTRAINT_TITLE_CHARS),
+]
+ConstraintCandidateText = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=MAX_CONSTRAINT_CANDIDATE_TEXT_CHARS
+    ),
+]
+ConstraintInterviewerNote = Annotated[
+    str,
+    StringConstraints(
+        strip_whitespace=True, min_length=1, max_length=MAX_CONSTRAINT_INTERVIEWER_NOTE_CHARS
+    ),
+]
+
+
+class ScenarioConstraint(ContentModel):
+    """One predefined constraint (M05 D9).
+
+    * ``candidate_text`` is what the interviewer tells the candidate when the
+      constraint is introduced; the response call sees it with the ``title``.
+    * ``interviewer_note`` is for the decision call only, never the response.
+    * ``related_checklist_ids`` name checklist items of this scenario that the
+      constraint probes (checked by ``ScenarioMeta``).
+    """
+
+    id: Annotated[str, StringConstraints(pattern=CONSTRAINT_ID_PATTERN)]
+    title: ConstraintTitle
+    candidate_text: ConstraintCandidateText
+    interviewer_note: ConstraintInterviewerNote
+    related_checklist_ids: Annotated[tuple[Slug, ...], Field(strict=False)] = ()
+
+    @field_validator("related_checklist_ids")
+    @classmethod
+    def _unique_related(cls, ids: tuple[str, ...]) -> tuple[str, ...]:
+        _require_unique_ids(list(ids))
+        return ids
+
+
 class ScenarioMeta(ContentModel):
     """``scenario.yaml``. ``id`` must equal the folder name (checked by the loader)."""
 
@@ -135,6 +190,21 @@ class ScenarioMeta(ContentModel):
     summary: NonEmptyText
     difficulty: Difficulty
     phases: PhaseConfigs
+    # M05 D9: absent means no constraints.
+    constraints: Annotated[tuple[ScenarioConstraint, ...], Field(strict=False)] = ()
+
+    @model_validator(mode="after")
+    def _valid_constraints(self) -> Self:
+        _require_unique_ids([c.id for c in self.constraints])
+        known = {
+            item.id for phase in INTERVIEW_PHASES for item in self.phases.for_phase(phase).checklist
+        }
+        unknown = sorted(
+            {i for c in self.constraints for i in c.related_checklist_ids if i not in known}
+        )
+        if unknown:
+            raise ValueError(f"constraints: unknown checklist ids: {', '.join(unknown)}")
+        return self
 
 
 class RubricCriterion(ContentModel):

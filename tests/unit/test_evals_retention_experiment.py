@@ -24,7 +24,7 @@ LIVE = EXPERIMENTS_DIR / "m03_context_retention_baseten_live.yaml"
 def _arm(arm_id: str, context: str, **extra: Any) -> dict[str, Any]:
     return {
         "id": arm_id,
-        "workflow_version": "decision-first@3",
+        "workflow_version": "decision-first@4",
         "prompt": DECISION_FIRST_PROMPT,
         "component": "decision",
         "context": context,

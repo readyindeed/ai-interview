@@ -17,13 +17,13 @@ mode: live
 pace_seconds: 8
 arms:
   - id: full-history
-    workflow_version: decision-first@3
-    prompt: decision@4+response@4
+    workflow_version: decision-first@4
+    prompt: decision@5+response@5
     component: decision
     context: full_history
   - id: phase-summaries
-    workflow_version: decision-first@3
-    prompt: decision@4+response@4
+    workflow_version: decision-first@4
+    prompt: decision@5+response@5
     component: decision
     context: phase_summaries
 judge:

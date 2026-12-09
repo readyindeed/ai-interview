@@ -6,7 +6,14 @@ import pytest
 from pydantic import ValidationError
 
 from app.content.loader import CONTENT_DIR, Scenario, load_scenario
-from app.content.projection import InterviewProjection, ReportProjection, ScenarioSnapshot
+from app.content.projection import (
+    SNAPSHOT_SCHEMA_VERSION,
+    SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS,
+    InterviewProjection,
+    ReportProjection,
+    ScenarioSnapshot,
+    TurnProjection,
+)
 from tests.content_fixtures import SCENARIO_ID, copy_content, scenario_folder
 
 
@@ -17,7 +24,9 @@ def scenario() -> Scenario:
 
 def test_snapshot_holds_every_file(scenario: Scenario) -> None:
     snapshot = ScenarioSnapshot.from_scenario(scenario)
-    assert snapshot.snapshot_schema_version == 2  # REA-16: phases and hint phases
+    # 2 since REA-16 (phases and hint phases), 3 since REA-63 (constraints).
+    assert snapshot.snapshot_schema_version == SNAPSHOT_SCHEMA_VERSION == 3
+    assert snapshot.scenario.constraints == scenario.meta.constraints != ()
     assert snapshot.scenario == scenario.meta
     assert snapshot.content_hash == scenario.content_hash
     assert snapshot.problem_markdown == scenario.problem_markdown
@@ -45,9 +54,29 @@ def test_snapshot_rejects_unknown_fields_and_versions(scenario: Scenario) -> Non
         ScenarioSnapshot.model_validate({**data, "problem_markdown": "  "})
     # Version 1 (M01, before REA-16) is no longer a valid snapshot: such sessions
     # are refused new turns with session_outdated (tested in the integration suite).
-    for version in (1, 3, True, 2.0, "2"):
+    for version in (1, 4, True, 3.0, "3"):
         with pytest.raises(ValidationError):
             ScenarioSnapshot.model_validate({**data, "snapshot_schema_version": version})
+
+
+def test_a_version_2_snapshot_still_reads_with_no_constraints(scenario: Scenario) -> None:
+    """REA-63 (approved 2026-12-09): a version 2 snapshot, stored before the
+    catalog existed, has no ``constraints`` key. It still validates, and reads as
+    an empty catalog; its sessions keep taking turns."""
+    data = ScenarioSnapshot.from_scenario(scenario).model_dump(mode="json")
+    del data["scenario"]["constraints"]
+    old = ScenarioSnapshot.model_validate({**data, "snapshot_schema_version": 2})
+    assert old.snapshot_schema_version == 2
+    assert old.scenario.constraints == ()
+    assert TurnProjection.from_snapshot(old).constraints == ()
+    assert frozenset({2, 3}) == SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS
+
+
+def test_the_turn_projection_carries_the_constraint_catalog(scenario: Scenario) -> None:
+    projection = TurnProjection.from_snapshot(ScenarioSnapshot.from_scenario(scenario))
+    assert projection.constraints == scenario.meta.constraints
+    assert projection.constraint("regional-outage") is not None
+    assert projection.constraint("no-such-constraint") is None
 
 
 def test_snapshot_is_unchanged_after_a_content_edit(tmp_path: Path) -> None:

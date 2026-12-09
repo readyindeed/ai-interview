@@ -52,9 +52,10 @@ A `ContextPack` is everything one call may see: an ordered tuple of `ContextItem
 Nothing outside the pack reaches the model.
 
 A policy is the list of inputs a task takes, each with its priority. It also has a version
-(`decision-context@3`, `response-context@3`, `summary-context@1`), which `context_meta` records.
-The decision and response policies were at `@2` since REA-125 (M03 A15, below) and are at `@3`
-since REA-75, which adds the candidate's canvas (M04 D12, `docs/development/modules/canvas.md`).
+(`decision-context@4`, `response-context@4`, `summary-context@1`), which `context_meta` records.
+The decision and response policies were at `@2` since REA-125 (M03 A15, below), at `@3` since
+REA-75, which adds the candidate's canvas (M04 D12, `docs/development/modules/canvas.md`), and are at
+`@4` since REA-63, which adds the scenario constraints (M05 D9, D10; interview spec §16).
 
 | Input | Decision | Response | Summary |
 |---|---|---|---|
@@ -68,6 +69,8 @@ since REA-75, which adds the candidate's canvas (M04 D12, `docs/development/modu
 | Raw transcript of the phase being summarized | | | P0 |
 | Approved action, response brief, hint text, response phase (A10) | | P0 | |
 | Candidate's canvas (M04 D12, REA-75): full projection or counts, by phase | P1 | P1 | |
+| Active scenario constraints, with the interviewer note (M05 D10, REA-63) | P0 | | |
+| Constraint staged this turn: title and candidate text only (M05 D9, REA-63) | | P0 | |
 
 Rules:
 
@@ -89,6 +92,10 @@ Rules:
   id="…">`, `<response_brief>`, `<phase_summary phase="…">` and `<structured_facts>`. The summary
   prompt is the exception: `summary@1` puts earlier facts under a heading, escaped but without an
   element (REA-128, minor finding).
+* **Scenario constraints** (REA-63) are authored content from the session's snapshot catalog, so
+  trusted and P0: never compressed away. The decision sees every constraint active at turn start
+  (`active_constraints`, `(none)` without any); a response sees only the one staged in its turn, by
+  title and candidate text (`new_constraint`). The interviewer note never reaches a response.
 * **One session only.** Every query is filtered by `session_id`; there is no cross-session memory.
 
 ## 3. Budget (D8, D9, A3, A7, A14)
@@ -191,8 +198,8 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
 * Every file under `backend/app/prompts/` is in `lock.json`: its sha256 (`\r\n` normalised) and the
   task version it belongs to.
 * `manifest.yaml` maps each task to an integer version and its ordered parts. Current versions:
-  `shared@4`, `decision@4`, `response@4`, `summary@1`, `baseline_response@1` (REA-75: the canvas
-  rule and slot).
+  `shared@4`, `decision@5`, `response@5`, `summary@1`, `baseline_response@1` (REA-75: the canvas
+  rule and slot; REA-63: the constraint slots and the rule for introducing a constraint).
 * A changed file without a version bump fails the check. An invalid manifest stops startup with
   `prompt_manifest_invalid`.
 * Commands: `uv run python -m app.content.prompts` checks; add `--write-lock` after a bump.
@@ -200,7 +207,7 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
   digest covers the joined, stripped template the call used, before variables are filled, so it
   differs per phase (approved for REA-18).
 * The eval judge's prompt (`evals/judges/`) stays outside this root.
-* The workflow version is `decision-first@3`.
+* The workflow version is `decision-first@4` (REA-63).
 
 ## 7. Telemetry (D13, A13)
 

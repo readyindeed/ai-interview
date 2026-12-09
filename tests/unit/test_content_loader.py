@@ -186,8 +186,8 @@ def test_rejects_unsafe_yaml_tags(folder: Path) -> None:
     [
         ("difficulty: easy", "difficulty: extreme", "difficulty"),
         # Anchored on the newline: a bare "version: 1" would match schema_version first.
-        ("\nversion: 2", "\nversion: 0", "version"),
-        ("\nversion: 2", "\nversion: '2'", "version"),
+        ("\nversion: 3", "\nversion: 0", "version"),
+        ("\nversion: 3", "\nversion: '3'", "version"),
         ("title: Design a URL Shortener", "title: '   '", "title"),
     ],
 )
@@ -267,7 +267,7 @@ def test_rejects_subdirectory(folder: Path) -> None:
 
 
 def test_catalog_fails_on_any_invalid_scenario(content_root: Path) -> None:
-    _replace(scenario_folder(content_root) / "scenario.yaml", "\nversion: 2", "\nversion: zero")
+    _replace(scenario_folder(content_root) / "scenario.yaml", "\nversion: 3", "\nversion: zero")
     with pytest.raises(ScenarioContentError, match=rf"{SCENARIO_ID}.*scenario\.yaml: version: "):
         load_catalog(content_root)
 

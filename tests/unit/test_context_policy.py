@@ -36,6 +36,7 @@ from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase
 from app.interview.domain.state import DomainState
 from app.interview.service import TranscriptEntry, TurnInputs
+from app.interview.tools.contracts import StagedEffects
 from app.interview.workflow.context import TurnContext, build_turn_context
 from app.interview.workflow.prompts import decision_prompt, render_pack, response_prompt
 from tests.content_fixtures import SCENARIO_ID
@@ -58,6 +59,8 @@ CURRENT = "Current-phase messages (verbatim)"
 RAW = "Raw transcript of the completed phase"
 APPROVED = "Approved action and evaluation result"
 CANVAS = "Semantic canvas (M04 D12)"
+ACTIVE = "Active scenario constraints (M05 D10)"
+NEW_CONSTRAINT = "Constraint staged this turn: title and candidate text (M05 D9)"
 
 D4: dict[str, tuple[bool, bool, bool]] = {  # (decision, response, summary)
     RULES: (True, True, True),
@@ -70,6 +73,8 @@ D4: dict[str, tuple[bool, bool, bool]] = {  # (decision, response, summary)
     RAW: (False, False, True),
     APPROVED: (False, True, False),
     CANVAS: (True, True, False),
+    ACTIVE: (True, False, False),
+    NEW_CONSTRAINT: (False, True, False),
 }
 
 # Each input kind belongs to exactly one D4 row. The phase progress is part of
@@ -92,6 +97,8 @@ ROW_OF: dict[InputKind, str] = {
     "hint_text": APPROVED,
     "response_phase": APPROVED,
     "candidate_canvas": CANVAS,
+    "active_constraints": ACTIVE,
+    "new_constraint": NEW_CONSTRAINT,
 }
 
 
@@ -123,7 +130,11 @@ def _transcript_up_to(phase: Phase, last: str = "Reads dominate.") -> list[Trans
     return entries
 
 
-def turn_context(phase: Phase, transcript: list[TranscriptEntry] | None = None) -> TurnContext:
+def turn_context(
+    phase: Phase,
+    transcript: list[TranscriptEntry] | None = None,
+    active: tuple[str, ...] = (),
+) -> TurnContext:
     transcript = transcript or _transcript_up_to(phase)
     inputs = TurnInputs(
         session_id=uuid.uuid4(),
@@ -137,6 +148,7 @@ def turn_context(phase: Phase, transcript: list[TranscriptEntry] | None = None) 
         domain_state=DomainState(),
         transcript=transcript,
         evidence_message_ids=frozenset({str(transcript[-1].message_id)}),
+        active_constraint_ids=active,
     )
     return build_turn_context(inputs, now=NOW)
 
@@ -222,8 +234,8 @@ def test_each_policy_declares_exactly_its_d4_column(policy: ContextPolicy, colum
 
 def test_decision_and_response_differ_exactly_as_in_d4() -> None:
     decision, response = _rows(DECISION_POLICY.inputs), _rows(RESPONSE_POLICY.inputs)
-    assert decision - response == {CHECKLIST, KNOWLEDGE}
-    assert response - decision == {APPROVED}
+    assert decision - response == {CHECKLIST, KNOWLEDGE, ACTIVE}
+    assert response - decision == {APPROVED, NEW_CONSTRAINT}
 
 
 @pytest.mark.parametrize("phase", PHASES)
@@ -379,7 +391,7 @@ def test_the_reply_that_opened_the_phase_is_a_current_phase_message(phase: Phase
             (str(_id(4)), "assistant", Priority.P2),
             (str(_id(5)), "user", Priority.P0),
         ], pack.task
-        assert pack.policy_version == f"{pack.task}-context@3"
+        assert pack.policy_version == f"{pack.task}-context@4"
     # It is offered once, as a current-phase message; the rest of the phase
     # before stays a completed-phase message (only the summary takes those).
     offers = turn_offers(ctx)
@@ -649,3 +661,89 @@ def test_before_the_first_summary_the_slots_say_so(task: str) -> None:
     system = render_pack(pack)[0].content
     assert "<structured_facts>\n[]\n</structured_facts>" in system
     assert "Summaries of earlier phases:\n\n(none)" in system
+
+
+# --- Scenario constraints (M05 D9, D10; REA-63) ------------------------------------------
+
+OUTAGE = SCENARIO.constraint("regional-outage")
+SURGE = SCENARIO.constraint("viral-traffic-surge")
+assert OUTAGE is not None and SURGE is not None
+
+
+@pytest.mark.parametrize("phase", PHASES)
+def test_active_constraints_are_a_trusted_p0_decision_item(phase: Phase) -> None:
+    """D10: rendered from the snapshot catalog, never compressed away. The
+    decision sees the whole entry, the interviewer note included."""
+    assert OUTAGE is not None and SURGE is not None
+    none = decision_pack(turn_context(phase)).item("active_constraints")
+    assert (none.content, none.trusted, none.priority) == ("(none)", True, Priority.P0)
+
+    item = decision_pack(turn_context(phase, active=(SURGE.id, OUTAGE.id))).item(
+        "active_constraints"
+    )
+    assert (item.trusted, item.priority, item.role) == (True, Priority.P0, "system")
+    for constraint in (SURGE, OUTAGE):
+        for text in (
+            constraint.id,
+            constraint.title,
+            constraint.candidate_text,
+            constraint.interviewer_note,
+        ):
+            assert text in item.content
+    # Activation order, as read at turn start.
+    assert item.content.index(SURGE.title) < item.content.index(OUTAGE.title)
+
+
+def test_an_active_id_missing_from_the_catalog_is_an_error() -> None:
+    """Nothing is dropped silently: an active row the snapshot cannot explain is
+    stored data out of step with the session, not something to skip."""
+    with pytest.raises(ValueError, match="not in the scenario"):
+        decision_pack(turn_context(Phase.DEEP_DIVE, active=("no-such-constraint",)))
+
+
+@pytest.mark.parametrize("action", ["ask_question", "advance"])
+def test_the_response_gets_the_staged_constraint_without_its_interviewer_note(
+    action: str,
+) -> None:
+    """D9: the reply introduces it from its title and candidate text. The
+    interviewer note never reaches a response prompt, nor do active constraints."""
+    assert OUTAGE is not None and SURGE is not None
+    phase = Phase.DEEP_DIVE
+    ctx = turn_context(phase, active=(SURGE.id,))
+    action_taken = approved() if action == "ask_question" else advance(phase)
+    staged = StagedEffects(constraint_ids=(OUTAGE.id,))
+
+    pack = response_pack(ctx, action_taken, staged=staged)
+    item = pack.item("new_constraint")
+    assert (item.trusted, item.priority) == (True, Priority.P0)
+    assert OUTAGE.title in item.content and OUTAGE.candidate_text in item.content
+    assert "active_constraints" not in pack.sources()
+
+    rendered = "\n".join(m.content for m in render_pack(pack))
+    assert OUTAGE.title in rendered and OUTAGE.candidate_text in rendered
+    for constraint in (OUTAGE, SURGE):
+        assert constraint.interviewer_note not in rendered
+    assert SURGE.candidate_text not in rendered
+
+    nothing = response_pack(ctx, action_taken).item("new_constraint")
+    assert nothing.content == "(none)"
+
+
+def test_no_response_prompt_ever_holds_an_interviewer_note() -> None:
+    """Every phase, every catalog entry active and each one staged in turn."""
+    catalog = SCENARIO.constraints
+    notes = [c.interviewer_note for c in catalog]
+    for phase in PHASES:
+        ctx = turn_context(phase, active=tuple(c.id for c in catalog))
+        for constraint in catalog:
+            staged = StagedEffects(constraint_ids=(constraint.id,))
+            for action_taken in (approved(), hint(), advance(phase)):
+                messages, _ = response_prompt(ctx, action_taken, staged=staged)
+                text = "\n".join(m.content for m in messages)
+                assert not [note for note in notes if note in text], phase
+
+
+def test_a_staged_id_missing_from_the_catalog_is_an_error() -> None:
+    staged = StagedEffects(constraint_ids=("no-such-constraint",))
+    with pytest.raises(ValueError, match="not in the scenario"):
+        response_pack(turn_context(Phase.DEEP_DIVE), approved(), staged=staged)

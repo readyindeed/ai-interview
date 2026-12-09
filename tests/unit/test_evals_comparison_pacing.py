@@ -21,7 +21,7 @@ DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
 SINGLE = Arm(
     id="single-pass", workflow_version="baseline-single-pass@1", prompt="baseline_response@1"
 )
-DECIDE = Arm(id="decision-first", workflow_version="decision-first@3", prompt=DECISION_FIRST_PROMPT)
+DECIDE = Arm(id="decision-first", workflow_version="decision-first@4", prompt=DECISION_FIRST_PROMPT)
 
 
 def _cases(*ids: str) -> list[DecisionCase]:

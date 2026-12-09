@@ -39,6 +39,8 @@ def test_turn_projection_has_only_what_the_turn_reads() -> None:
         "problem_markdown",
         "knowledge_markdown",
         "hints",
+        # M05 D9 (REA-63): the catalog add_constraint stages from.
+        "constraints",
     }
 
 
@@ -51,6 +53,7 @@ def test_turn_projection_copies_the_snapshot(scenario: Scenario) -> None:
     assert projection.phases == scenario.meta.phases
     assert projection.problem_markdown == scenario.problem_markdown
     assert projection.knowledge_markdown == scenario.knowledge_markdown
+    assert projection.constraints == scenario.meta.constraints
     assert projection.hints == scenario.hints
 
 

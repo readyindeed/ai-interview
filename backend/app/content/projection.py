@@ -16,9 +16,9 @@ hold the full ``ScenarioSnapshot``; the turn workflow holds a ``TurnProjection``
 (M03 A17, REA-129), so mypy refuses turn code that reaches either.
 """
 
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict
 
 from app.content.loader import Scenario
 from app.content.schemas import (
@@ -27,14 +27,20 @@ from app.content.schemas import (
     Markdown,
     PhaseConfigs,
     Rubric,
+    ScenarioConstraint,
     ScenarioMeta,
-    SchemaVersion2,
+    exact_int,
 )
 
 # 2 since REA-16: the scenario carries ``phases`` and every hint its phase.
 # Sessions stored with version 1 keep their snapshot unchanged but take no new
 # turns (``session_outdated``, approved 2026-11-30).
-SNAPSHOT_SCHEMA_VERSION: Literal[2] = 2
+# 3 since REA-63 (M05 D9): ``scenario.constraints``, the constraint catalog. A
+# version 2 snapshot has no such key and reads as an empty catalog; its sessions
+# keep taking turns (approved 2026-12-09).
+SNAPSHOT_SCHEMA_VERSION: Literal[3] = 3
+SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS: frozenset[int] = frozenset({2, 3})
+SnapshotSchemaVersion = Annotated[Literal[2, 3], BeforeValidator(exact_int)]
 
 
 class _Projection(BaseModel):
@@ -54,7 +60,7 @@ class ScenarioSnapshot(_Projection):
     ``reference_design_markdown`` with ``loader.CANARY_PATTERN``.
     """
 
-    snapshot_schema_version: SchemaVersion2 = SNAPSHOT_SCHEMA_VERSION
+    snapshot_schema_version: SnapshotSchemaVersion = SNAPSHOT_SCHEMA_VERSION
     scenario: ScenarioMeta
     content_hash: ContentHash
     problem_markdown: Markdown
@@ -104,7 +110,9 @@ class TurnProjection(_Projection):
     - ``title``, ``problem_markdown``: every pack (D4);
     - ``knowledge_markdown``: the decision pack (D4);
     - ``phases``: checklists and turn limits, for the decision pack and the guards;
-    - ``hints``: the guards, which copy an approved hint into the action.
+    - ``hints``: the guards, which copy an approved hint into the action;
+    - ``constraints``: the catalog ``add_constraint`` stages from, and the texts
+      of active and staged constraints in the packs (M05 D9, REA-63).
 
     No rubric and no reference design: both are report-only. An in-memory view
     only; the stored snapshot and its schema version are unchanged.
@@ -117,6 +125,7 @@ class TurnProjection(_Projection):
     problem_markdown: str
     knowledge_markdown: str
     hints: Hints
+    constraints: tuple[ScenarioConstraint, ...] = ()
 
     @classmethod
     def from_snapshot(cls, snapshot: ScenarioSnapshot) -> Self:
@@ -128,7 +137,12 @@ class TurnProjection(_Projection):
             problem_markdown=snapshot.problem_markdown,
             knowledge_markdown=snapshot.knowledge_markdown,
             hints=snapshot.hints,
+            constraints=snapshot.scenario.constraints,
         )
+
+    def constraint(self, constraint_id: str) -> ScenarioConstraint | None:
+        """The catalog entry ``constraint_id``, or ``None`` when the scenario has none."""
+        return next((c for c in self.constraints if c.id == constraint_id), None)
 
 
 class ReportProjection(_Projection):

@@ -105,7 +105,7 @@ def test_the_live_file_differs_from_the_keyless_one_only_in_mode_and_pacing() ->
 @pytest.mark.parametrize(
     "change",
     [
-        {"arms": [{"id": "whole", "workflow_version": "decision-first@3"}]},
+        {"arms": [{"id": "whole", "workflow_version": "decision-first@4"}]},
         {"dataset": str(HELDOUT.relative_to(REPO_ROOT))},
     ],
     ids=["whole-turn-arm", "judge-on-heldout"],

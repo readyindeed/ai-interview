@@ -29,7 +29,7 @@ messages of the pack as sent; an earlier phase's message is never evidence.
 
 The app never imports this module: the runtime turn graph, its policies and
 its tests are unchanged. ``context_meta`` records the policy version
-``decision-context-full-history@2``, so a stored call says which context it had.
+``decision-context-full-history@3``, so a stored call says which context it had.
 """
 
 import uuid
@@ -57,7 +57,8 @@ from app.llm.gateway import LlmGateway
 FULL_HISTORY_DECISION_POLICY = ContextPolicy(
     task="decision",
     # @2 (REA-75): the inputs come from DECISION_POLICY, which gained the canvas (M04 D12).
-    version="decision-context-full-history@2",
+    # @3 (REA-63): ... and the active constraints (M05 D10).
+    version="decision-context-full-history@3",
     inputs=MappingProxyType(
         {
             **{
