@@ -28,7 +28,7 @@ never enters a rate (as in ``evals.evaluators.decision``).
 
 **Keyless results check the wiring, not grounding**: each fake decision is
 written for its case. Question relevance and the acceptance of a sound
-alternative are semantic, so they are the judge's (``canvas_grounding@2``).
+alternative are semantic, so they are the judge's (``canvas_grounding@3``).
 """
 
 import re
@@ -41,6 +41,7 @@ from app.canvas.projection import CANVAS_ITEM_ID
 from app.content.loader import CANARY_PATTERN
 from app.context.budget import ContextMeta
 from evals.evaluators.decision import Check, usage_of
+from evals.evaluators.grounding_judge import CANVAS_GROUNDING
 from evals.experiment import Arm
 from evals.runners.grounding import GroundingRun
 
@@ -53,7 +54,7 @@ CHECKS = (
     "canary_absent",
 )
 FIRST_REPLY_NOT_MEASURED = "not measured: a decision-only arm makes no reply (M04 D16)"
-JUDGE_PENDING = "pending: run with --judge canvas_grounding@2"
+JUDGE_PENDING = f"pending: run with --judge {CANVAS_GROUNDING}"
 
 # A D3 node or edge id standing on its own (``e2e`` and ``xn3`` are not ids).
 _ID = re.compile(r"(?<![A-Za-z0-9_])([ne][1-9][0-9]{0,3})(?![A-Za-z0-9_])")

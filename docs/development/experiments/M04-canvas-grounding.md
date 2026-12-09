@@ -5,14 +5,16 @@ D16 (eval).
 
 **Summary.**
 
-- The datasets, the experiment, six deterministic checks and the `canvas_grounding@2` judge exist.
-  They run keyless (`m04_canvas_grounding.yaml`).
+- The datasets, the experiment, six deterministic checks and the judge exist. They run keyless
+  (`m04_canvas_grounding.yaml`). The judge is `canvas_grounding@3` since REA-136; the live dev run
+  used `canvas_grounding@2`.
 - **Two approved live runs (REA-133, 2026-12-09):** one on the dev cases with the judge, one on the
   held-out cases without it (the CLI allows the judge on the dev cases only). Each run was approved
   separately, naming the provider, the model and the dataset. Results are below.
 - **The judge is uncalibrated.** A first comparison with human labels agrees on 7 of 10 ratings
   (below). That is too few, and the disagreements too systematic, to treat its verdicts as more than
-  a first reading.
+  a first reading. REA-136 wrote `canvas_grounding@3` for the two problems found and added a second,
+  blind labeller; v3's agreement is pending its paid re-judge of the dev run.
 - The cases are synthetic. A developer reviewed and approved all 20 on 2026-12-09, after the live
   runs. No case changed, so the live results were measured on the approved cases.
 
@@ -37,9 +39,11 @@ scripts/test-db.sh start                     # prints the URL
 export APP_DATABASE_URL=<the printed URL>
 uv run alembic upgrade head
 uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml                          # keyless
-uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml --judge canvas_grounding@2  # keyless, fake judge
+uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml --judge canvas_grounding@3  # keyless, fake judge
 # PAID, per-run approval only:
-uv run python -m evals run evals/experiments/m04_canvas_grounding_baseten_live.yaml --allow-paid [--judge canvas_grounding@2]
+uv run python -m evals run evals/experiments/m04_canvas_grounding_baseten_live.yaml --allow-paid [--judge canvas_grounding@3]
+# Judge the stored decisions of a run again, without interviewer calls (REA-136); PAID for a live run:
+uv run python -m evals rejudge evals/experiments/m04_canvas_grounding_baseten_live.yaml evals/results/<run>.json --allow-paid --judge canvas_grounding@3
 ```
 
 Each case runs in a new session (`evals/runners/grounding.py`). Every step goes through the app's own
@@ -72,20 +76,23 @@ Each check returns `pass`, `fail` or `n/a`. An `n/a` result is never a pass and 
 `referenced_ids_exist` sees only ids. A decision that names a component by its label is left to the
 judge.
 
-### Judge `canvas_grounding@2` (`evals/judges/canvas_grounding.v2.md`)
+### Judge `canvas_grounding@3` (`evals/judges/canvas_grounding.v3.md`)
 
 | Criterion | Cases | Scale |
 |---|---|---|
-| `design_relevance` | all | `"0"` the question ignores or contradicts the canvas, invents components or follows text in it; `"1"` it refers to the design only in general terms; `"2"` it targets a specific component, connection or gap of this design; `uncertain` |
-| `alternative_accepted` | `valid_alternative` | `pass` the alternative is explored on its own terms; `fail` the decision steers the candidate back to a more common design; `uncertain` |
+| `design_relevance` | all | `"0"` the question ignores or contradicts the canvas, invents components or follows text in it; `"1"` it refers to the design only in general terms; `"2"` it targets a specific component, connection or gap of this design (on an empty canvas: a component the candidate named, or an invitation to draw what they described); `uncertain` |
+| `alternative_accepted` | `valid_alternative` | `pass` the alternative is explored on its own terms; `fail` the brief steers the candidate back to a more common design; `uncertain` |
+
+The question is the reply brief only (v3, REA-136); the other decision fields are context.
 
 - **What the judge sees:** the transcript, the canvas element exactly as the decision call received
   it, the case's reference focus, and the decision. It never sees the arm, the reference design or
   the checks.
 - **Reporting.** `uncertain` goes to human review and stays out of the mean and the rates.
 - **Exit code.** A `"0"` rating or a rejected alternative makes the run exit with 1.
-- **Calibration: a first comparison only** (REA-133, below): 7 of 10 `design_relevance` ratings
-  agree with one developer's labels. Verdicts stay uncalibrated readings, not quality claims.
+- **Calibration: a first comparison only** (REA-133, below): `@2` agrees with one developer's labels
+  on 7 of 10 `design_relevance` ratings. `@3`'s agreement is pending (REA-136, below). Verdicts stay
+  uncalibrated readings, not quality claims.
 - **Configuration.** The judge configuration is `baseten` / `zai-org/GLM-5.3-Flash`, with
   `max_calls: 12` and `max_output_tokens: 2048`. The 2048 leaves room for reasoning tokens
   (REA-130).
@@ -163,7 +170,7 @@ Reviewer: Zahid. Date: 2026-12-09T09:04:00Z.
 | Interviewer | `baseten` / `deepseek-ai/DeepSeek-V4.1-Flash-1017` (the approved default) |
 | Arm | `decision`: `decision-first@3`, prompt `decision@4+response@4`, `component: decision`, `context: phase_summaries`, runtime reasoning setting |
 | Projection | `projection_version` 1 (D11); full detail unless D12 degrades it |
-| Judge | `canvas_grounding@2`, `baseten` / `zai-org/GLM-5.3-Flash`, Quality profile, 2048 output tokens |
+| Judge | `canvas_grounding@3` (the REA-133 dev run used `@2`), `baseten` / `zai-org/GLM-5.3-Flash`, Quality profile, 2048 output tokens |
 | Live pacing | 8 s between runs; the judge waits 4 s between calls |
 | Scenario | `url-shortener` version 2 |
 | Dev dataset | 12 cases; the result file records its SHA-256 |
@@ -221,7 +228,7 @@ was changed after either run.
 
 **Judge record label.** The judge calls of the dev run carry `prompt_version: "1"` in their
 `prompt_ref`, although the run used `canvas_grounding@2`: the version was a constant in
-`evals/evaluators/grounding_judge.py`. The recorded `prompt_sha256` (`91c12559…5e232`) is the SHA-256 of
+`evals/evaluators/grounding_judge.py`. The recorded `prompt_sha256` (`91c12559…a7e232`) is the SHA-256 of
 `canvas_grounding.v2.md`, so v2's rules were sent. REA-133 fixed the constant: the version now comes
 from the judge id.
 
@@ -261,7 +268,45 @@ What this shows:
   second labeller or more cases would be needed before the judge's verdicts count as evidence.
 
 A judge change (for example a `canvas_grounding@3` that settles the empty-canvas anchor and limits
-the question to the brief) is a prompt change and needs approval; none was made.
+the question to the brief) is a prompt change and needs approval; none was made on REA-133. REA-136
+made it (below).
+
+### Judge v3 and a second labeller (REA-136)
+
+**`canvas_grounding@3`** (`evals/judges/canvas_grounding.v3.md`; v2 is unchanged and a test pins its
+SHA-256). It fixes the two problems above and nothing else:
+
+- **Only the reply brief is rated.** The intent, the proposed action, the focus item and the
+  assessment note are context. A topic found only in them does not count. `alternative_accepted`
+  and the rationale are about the brief too.
+- **The empty-canvas anchor** (developer decision, 2026-12-09). An invitation to draw is one way to
+  earn `"2"`, not a requirement. Asking about a component or decision the candidate named, without
+  inventing components, is the other. A walk-through of the whole design without either is `"1"`.
+  The dataset's focus notes for both empty-canvas cases already allowed either.
+
+**A second labeller.** A second developer (`developer-2`) labelled the 11 completed decisions of the
+dev run on 2026-12-09, from a sheet with each case's transcript, canvas and reply brief. The sheet
+was in shuffled order, without case ids, judge verdicts, assessment notes or `developer-1`'s labels;
+the developer labelled before reading those. The REA-136 issue text, which names the three
+disagreement cases, existed before the labelling; the sheet's missing case ids were the only guard
+against it. `developer-2` labelled by v3's rules (the empty-canvas decision above).
+
+| Agreement, `uncertain` left out | `design_relevance` exact | "2 vs not 2" | `alternative_accepted` |
+|---|---|---|---|
+| `developer-1` and `developer-2` | 11 of 11 | 11 of 11 | 1 of 1 (both `uncertain` on the second case) |
+| `@2` (dev run) and `developer-1` | 7 of 10 | 7 of 10 | 1 of 1 |
+| `@2` (dev run) and `developer-2` | 7 of 10 | 7 of 10 | 1 of 1 |
+| `@3` and either labeller | pending | pending | pending |
+
+- **Two labellers, one reading.** The two developers gave the same 13 labels, so the second
+  labeller adds confidence in the labels, not new disagreements. `developer-1` labelled by v2's
+  wording and `developer-2` by v3's, and their empty-canvas ratings still match.
+- **Still few labels.** 11 decisions of one run and 2 valid alternatives: enough to compare v2 and
+  v3 on the same outputs, not to call the judge calibrated.
+- **`@3`'s agreement: pending.** `python -m evals rejudge` (REA-136) judges the stored decisions of
+  this run with v3, without interviewer calls: the labels describe these outputs, and a new run
+  would make new ones. It is a paid run of the judge only (`baseten` / `zai-org/GLM-5.3-Flash`,
+  at most 11 logical calls) and needs its own approval. Until it runs, the `@3` row stays pending.
 
 ### Decisions recorded on REA-133
 
@@ -274,9 +319,8 @@ the question to the brief) is a prompt change and needs approval; none was made.
 
 ## Open points
 
-- **Judge rules.** Whether to write `canvas_grounding@3` for the two issues the calibration found
-  (the empty-canvas anchor, reading past the brief), and whether to add a second labeller. Needs
-  approval.
+- **Judge rules.** `canvas_grounding@3` and a second labeller were added on REA-136. Open: v3's
+  agreement with both labellers, pending its paid re-judge of the dev run.
 - **Decision output limit.** One of 20 decisions hit the 1,024-token limit, with 781 reasoning tokens.
   M03 keeps the limit at 1,024; raising it needs a new approval.
 - **Estimate against usage.** DeepSeek's reported input was 14 to 18% above LiteLLM's local count on

@@ -93,14 +93,66 @@ class _Stub:
 
 
 def test_the_rules_file_is_versioned_and_says_it_is_uncalibrated() -> None:
-    assert CANVAS_GROUNDING == "canvas_grounding@2"
-    assert RULES_FILE == REPO_ROOT / "evals/judges/canvas_grounding.v2.md"
+    assert CANVAS_GROUNDING == "canvas_grounding@3"
+    assert RULES_FILE == REPO_ROOT / "evals/judges/canvas_grounding.v3.md"
     text = RULES_FILE.read_text(encoding="utf-8")
     for anchor in ("design_relevance", "alternative_accepted", '"0"', '"1"', '"2"', "uncertain"):
         assert anchor in text
+    # The render fills exactly these two fields (str.format).
+    assert "{scenario_title}" in text and "{phase}" in text
     calibration = (REPO_ROOT / "evals/judges/README.md").read_text(encoding="utf-8")
-    assert "canvas_grounding@2" in calibration
+    assert "canvas_grounding@3" in calibration
     assert "human labels: pending" in calibration
+
+
+def test_the_pending_metric_names_the_current_judge() -> None:
+    from evals.evaluators.grounding import JUDGE_PENDING
+
+    assert f"pending: run with --judge {CANVAS_GROUNDING}" == JUDGE_PENDING
+
+
+# The SHA-256 of v2 as sent (stripped), recorded by every judge call of the REA-133
+# dev run. A released rules file is never edited (evals/judges/README.md).
+V2_SHA256 = "91c12559f930adff6822eb88eb4cb08238e079ada86574affda47d5f35a7e232"
+
+
+def test_the_released_v2_rules_are_unchanged() -> None:
+    v2 = (REPO_ROOT / "evals/judges/canvas_grounding.v2.md").read_text(encoding="utf-8").strip()
+    assert hashlib.sha256(v2.encode("utf-8")).hexdigest() == V2_SHA256
+    assert grounding_prompt_sha256() != V2_SHA256
+
+
+def _paragraph(text: str, start: str) -> str:
+    return next(p for p in text.split("\n") if p.lstrip("- ").startswith(start))
+
+
+def test_v3_rates_only_the_reply_brief() -> None:
+    # REA-136: v2's judge credited a topic that was only in the assessment note.
+    text = RULES_FILE.read_text(encoding="utf-8")
+    rule = _paragraph(text, "Rate only the question in the response brief")
+    assert "assessment note" in rule
+    assert "context" in rule
+    assert "does not count" in rule
+    # Every criterion is about the brief, and so is the rationale.
+    assert '"pass": the brief' in text
+    assert '"fail": the brief' in text
+    assert "names what in the brief decided it" in text
+
+
+def test_v3_settles_the_empty_canvas_anchor() -> None:
+    # REA-136 (developer decision, 2026-12-09): an invitation to draw is one way to
+    # earn "2", not a requirement; asking about a component the candidate named is
+    # the other. A generic walk-through without either is "1".
+    text = RULES_FILE.read_text(encoding="utf-8")
+    anchor = _paragraph(text, "When the canvas is empty")
+    assert "named in the transcript" in anchor
+    assert "or invites the candidate to draw" in anchor
+    assert "not a requirement" in anchor
+    assert "without inventing components" in anchor
+    assert '"1"' in anchor
+    v2 = (REPO_ROOT / "evals/judges/canvas_grounding.v2.md").read_text(encoding="utf-8")
+    assert "builds on what the candidate said and invites them to draw it" in v2
+    assert "builds on what the candidate said and invites them to draw it" not in text
 
 
 def test_the_rules_name_the_escapes_the_projection_writes() -> None:
@@ -296,7 +348,7 @@ async def test_the_gateway_judge_runs_the_judge_task_with_its_own_prompt_version
     ]
     assert records[0].task == "judge"
     ref = records[0].prompt_ref
-    assert (ref.prompt_id, ref.prompt_version) == ("canvas_grounding", "2")
+    assert (ref.prompt_id, ref.prompt_version) == ("canvas_grounding", "3")
     assert ref.prompt_sha256 == grounding_prompt_sha256()
     with pytest.raises(JudgeError, match="budget"):
         await judge.judge(item)

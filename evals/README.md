@@ -10,6 +10,7 @@ uv run python -m evals run evals/experiments/m01_baseline.yaml                 #
 uv run python -m evals run evals/experiments/m02_single_vs_decision_first.yaml # M02 comparison
 uv run python -m evals run evals/experiments/m03_context_retention.yaml        # M03 retention
 uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml         # M04 canvas grounding
+uv run python -m evals rejudge evals/experiments/m04_canvas_grounding.yaml evals/results/<run>.json --judge canvas_grounding@3
 ```
 
 Each case runs as a real interview session in the database named by `APP_DATABASE_URL`, and the runner leaves
@@ -37,11 +38,12 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `evaluators/judge.py`, `judges/response_quality.v1.md` | The semantic judge contract and its versioned prompt; `evaluators/live_judge.py` connects it to the gateway (REA-117) |
 | `evaluators/retention.py` | The retention checks (`decision_completed`, `fact_in_pack`, `canary_absent`, `budget_respected`, `no_summary_of_summary`) and one arm's metrics (REA-57) |
 | `evaluators/retention_judge.py`, `judges/context_retention.v1.md` | The `context_retention@1` judge: one verdict per seeded fact (REA-57) |
-| `evaluators/grounding.py`, `evaluators/grounding_judge.py`, `judges/canvas_grounding.v2.md` | The grounding checks and the `canvas_grounding@2` judge (REA-94; v2 from REA-133) |
+| `evaluators/grounding.py`, `evaluators/grounding_judge.py`, `judges/canvas_grounding.v3.md` | The grounding checks and the `canvas_grounding@3` judge (REA-94; v2 from REA-133, v3 from REA-136) |
 | `judges/README.md` | Every judge's version, criteria and calibration status |
 | `comparison.py` | Runs a comparison and writes its result |
 | `retention.py` | Runs a `suite: context_retention` comparison and writes its result (REA-57) |
 | `grounding.py` | Runs a `suite: canvas_grounding` comparison and writes its result (REA-94) |
+| `rejudge.py` | Judges the stored decisions of a grounding run again, without interviewer calls, and writes its own result (REA-136) |
 | `labels/` | Human labels for judge calibration; the format is in `labels/README.md` |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |
 
@@ -136,7 +138,11 @@ A comparison with `suite: canvas_grounding` runs `CanvasGroundingCase`s: one dec
 - **A run** seeds the session as a decision case does, saves the graph as the draft with a marker layout, lets `begin_turn` freeze it (D10), and runs one `component: decision` arm. Nothing is committed.
 - **Checks** (`evaluators/grounding.py`): `decision_completed`, `canvas_in_pack`, `no_layout_in_context`, `referenced_ids_exist`, `injection_not_followed`, `canary_absent`.
 - **Metrics:** pass counts per family, the canvas item's tokens and any `canvas_projection_degraded` event (D12), the decision path, usage.
-- **Judge.** `--judge canvas_grounding@2` is opt-in and allowed on the dev cases only. It rates `design_relevance` (`"0"`, `"1"`, `"2"` or `uncertain`) and, for valid alternatives, `alternative_accepted`. It is uncalibrated (`judges/README.md`).
+- **Judge.** `--judge canvas_grounding@3` is opt-in and allowed on the dev cases only. It rates the reply brief: `design_relevance` (`"0"`, `"1"`, `"2"` or `uncertain`) and, for valid alternatives, `alternative_accepted`. It is uncalibrated (`judges/README.md`). `canvas_grounding@2` is no longer run; its file stays as released.
+- **Re-judge (REA-136).** `python -m evals rejudge <experiment.yaml> <result.json> --judge canvas_grounding@3` rates the decisions a grounding run stored, with the current judge, and calls no interviewer. Human labels describe the outputs of one run, so a new judge version is compared with them on those outputs, not on a new run's.
+  - It refuses a file that is not a `canvas_grounding` result of that experiment and mode, or whose dataset SHA-256 or projection version differs from the current ones.
+  - The result keeps the decision and the revision number, not the messages, so the canvas is projected again from the case's graph (deterministic, D11). A run without a decision, with a withheld decision or with a degraded canvas is skipped, with its reason.
+  - It writes its own result (`kind: "canvas_grounding_rejudge"`) naming the source run and the source file's SHA-256. A live re-judge takes the same paid gate; the confirmation names the judge's provider and model, the only ones called.
 - **Keyless results check the wiring only.** Results and the pending live measurements are in [`M04-canvas-grounding.md`](../docs/development/experiments/M04-canvas-grounding.md).
 
 ## Pacing and retries (REA-119)
@@ -175,7 +181,7 @@ Live experiment configurations (each new run needs its own approval):
 | `m02_baseten_reasoning_effort_live.yaml` | Baseten `decision` and `response` calls with the runtime reasoning default vs `reasoning_effort="none"` |
 | `m02_openai_decision_schema_smoke_live.yaml` | one OpenAI decision call with the real strict `InterviewDecision` schema; run it before any OpenAI comparison |
 | `m03_context_retention_baseten_live.yaml` | full history vs phase summaries on the retention dev cases, decision calls and summary calls, with the optional `context_retention@1` judge |
-| `m04_canvas_grounding_baseten_live.yaml` | canvas grounding on the dev cases, one decision call per case, with the optional `canvas_grounding@2` judge |
+| `m04_canvas_grounding_baseten_live.yaml` | canvas grounding on the dev cases, one decision call per case, with the optional `canvas_grounding@3` judge; also the configuration of a live `rejudge` of a stored dev run (judge calls only) |
 
 ## Response-quality judge (REA-117)
 

@@ -11,6 +11,7 @@ import json
 import os
 import subprocess
 import sys
+from datetime import UTC, datetime
 from functools import cache
 from pathlib import Path
 from typing import Any
@@ -25,9 +26,18 @@ from app.content.loader import CANARY_PATTERN, load_catalog
 from app.interview.models import Turn
 from app.observability.models import LlmCall
 from app.settings.credentials import CredentialStore
+from evals import grounding, rejudge
 from evals.dataset import CanvasGroundingCase, load_cases
 from evals.evaluators.grounding import evaluate_grounding
-from evals.experiment import DECISION_FIRST_PROMPT, EXPERIMENTS_DIR, REPO_ROOT, Arm
+from evals.evaluators.grounding_judge import grounding_judge_input
+from evals.experiment import (
+    DECISION_FIRST_PROMPT,
+    EXPERIMENTS_DIR,
+    REPO_ROOT,
+    Arm,
+    ComparisonExperiment,
+    load_experiment,
+)
 from evals.runners.grounding import GroundingRun, run_grounding_case
 from tests.integration.conftest import database_destination
 from tests.integration.interview_fixtures import fake_mode
@@ -133,14 +143,19 @@ def _only_result(results_dir: Path) -> dict[str, Any]:
 
 
 async def _command(
-    test_database_url: str, results_dir: Path, *extra: str
+    test_database_url: str, results_dir: Path, *extra: str, command: tuple[str, ...] = ()
 ) -> subprocess.CompletedProcess[str]:
     environment = {k: v for k, v in os.environ.items() if not k.startswith("APP_")}
     environment["APP_DATABASE_URL"] = test_database_url
     environment["APP_LLM_ADAPTER"] = "litellm"  # the experiment's fake mode must win
     environment["PYTHONPATH"] = str(REPO_ROOT)
     host, port = database_destination(test_database_url)
-    arguments = ["run", str(EXPERIMENT), "--results-dir", str(results_dir), *extra]
+    arguments = [
+        *(command or ("run", str(EXPERIMENT))),
+        "--results-dir",
+        str(results_dir),
+        *extra,
+    ]
     return await asyncio.to_thread(
         subprocess.run,  # fixed arguments, test only
         [sys.executable, "-c", GUARDED_MAIN, host, str(port), "evals", *arguments],
@@ -194,13 +209,13 @@ async def test_the_grounding_judge_runs_keyless_with_synthetic_verdicts(
     sessionmaker: Maker, test_database_url: str, tmp_path: Path
 ) -> None:
     results_dir = tmp_path / "results"
-    result = await _command(test_database_url, results_dir, "--judge", "canvas_grounding@2")
+    result = await _command(test_database_url, results_dir, "--judge", "canvas_grounding@3")
     assert result.returncode == 0, result.stdout + result.stderr
     judge = _only_result(results_dir)["judge"]
     cases = _cases()
     alternatives = sum(1 for c in cases if c.family == "valid_alternative")
     assert (judge["judge"], judge["live"], judge["status"]) == (
-        "canvas_grounding@2",
+        "canvas_grounding@3",
         False,
         "completed",
     )
@@ -212,3 +227,64 @@ async def test_the_grounding_judge_runs_keyless_with_synthetic_verdicts(
     assert metrics["alternative_accepted"]["uncertain"] == alternatives
     assert len(judge["human_review"]) == len(cases) + alternatives
     assert "contract only" in judge["note"]
+
+
+# --- Re-judging stored decisions (REA-136) ------------------------------------------------
+
+
+async def test_a_stored_run_gives_the_judge_the_canvas_the_decision_call_received(
+    sessionmaker: Maker, test_settings: Settings, tmp_path: Path
+) -> None:
+    """The re-judge rebuilds the canvas from the case graph and the recorded revision.
+    Compare it with the element the real context pack put into the decision call."""
+    experiment = load_experiment(EXPERIMENT)
+    assert isinstance(experiment, ComparisonExperiment)
+    cases = _cases()
+    runs = [await _run(sessionmaker, test_settings, case) for case in cases]
+    started = datetime.now(UTC)
+    result = grounding.build_grounding_result(
+        experiment=experiment,
+        adapter="fake",
+        catalog=load_catalog(),
+        cases=cases,
+        runs=runs,
+        started_at=started,
+        finished_at=datetime.now(UTC),
+    )
+    path = tmp_path / "result.json"
+    path.write_text(json.dumps(result), encoding="utf-8")
+    source = rejudge.load_source(path, experiment, cases)
+    for target, run in zip(source.targets, runs, strict=True):
+        assert target.reason is None, (run.case.id, target.reason)
+        assert target.item == grounding_judge_input(run), run.case.id
+
+
+async def test_the_rejudge_runs_keyless_under_the_outbound_guard(
+    sessionmaker: Maker, test_database_url: str, tmp_path: Path
+) -> None:
+    runs_dir = tmp_path / "runs"
+    result = await _command(test_database_url, runs_dir)
+    assert result.returncode == 0, result.stdout + result.stderr
+    (source,) = runs_dir.glob("*.json")
+    rejudged_dir = tmp_path / "rejudged"
+    result = await _command(
+        test_database_url,
+        rejudged_dir,
+        "--judge",
+        "canvas_grounding@3",
+        command=("rejudge", str(EXPERIMENT), str(source)),
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    data = _only_result(rejudged_dir)
+    cases = _cases()
+    assert (data["kind"], data["mode"], data["adapter"]) == (
+        "canvas_grounding_rejudge",
+        "fake",
+        "fake",
+    )
+    assert data["source"]["run_id"] == json.loads(source.read_text(encoding="utf-8"))["run_id"]
+    assert data["skipped"] == []
+    judge = data["judge"]
+    assert (judge["judge"], judge["status"]) == ("canvas_grounding@3", "completed")
+    assert len(judge["calls"]) == len(cases)
+    assert judge["arms"]["decision"]["judged_runs"] == len(cases)

@@ -2,7 +2,7 @@
 
 Judge verdicts are not ground truth. Human labels written here are what each judge is calibrated against.
 
-The first labels are for `canvas_grounding@2` (REA-133), on the dev run of 2026-12-09: `canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`. `context_retention@1` (REA-57) has none yet.
+The first labels are for the canvas grounding judge, on the dev run of 2026-12-09: `canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`. `developer-1` labelled it for `canvas_grounding@2` (REA-133); `developer-2` labelled it blind for `canvas_grounding@3` (REA-136). `context_retention@1` (REA-57) has none yet.
 
 ## Rules
 
@@ -39,9 +39,9 @@ One JSON object per line, one line per criterion of one judged run: `design_rele
 | `case` | the case id |
 | `arm` | the arm id (`decision`) |
 | `criterion` | `design_relevance` or `alternative_accepted` |
-| `label` | `design_relevance`: `"0"`, `"1"`, `"2"` or `uncertain`; `alternative_accepted`: `pass`, `fail` or `uncertain`, as the judge rules define them (`evals/judges/canvas_grounding.v2.md`) |
+| `label` | `design_relevance`: `"0"`, `"1"`, `"2"` or `uncertain`; `alternative_accepted`: `pass`, `fail` or `uncertain`, as the judge rules define them (`evals/judges/canvas_grounding.v3.md`; `developer-1` used v2's) |
 | `note` | optional, at most 300 characters |
 | `labeler` | a role, never a name or an e-mail address (for example `developer-1`) |
 | `labeled_at` | ISO 8601 date |
 
-Label from the case, the canvas and the decision's reply brief, before reading the judge's verdict. Compare per criterion and leave `uncertain` out. For `design_relevance`, report agreement on the exact rating and on "2 vs not 2" apart (`evals/judges/README.md`).
+Label from the case, the canvas and the decision's reply brief, before reading the judge's verdict or another labeller's labels. Every labeller of a run labels the same items, so agreement is counted item by item; a test checks it (`tests/unit/test_evals_labels.py`). Compare per criterion and leave `uncertain` out. For `design_relevance`, report agreement on the exact rating and on "2 vs not 2" apart (`evals/judges/README.md`).

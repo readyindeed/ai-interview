@@ -18,7 +18,9 @@ arms:
     workflow_version: decision-first@3
     prompt: decision@4+response@4
     component: decision
-# Opt in with --judge canvas_grounding@2; a fake judge checks the contract only.
+# Opt in with --judge canvas_grounding@3; a fake judge checks the contract only.
+# `python -m evals rejudge <this file> <result> --judge canvas_grounding@3` judges a
+# stored run of this experiment again, without interviewer calls (REA-136).
 judge:
   provider: baseten
   model: zai-org/GLM-5.3-Flash
