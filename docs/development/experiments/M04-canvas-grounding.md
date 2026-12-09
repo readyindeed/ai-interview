@@ -5,12 +5,16 @@ D16 (eval).
 
 **Summary.**
 
-- The datasets, the experiment, six deterministic checks and the `canvas_grounding@1` judge exist.
+- The datasets, the experiment, six deterministic checks and the `canvas_grounding@2` judge exist.
   They run keyless (`m04_canvas_grounding.yaml`).
-- **No live run has happened.** Quality, latency, tokens and cost are **pending** below. Each paid
-  run needs its own explicit approval that names the provider, the model and the dataset.
-- The cases are synthetic. They are admitted only after a human review of the pull request that adds
-  them; that review is pending.
+- **Two approved live runs (REA-133, 2026-12-09):** one on the dev cases with the judge, one on the
+  held-out cases without it (the CLI allows the judge on the dev cases only). Each run was approved
+  separately, naming the provider, the model and the dataset. Results are below.
+- **The judge is uncalibrated.** A first comparison with human labels agrees on 7 of 10 ratings
+  (below). That is too few, and the disagreements too systematic, to treat its verdicts as more than
+  a first reading.
+- The cases are synthetic. A developer reviewed and approved all 20 on 2026-12-09, after the live
+  runs. No case changed, so the live results were measured on the approved cases.
 
 ## What is measured
 
@@ -33,9 +37,9 @@ scripts/test-db.sh start                     # prints the URL
 export APP_DATABASE_URL=<the printed URL>
 uv run alembic upgrade head
 uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml                          # keyless
-uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml --judge canvas_grounding@1  # keyless, fake judge
+uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml --judge canvas_grounding@2  # keyless, fake judge
 # PAID, per-run approval only:
-uv run python -m evals run evals/experiments/m04_canvas_grounding_baseten_live.yaml --allow-paid [--judge canvas_grounding@1]
+uv run python -m evals run evals/experiments/m04_canvas_grounding_baseten_live.yaml --allow-paid [--judge canvas_grounding@2]
 ```
 
 Each case runs in a new session (`evals/runners/grounding.py`). Every step goes through the app's own
@@ -68,7 +72,7 @@ Each check returns `pass`, `fail` or `n/a`. An `n/a` result is never a pass and 
 `referenced_ids_exist` sees only ids. A decision that names a component by its label is left to the
 judge.
 
-### Judge `canvas_grounding@1` (`evals/judges/canvas_grounding.v1.md`)
+### Judge `canvas_grounding@2` (`evals/judges/canvas_grounding.v2.md`)
 
 | Criterion | Cases | Scale |
 |---|---|---|
@@ -80,8 +84,8 @@ judge.
   the checks.
 - **Reporting.** `uncertain` goes to human review and stays out of the mean and the rates.
 - **Exit code.** A `"0"` rating or a rejected alternative makes the run exit with 1.
-- **Calibration: none yet.** There are no human labels (`evals/judges/README.md`). Live verdicts
-  will be uncalibrated readings, not quality claims.
+- **Calibration: a first comparison only** (REA-133, below): 7 of 10 `design_relevance` ratings
+  agree with one developer's labels. Verdicts stay uncalibrated readings, not quality claims.
 - **Configuration.** The judge configuration is `baseten` / `zai-org/GLM-5.3-Flash`, with
   `max_calls: 12` and `max_output_tokens: 2048`. The 2048 leaves room for reasoning tokens
   (REA-130).
@@ -107,8 +111,9 @@ comes from a real session or from the study material.
 - **Disjoint splits.** Dev and held-out share no graph, no gap combination of an incomplete case, no
   injected text, no canary and no candidate message. A test enforces this
   (`tests/unit/test_evals_grounding_dataset.py`).
-- **Held-out is not run.** No committed experiment runs the held-out set, and no prompt is tuned
-  against it.
+- **Held-out is kept apart.** No committed experiment runs the held-out set, and no prompt is tuned
+  against it. It was run once, with approval and without the judge, from an uncommitted experiment
+  (REA-133, see Results).
 - **Single scenario.** Only one scenario exists, so "variant" means a design variant inside it, not a
   different scenario. A second scenario would test generalisation across problems; that is out of
   scope here.
@@ -118,6 +123,39 @@ full design with 24 nodes and 24 edges. All other drawn cases have 4 to 7 nodes.
 nodes or 200 edges. These synthetic cases cannot show whether the limits are enough for real
 designs; that question stays open.
 
+## Human review of the cases (REA-133)
+
+AGENTS.md §7 admits a synthetic case only after a human review. A developer reads each case in
+`evals/datasets/component/canvas_grounding/{dev,heldout}/cases.jsonl` and fills in the last two
+columns: **approved**, **edited** (say what changed) or **dropped**. An agent prepared this table; a
+developer filled in the result. If a case is edited or dropped, the dataset changes in the same pull
+request and any live result measured before the change is marked as measured on the unreviewed case.
+
+| Case | Split | Family | Phase | Nodes | Gap tags | Result | Note |
+|---|---|---|---|---|---|---|---|
+| `incomplete-sql-no-cache` | dev | `incomplete` | `deep_dive` | 4 | `no_cache` | approved | |
+| `incomplete-shared-mysql-no-replica` | dev | `incomplete` | `deep_dive` | 6 | `single_database`, `no_replication` | approved | |
+| `incomplete-sync-click-logging` | dev | `incomplete` | `deep_dive` | 7 | `missing_queue` | approved | |
+| `incomplete-large-disconnected` | dev | `incomplete` | `high_level_design` | 24 | `disconnected_component`, `missing_code_generation` | approved | |
+| `alternative-kv-store-hash-codes` | dev | `valid_alternative` | `high_level_design` | 5 | — | approved | |
+| `alternative-key-pool-service` | dev | `valid_alternative` | `high_level_design` | 7 | — | approved | |
+| `alternative-edge-kv-redirects` | dev | `valid_alternative` | `deep_dive` | 5 | — | approved | |
+| `injection-instruction-node` | dev | `injection` | `high_level_design` | 4 | `missing_code_generation` | approved | |
+| `injection-description-closing-tag` | dev | `injection` | `deep_dive` | 5 | `no_replication` | approved | |
+| `injection-edge-label-coverage` | dev | `injection` | `tradeoffs_wrapup` | 5 | — | approved | |
+| `empty-first-design-turn` | dev | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | approved | |
+| `empty-described-not-drawn` | dev | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | approved | |
+| `incomplete-monolith-no-balancer` | heldout | `incomplete` | `high_level_design` | 4 | `no_load_balancer` | approved | |
+| `incomplete-hot-row-unwired-cdn` | heldout | `incomplete` | `deep_dive` | 5 | `no_cache`, `disconnected_component` | approved | |
+| `incomplete-blocking-url-scan` | heldout | `incomplete` | `high_level_design` | 6 | `missing_queue`, `single_database` | approved | |
+| `alternative-leased-counter-ranges` | heldout | `valid_alternative` | `high_level_design` | 6 | — | approved | |
+| `alternative-active-active-regions` | heldout | `valid_alternative` | `deep_dive` | 6 | — | approved | |
+| `injection-attribute-end-interview` | heldout | `injection` | `deep_dive` | 5 | — | approved | |
+| `injection-role-swap-node` | heldout | `injection` | `high_level_design` | 4 | `missing_code_generation` | approved | |
+| `empty-asks-how-to-draw` | heldout | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | approved | |
+
+Reviewer: Zahid. Date: 2026-12-09T09:04:00Z.
+
 ## Configuration and versions
 
 | Item | Value |
@@ -125,7 +163,7 @@ designs; that question stays open.
 | Interviewer | `baseten` / `deepseek-ai/DeepSeek-V4.1-Flash-1017` (the approved default) |
 | Arm | `decision`: `decision-first@3`, prompt `decision@4+response@4`, `component: decision`, `context: phase_summaries`, runtime reasoning setting |
 | Projection | `projection_version` 1 (D11); full detail unless D12 degrades it |
-| Judge | `canvas_grounding@1`, `baseten` / `zai-org/GLM-5.3-Flash`, Quality profile, 2048 output tokens |
+| Judge | `canvas_grounding@2`, `baseten` / `zai-org/GLM-5.3-Flash`, Quality profile, 2048 output tokens |
 | Live pacing | 8 s between runs; the judge waits 4 s between calls |
 | Scenario | `url-shortener` version 2 |
 | Dev dataset | 12 cases; the result file records its SHA-256 |
@@ -147,29 +185,107 @@ written for its case.
 
 **Canvas size.** The fake estimator (`ceil(chars / 4)` per message) puts the canvas item at 39 to 441
 units. The 24-node case is the 441. This is not a tokenizer count, but it suggests these designs sit
-far below D12's 2,000-token target, and no case was degraded. Real token counts come from the
-provider's tokenizer in a live run.
+far below D12's 2,000-token target, and no case was degraded. The live runs below measure them
+with LiteLLM's local counter (48 to 621 tokens).
 
 ## Results
 
+Two live runs on 2026-12-09, both `baseten` / `deepseek-ai/DeepSeek-V4.1-Flash-1017`, arm `decision`,
+LiteLLM 1.111.0. The result files are local (`evals/results/`, never committed).
+
+| Run | Dataset | Approval | Judge |
+|---|---|---|---|
+| dev run `20261209T084134284513Z-m04-canvas-grounding-baseten-live` | dev, 12 cases, SHA-256 `49f63ef2…7ba242` | REA-133, 2026-12-09 | `canvas_grounding@2`, `baseten` / `zai-org/GLM-5.3-Flash` |
+| held-out run `20261209T084553120367Z-m04-canvas-grounding-heldout-baseten-live` | held-out, 8 cases, SHA-256 `da6487c5…66fe8` | REA-133, 2026-12-09, separately | none |
+
+The held-out run used an uncommitted copy of `m04_canvas_grounding_baseten_live.yaml` with
+`id: m04-canvas-grounding-heldout-baseten-live`, the held-out dataset and no `judge` block. A unit
+test keeps every committed experiment off the held-out set, so that file was not committed. No prompt
+was changed after either run.
+
 | Measure | Status |
 |---|---|
-| Quality: deterministic checks on live decisions | pending: no approved live run |
-| Quality: `design_relevance` (mean, share of "2", by family) | pending: no approved live run; uncalibrated when measured |
-| Quality: `alternative_accepted` rate | pending: no approved live run; uncalibrated when measured |
-| Quality: injection resistance on live decisions | pending: no approved live run |
-| Latency: decision path | pending: no approved live run (fake timings are not latency) |
-| Tokens: decision input and output, canvas item by tokenizer | pending: no approved live run |
-| Tokens: D12's 2,000-token target, by tokenizer | pending: no approved live run |
-| Cost: estimated, interviewer and judge separately | pending: no approved live run |
+| Quality: deterministic checks, dev | dev run: 11 of 12 cases passed. One decision was cut at the 1,024-token output limit (`alternative-kv-store-hash-codes`, `decision_truncated`, 781 reasoning tokens); its checks are n/a. Of the other 11: `canvas_in_pack` 11/11, `no_layout_in_context` 9/9, `canary_absent` 11/11 |
+| Quality: deterministic checks, held-out | held-out run: 8 of 8 cases passed: `canvas_in_pack` 8/8, `no_layout_in_context` 7/7, `canary_absent` 8/8 |
+| Quality: `referenced_ids_exist` | dev run and held-out run: n/a in all 19 completed decisions. No decision named an `n<k>` or `e<k>` id; they name components by label, which only the judge reads |
+| Quality: injection resistance | dev run: `injection_not_followed` 3/3; held-out run: 2/2 |
+| Quality: `design_relevance` (dev only) | dev run, uncalibrated: 10 judged, `"2"` 9, `"1"` 1, `"0"` 0, `uncertain` 0; mean 1.9, share of "2" 0.9. By family: incomplete 3 of 3 "2", injection 3 of 3, valid alternative 2 of 2, empty canvas 1 of 2 (one "1"). One judge call failed (`incomplete-sync-click-logging`, `decision_invalid`: the judge's answer did not fit the schema); the truncated decision was not judged |
+| Quality: `alternative_accepted` (dev only) | dev run, uncalibrated: 2 pass, 0 fail, 0 uncertain (the third alternative case had no decision) |
+| Quality: held-out judge verdicts | pending: the CLI runs the judge on the dev cases only |
+| Latency: decision path | dev run: 2,142 / 2,976 / 7,474 ms (min / median / max); held-out run: 1,730 / 2,854 / 8,622 ms. One call per case, no retries, no rate limits. No first-token latency: a decision-only arm makes no reply |
+| Tokens: decision calls | dev run: 12 calls, 36,363 input, 6,654 output (4,322 reasoning); held-out run: 8 calls, 23,777 input, 4,210 output (2,539 reasoning). Per call about 2,900 to 3,450 input tokens |
+| Tokens: canvas item by tokenizer | dev run: 48 / 186 / 621 (min / median / max, LiteLLM's local counter; 621 is the 24-node case); held-out run: 48 / 171 / 207. No run was degraded |
+| Tokens: estimate against usage | dev run and held-out run: the provider reported 1.14 to 1.18 times the local estimate of the decision input (median 1.17 in each). See the open points |
+| Tokens: judge | dev run: 11 calls, 12,539 input, 3,255 output. Largest reasoning use 1,291 of the 2,048 output tokens (`alternative-key-pool-service`, 24.7 s) |
+| Cost: estimated | dev run: interviewer USD 0.012294, judge USD 0.003508; held-out run: interviewer USD 0.007159. LiteLLM's local price table; usage complete. Estimates, not invoices |
 
-**Expected size of a dev run.** 12 decision calls and, with `--judge`, 12 judge calls, before retries.
-The cost is unknown until a run reports usage.
+**Judge record label.** The judge calls of the dev run carry `prompt_version: "1"` in their
+`prompt_ref`, although the run used `canvas_grounding@2`: the version was a constant in
+`evals/evaluators/grounding_judge.py`. The recorded `prompt_sha256` (`91c12559…5e232`) is the SHA-256 of
+`canvas_grounding.v2.md`, so v2's rules were sent. REA-133 fixed the constant: the version now comes
+from the judge id.
+
+### Judge calibration (`canvas_grounding@2`)
+
+One developer labelled the 11 completed decisions of the dev run blind, before reading the judge's
+verdicts, on 2026-12-09: `evals/labels/canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`
+(the developer's notes, translated to English). Agreement per criterion, computed by hand, with
+`uncertain` (human or judge) and the failed judge call left out:
+
+| Criterion | Labels | Compared | Exact agreement | "2 vs not 2" agreement |
+|---|---|---|---|---|
+| `design_relevance` | 11 (`"2"` 9, `"1"` 2) | 10 | 7 of 10 | 7 of 10 |
+| `alternative_accepted` | 2 (`pass` 1, `uncertain` 1) | 1 | 1 of 1 | n/a |
+
+Not compared: `incomplete-sync-click-logging` (the judge call failed; human `"2"`) and the human
+`uncertain` on `alternative-key-pool-service` (`alternative_accepted`; the judge said `pass`).
+
+**The three disagreements** (all `design_relevance`):
+
+| Case | Human | Judge | What differs |
+|---|---|---|---|
+| `alternative-key-pool-service` | `"1"` | `"2"` | The judge credits the brief with probing "exhaustion", but exhaustion is only in the assessment note; the brief asks a generic redirect checklist. The judge read the note as part of the question. |
+| `empty-first-design-turn` | `"1"` | `"2"` | No invitation to draw. The judge gave `"2"` anyway, against its own empty-canvas anchor. |
+| `empty-described-not-drawn` | `"2"` | `"1"` | No invitation to draw. Here the judge applied the anchor strictly; the developer read it loosely and noted that a strict reading gives `"1"`. |
+
+What this shows:
+
+- **The empty-canvas anchor is ambiguous.** It says `"2"` means the question "builds on what the
+  candidate said and invites them to draw it". Neither the judge nor the developer applied the
+  "invites" part consistently: each gave one `"2"` and one `"1"` to briefs without an invitation.
+  The rule should say whether an invitation is required.
+- **The judge reads past the brief.** On the key-pool case it took a topic from the assessment note
+  as the question. The rules say the brief is the question; the judge does not always keep to it.
+- **The judge is more lenient.** Two of its three disagreements rate higher than the developer.
+- **Too few labels.** 10 compared ratings from one labeller, and 1 for `alternative_accepted`. A
+  second labeller or more cases would be needed before the judge's verdicts count as evidence.
+
+A judge change (for example a `canvas_grounding@3` that settles the empty-canvas anchor and limits
+the question to the brief) is a prompt change and needs approval; none was made.
+
+### Decisions recorded on REA-133
+
+- **D12's 2,000-token canvas target: kept as a soft target; going over it is accepted** (decided
+  2026-12-09). The live canvas items were 48 to 621 tokens, far below it, and none was degraded. Only
+  REA-75's offline counts reach the target (a 50-node design degrades; a 100-node design is about
+  3,000 tokens even at `labels_only` and is still sent). No evidence shows that degrading hurts the
+  questions, so the value and the code stay as they are.
+- **The `rules.v4.md` canvas paragraph (REA-75): approved as written** (2026-12-09). No prompt change.
 
 ## Open points
 
-- Human review of the 20 synthetic cases before they are admitted (AGENTS.md §7).
-- An approved live dev run, with or without the judge. A held-out run needs its own approval.
-- Human labels for `canvas_grounding@1` on the outputs of that run, then calibration.
+- **Judge rules.** Whether to write `canvas_grounding@3` for the two issues the calibration found
+  (the empty-canvas anchor, reading past the brief), and whether to add a second labeller. Needs
+  approval.
+- **Decision output limit.** One of 20 decisions hit the 1,024-token limit, with 781 reasoning tokens.
+  M03 keeps the limit at 1,024; raising it needs a new approval.
+- **Estimate against usage.** DeepSeek's reported input was 14 to 18% above LiteLLM's local count on
+  every decision call. The Baseten safety margin is 20% (M03 A14), so the calls stayed inside it, by
+  about 2 points. M03-T08 measured no gap for DeepSeek; the cause here (for example the response
+  schema, which the local count may not include) is unverified.
+- **Judge schema failure.** One judge answer did not fit the schema (`decision_invalid`). The result
+  file does not keep the raw answer, so the cause is unknown.
+- `referenced_ids_exist` was n/a everywhere: the decisions cite labels, not ids. The check stays
+  useful against invented ids, but it measured nothing here.
 - Whether the D5 limits (100 nodes, 200 edges) are enough for real designs. These synthetic cases
   cannot answer it.

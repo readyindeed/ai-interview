@@ -140,9 +140,9 @@ def test_the_keyless_run_goes_to_the_grounding_runner(executed: list[dict[str, A
 
 @pytest.mark.usefixtures("live_env")
 def test_the_grounding_judge_is_opt_in_by_its_own_name(executed: list[dict[str, Any]]) -> None:
-    code, _, err = _main("run", str(FAKE), "--judge", "canvas_grounding@1")
+    code, _, err = _main("run", str(FAKE), "--judge", "canvas_grounding@2")
     assert code == 0, err
-    assert executed[0]["kwargs"]["judge_name"] == "canvas_grounding@1"
+    assert executed[0]["kwargs"]["judge_name"] == "canvas_grounding@2"
 
 
 @pytest.mark.usefixtures("live_env")
@@ -151,7 +151,7 @@ def test_the_grounding_judge_is_opt_in_by_its_own_name(executed: list[dict[str, 
     [
         (FAKE, "response_quality@1"),
         (FAKE, "context_retention@1"),
-        (EXPERIMENTS_DIR / "m03_context_retention.yaml", "canvas_grounding@1"),
+        (EXPERIMENTS_DIR / "m03_context_retention.yaml", "canvas_grounding@2"),
     ],
     ids=["grounding-with-response-judge", "grounding-with-retention-judge", "retention-with-ours"],
 )
@@ -177,7 +177,7 @@ def test_a_live_run_shows_its_calls_judge_and_pacing_before_the_yes(
     executed: list[dict[str, Any]],
 ) -> None:
     code, out, err = _main(
-        "run", str(LIVE), "--allow-paid", "--judge", "canvas_grounding@1", stdin=_Tty("no\n")
+        "run", str(LIVE), "--allow-paid", "--judge", "canvas_grounding@2", stdin=_Tty("no\n")
     )
     assert code == 2
     assert executed == []
@@ -186,7 +186,7 @@ def test_a_live_run_shows_its_calls_judge_and_pacing_before_the_yes(
     assert f"cases: {count}" in out
     assert f"calls: at least {count} decision" in out
     assert "pacing: 8 s between runs" in out
-    assert "judge: canvas_grounding@1, baseten/zai-org/GLM-5.3-Flash" in out
+    assert "judge: canvas_grounding@2, baseten/zai-org/GLM-5.3-Flash" in out
     assert f"at most {count} logical calls" in out
     assert "judge output limit: 2048 tokens" in out
     assert "not confirmed" in err
@@ -200,7 +200,7 @@ def test_the_judge_budget_must_cover_every_run(
     text = FAKE.read_text(encoding="utf-8").replace(f"max_calls: {count}", "max_calls: 3")
     path = tmp_path / "fake.yaml"
     path.write_text(text, encoding="utf-8")
-    code, _, err = _main("run", str(path), "--judge", "canvas_grounding@1")
+    code, _, err = _main("run", str(path), "--judge", "canvas_grounding@2")
     assert code == 2
     assert "judge call budget 3" in err
     assert executed == []
@@ -262,8 +262,13 @@ def test_the_result_names_the_suite_versions_and_is_marked_as_wiring_only() -> N
     assert grounding.failed_runs(result) == 1
 
 
-def test_the_summary_records_the_configuration_and_marks_live_results_pending() -> None:
-    """No approved live run has happened (REA-94): nothing is reported as measured."""
+DEV_LIVE_RUN = "20261209T084134284513Z-m04-canvas-grounding-baseten-live"
+HELDOUT_LIVE_RUN = "20261209T084553120367Z-m04-canvas-grounding-heldout-baseten-live"
+
+
+def test_the_summary_records_the_configuration_and_the_approved_live_runs() -> None:
+    """REA-133: one approved dev run and one approved held-out run. A measured row
+    names its run; a judge row says it is uncalibrated; the rest stay pending."""
     text = (REPO_ROOT / "docs/development/experiments/M04-canvas-grounding.md").read_text(
         encoding="utf-8"
     )
@@ -273,14 +278,20 @@ def test_the_summary_records_the_configuration_and_marks_live_results_pending() 
         experiment.model,
         experiment.judge.model,
         "decision@4+response@4",
-        "canvas_grounding@1",
+        "canvas_grounding@2",
         "m04_canvas_grounding_baseten_live.yaml",
+        DEV_LIVE_RUN,
+        HELDOUT_LIVE_RUN,
     ):
         assert item in text, item
-    results = text.split("## Results", 1)[1].split("##", 1)[0]
-    rows = [line for line in results.splitlines() if line.startswith("| ") and "Status" not in line]
+    results = text.split("## Results", 1)[1].split("\n## ", 1)[0]
+    table = results.split("| Measure |", 1)[1].split("\n\n", 1)[0]
+    rows = [line for line in table.splitlines() if line.startswith("| ")]
     measures = [row for row in rows if not set(row) <= {"|", "-", " "}]
-    assert len(measures) >= 6
-    assert all("pending" in row for row in measures)
+    assert len(measures) >= 8
+    for row in measures:
+        assert "pending" in row or "dev run" in row or "held-out run" in row, row
+        if "design_relevance" in row or "alternative_accepted" in row:
+            assert "uncalibrated" in row, row
     for measure in ("quality", "latency", "token", "cost"):
         assert measure in results.lower(), measure

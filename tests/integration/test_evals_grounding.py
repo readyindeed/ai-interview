@@ -194,13 +194,13 @@ async def test_the_grounding_judge_runs_keyless_with_synthetic_verdicts(
     sessionmaker: Maker, test_database_url: str, tmp_path: Path
 ) -> None:
     results_dir = tmp_path / "results"
-    result = await _command(test_database_url, results_dir, "--judge", "canvas_grounding@1")
+    result = await _command(test_database_url, results_dir, "--judge", "canvas_grounding@2")
     assert result.returncode == 0, result.stdout + result.stderr
     judge = _only_result(results_dir)["judge"]
     cases = _cases()
     alternatives = sum(1 for c in cases if c.family == "valid_alternative")
     assert (judge["judge"], judge["live"], judge["status"]) == (
-        "canvas_grounding@1",
+        "canvas_grounding@2",
         False,
         "completed",
     )
