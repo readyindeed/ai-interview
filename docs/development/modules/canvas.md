@@ -16,8 +16,9 @@ wins, and the difference is a bug in this document.
 
 **Approval status.** D11 (semantic projection format) was approved by the user on 2026-11-27.
 D12 (context policy: which phases see the canvas, and the 2,000-token target) was approved by the
-user on 2026-12-06 (decisions document). The 2,000-token target stays unverified: T08 measured
-local token counts (§8), and T10's re-check by a live run is pending.
+user on 2026-12-06 (decisions document). T08 measured local token counts (§8). REA-133
+(2026-12-09) kept the 2,000-token target as a soft target and accepts going over it, after two live
+runs measured the eval's canvas items at 48 to 621 tokens.
 
 ## 1. Ownership and boundaries (D2, ARCHITECTURE §6)
 
@@ -433,7 +434,7 @@ closing its element. The shared rules (`rules.v4`) say what each notation stands
 * The projection always comes from the turn's frozen revision: `load_turn_inputs` reads
   `get_turn_revision(turn_id)` and passes only its graph and number on (`TurnCanvas`). A retry reads
   the same revision.
-* **Target 2,000 tokens** (`CANVAS_TOKEN_TARGET` in `context/limits.py`, unverified). Before each
+* **Target 2,000 tokens** (`CANVAS_TOKEN_TARGET` in `context/limits.py`, soft; kept on REA-133). Before each
   call, `interview/workflow/packing.py` counts the projection alone, as one system message, with the
   call's model and the existing local counter. Over the target it tries `no_descriptions`, then
   `labels_only`, which is sent whatever its size. A smaller level is recorded in the call's
@@ -475,9 +476,9 @@ text.
 * CSP (D15): the M00 CSP stays unchanged, including `style-src 'self'`, if the T02 spike passes; if it
   fails, stop and report. `'unsafe-inline'` is never allowed.
 * Eval (D16): `evals/datasets/component/canvas_grounding/{dev,heldout}/cases.jsonl`, experiment
-  `evals/experiments/m04_canvas_grounding.yaml`, judge `evals/judges/canvas_grounding.v1.md`, summary
+  `evals/experiments/m04_canvas_grounding.yaml`, judge `evals/judges/canvas_grounding.v2.md`, summary
   `docs/development/experiments/M04-canvas-grounding.md`. Paid runs need explicit approval per run.
-  Built in REA-94 and run keyless; every live measurement is pending until an approved run.
+  Built in REA-94; approved live runs on the dev and held-out cases on REA-133 (judge uncalibrated).
 * Keyless E2E (REA-87): `frontend/e2e/canvas-*.spec.ts` run on the Compose E2E stack
   (`scripts/e2e-smoke.sh`, fake adapter, no key). `canvas-autosave` (5-node reload with positions,
   drag-stop save, 20 autosaves without a turn), `canvas-conflict` (two tabs, Load latest and
@@ -497,5 +498,3 @@ text.
   (at most 24 nodes) cannot answer it; it stays open (`M04-canvas-grounding.md`).
 * Out of scope until decided: groups or zones (for example regions) and "revert to an earlier
   revision".
-* Whether the 2,000-token canvas target (D12) is right. It is unverified by any live run, and a
-  100-node design exceeds it even at `labels_only` (§8).

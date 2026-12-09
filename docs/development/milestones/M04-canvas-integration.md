@@ -172,7 +172,7 @@ Unit tests are in `tests/unit/`, integration tests in `tests/integration/`, brow
 | 10 | The semantic projection excludes the visual layout | `test_canvas_projection.py::test_random_graphs_never_carry_layout_keys_or_numbers` (200 seeded graphs); `render_canvas_context` takes only the semantic graph; eval check `no_layout_in_context` (10 of 10 in the keyless run, with marker layout values) | met |
 | 11 | The projection is bounded by the context policy | `test_canvas_context_policy.py` (`test_the_policy_names_exactly_the_three_later_phases`, `test_the_earlier_phases_see_only_the_counts`, `test_the_summary_pack_never_carries_the_canvas`); `test_canvas_budget.py` (`test_descriptions_go_first`, `test_then_attributes_and_every_id_and_label_stays`, `test_labels_only_is_the_floor_even_over_the_target`, `test_an_oversize_canvas_is_context_budget_exceeded_never_cut`) | met. The 2,000-token target itself is unverified, and a 100-node design exceeds it even at `labels_only` (see [learning notes](#learning-notes)) |
 | 12 | Tests cover valid and invalid graphs, stale writes, snapshots, retry and untrusted labels | Rows 2, 3, 5–7; untrusted labels: `test_canvas_projection.py::test_a_hostile_label_cannot_close_the_wrapper`, `test_canvas_context_policy.py::test_render_refuses_a_canvas_item_that_could_close_its_wrapper`, `test_evals_grounding.py::test_the_injected_text_really_reaches_the_decision_inside_the_wrapper`; the CI run above | met |
-| 13 | Question relevance is evaluated on incomplete and alternative designs | `evals/datasets/component/canvas_grounding/` (dev 12, held-out 8 cases: incomplete, valid alternative, injection, empty), judge `canvas_grounding@1`, `test_evals_grounding.py::test_the_grounding_experiment_runs_keyless_under_the_outbound_guard`; [M04-canvas-grounding.md](../experiments/M04-canvas-grounding.md) | **pending**: the eval is prepared and runs keyless (12 of 12, fake replay), but no approved live run exists; quality, latency, tokens and cost are unmeasured. The 20 synthetic cases still need a human review before admission |
+| 13 | Question relevance is evaluated on incomplete and alternative designs | `evals/datasets/component/canvas_grounding/` (dev 12, held-out 8 cases: incomplete, valid alternative, injection, empty), judge `canvas_grounding@2`, `test_evals_grounding.py::test_the_grounding_experiment_runs_keyless_under_the_outbound_guard`; two approved live runs on 2026-12-09 (REA-133): dev with the judge, held-out without it; [M04-canvas-grounding.md](../experiments/M04-canvas-grounding.md) | **pending** (human). Measured (REA-133): deterministic checks passed in 19 of 20 cases (one decision was cut at the 1,024-token output limit); uncalibrated judge on the dev run: `design_relevance` "2" in 9 of 10, `alternative_accepted` 2 of 2; quality, latency, tokens and cost recorded. Still pending: the human review of the 20 synthetic cases and the judge's calibration against human labels |
 
 ### Deliverables
 
@@ -188,14 +188,14 @@ Unit tests are in `tests/unit/`, integration tests in `tests/integration/`, brow
 
 ### Experiments
 
-- [M04-canvas-grounding.md](../experiments/M04-canvas-grounding.md): the grounding eval (REA-94). Keyless run only; every live result is **pending**.
+- [M04-canvas-grounding.md](../experiments/M04-canvas-grounding.md): the grounding eval (REA-94). Keyless run, plus an approved live dev run with the judge and a held-out run without it (REA-133, 2026-12-09); the judge is uncalibrated.
 - [T02 spike README](../../../spikes/m04-react-flow-csp/README.md): React Flow 13.0.3 under the production CSP (REA-26). Passed on 2026-12-06 on Windows 11, Chromium only.
 
 ### Open items for the reviewer
 
-- **Paid grounding runs.** A dev run (with or without the judge) and, separately, a held-out run. Each needs its own approval naming the provider, model and dataset.
-- **Grounding cases and judge.** Human review of the 20 synthetic cases before admission; human labels and calibration for `canvas_grounding@1`.
-- **The 2,000-token canvas target** (D12) is unverified by any live run. A 50-node design already degrades, and a 100-node design is over the target even at `labels_only`.
+- **Paid grounding runs.** Done on REA-133 (2026-12-09): a dev run with the judge and a held-out run without it, each approved separately.
+- **Grounding cases and judge.** Human review of the 20 synthetic cases before admission; human labels and calibration for `canvas_grounding@2` (v2 fixes v1's escape sentence, REA-133). Pending.
+- **The 2,000-token canvas target** (D12): kept as a soft target, going over it accepted (decided on REA-133, 2026-12-09). Live canvas items measured 48 to 621 tokens; a 50-node design still degrades and a 100-node design is still over the target at `labels_only` (offline counts).
 - **Node and edge limits.** Whether 100 nodes, 200 edges and the D5 text limits are enough for real designs is still open. The eval cases have at most 24 nodes.
 - **Out of scope until decided:** groups or zones (for example regions) and "revert to an earlier revision".
 - **License notes** for the new frontend packages (`@xyflow/react`, `@xyflow/system`, `zustand`, `classcat`, `react-compiler-runtime`, the d3 packages, and `d3-ease`, which is BSD-3-Clause): deferred by the developers to the end of M06. The package list with versions and licenses is in the [T02 spike README](../../../spikes/m04-react-flow-csp/README.md#versions-and-publish-dates-7-day-rule).
@@ -205,7 +205,7 @@ Unit tests are in `tests/unit/`, integration tests in `tests/integration/`, brow
   - D9 lists the backoff as "2, 4, 8 s, capped at 30 s"; the client waits 2, 4, 8, 16 s, then 30 s (approved on REA-60).
   - D7 implies a `(session_id, revision_no)` index; none was added (approved on REA-33).
 - **Approvals recorded only in pull request bodies, not on the Linear issue:** the planning decisions of REA-26 (Vite 8.3.8, `skipLibCheck: false`), REA-55 (editor plan decisions), REA-75 (projection format details, `rules.v4`, the additive `context_meta.events`) and REA-94 (judge scale and plan).
-- **Prompt wording.** The `rules.v4.md` canvas paragraph was left for review (REA-75).
+- **Prompt wording.** The `rules.v4.md` canvas paragraph (REA-75) was approved as written on REA-133 (2026-12-09).
 - **Frontend bundle.** The main chunk grew from 417 kB to 682 kB (gzip 128 to 218 kB) with React Flow, over Vite's 500 kB warning (REA-55).
 - **Autosave limits.** Retries have no attempt limit; a `pagehide` keepalive during a request in flight may meet a 412 (REA-60).
 - **Untested React Flow parts.** `MiniMap`, `NodeResizer`, `NodeToolbar` and `EdgeToolbar` are not used; if one is added, its CSP behavior is unverified until a test covers it. Browsers other than Chromium are untested.
@@ -282,4 +282,4 @@ What this shows:
 - A 50-node design already degrades under the 2,000-token target.
 - At 100 nodes even `labels_only` is about 3,000 tokens. It is still sent, because the target is soft, and it fits well within the 40k decision and response caps.
 - The fake estimate (`characters / 4`) undercounts this format by about 25–30%, because IDs, brackets and quotes tokenize densely.
-- The grounding eval's designs (at most 24 nodes) measure 39 to 441 fake-estimate units; none was degraded. Real token counts for them need a live run (**pending**).
+- The grounding eval's designs (at most 24 nodes) measure 39 to 441 fake-estimate units; none was degraded. By LiteLLM's local counter in the live runs (REA-133) they measure 48 to 621 tokens; none was degraded.

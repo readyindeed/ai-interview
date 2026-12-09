@@ -35,7 +35,7 @@ own judge, ``--judge context_retention@1``. Each suite accepts only its own judg
 
 A comparison with ``suite: canvas_grounding`` (M04 D16, REA-94) runs
 ``CanvasGroundingCase``s (``evals.grounding``): one decision call per case and
-arm, with the candidate's canvas. Its judge is ``--judge canvas_grounding@1``.
+arm, with the candidate's canvas. Its judge is ``--judge canvas_grounding@2``.
 
 Exit codes: 0 every case passed, 1 a case failed an evaluator, 2 refused,
 invalid input, or the run stopped early.
@@ -85,7 +85,7 @@ EXIT_REFUSED = 2
 SUITE_JUDGES = {
     "decision": "response_quality@1",
     "context_retention": "context_retention@1",
-    "canvas_grounding": "canvas_grounding@1",
+    "canvas_grounding": "canvas_grounding@2",
 }
 
 
@@ -113,7 +113,7 @@ def _parser() -> argparse.ArgumentParser:
         "--judge",
         metavar="NAME",
         help="run the configured semantic judge (response_quality@1, context_retention@1 "
-        "or canvas_grounding@1)",
+        "or canvas_grounding@2)",
     )
     return parser
 

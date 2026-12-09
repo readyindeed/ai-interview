@@ -16,7 +16,7 @@ The result file sits in ``evals/results/`` (gitignored) with ``kind:
   re-checked. In fake mode the estimator is ``fake``, not a tokenizer.
 * The time to the first reply token is not measured: the arm is decision-only.
   ``decision_path_ms`` is the context, the decision call and the guard.
-* The judge (``--judge canvas_grounding@1``) is opt-in; without it the judge
+* The judge (``--judge canvas_grounding@2``) is opt-in; without it the judge
   metrics say ``pending``. Unknown usage or cost stays ``null``, never 0.
 * A decision text that contains the reference-design canary is withheld.
 """

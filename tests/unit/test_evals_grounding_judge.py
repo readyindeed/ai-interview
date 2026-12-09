@@ -93,14 +93,22 @@ class _Stub:
 
 
 def test_the_rules_file_is_versioned_and_says_it_is_uncalibrated() -> None:
-    assert CANVAS_GROUNDING == "canvas_grounding@1"
-    assert RULES_FILE == REPO_ROOT / "evals/judges/canvas_grounding.v1.md"
+    assert CANVAS_GROUNDING == "canvas_grounding@2"
+    assert RULES_FILE == REPO_ROOT / "evals/judges/canvas_grounding.v2.md"
     text = RULES_FILE.read_text(encoding="utf-8")
     for anchor in ("design_relevance", "alternative_accepted", '"0"', '"1"', '"2"', "uncertain"):
         assert anchor in text
     calibration = (REPO_ROOT / "evals/judges/README.md").read_text(encoding="utf-8")
-    assert "canvas_grounding@1" in calibration
+    assert "canvas_grounding@2" in calibration
     assert "human labels: pending" in calibration
+
+
+def test_the_rules_name_the_escapes_the_projection_writes() -> None:
+    # REA-133: v1 says "`<`, `>` and `&` stand for `<`, `>` and `&`"; the \u
+    # escapes had become the characters themselves when the file was written.
+    text = RULES_FILE.read_text(encoding="utf-8")
+    assert r"`\u003c`, `\u003e` and `\u0026` stand for `<`, `>` and `&`" in text
+    assert "`<`, `>` and `&` stand for" not in text
 
 
 def test_the_prompt_digest_names_the_rules_file() -> None:
@@ -288,7 +296,7 @@ async def test_the_gateway_judge_runs_the_judge_task_with_its_own_prompt_version
     ]
     assert records[0].task == "judge"
     ref = records[0].prompt_ref
-    assert (ref.prompt_id, ref.prompt_version) == ("canvas_grounding", "1")
+    assert (ref.prompt_id, ref.prompt_version) == ("canvas_grounding", "2")
     assert ref.prompt_sha256 == grounding_prompt_sha256()
     with pytest.raises(JudgeError, match="budget"):
         await judge.judge(item)

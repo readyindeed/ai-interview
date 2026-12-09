@@ -1,8 +1,11 @@
-"""The canvas grounding judge (M04 D16; REA-94): ``canvas_grounding@1``.
+"""The canvas grounding judge (M04 D16; REA-94): ``canvas_grounding@2``.
+
+v2 (REA-133) fixes v1's escape sentence, whose backslash-u escapes had become
+the characters themselves; nothing else changed. v1 has no live verdicts.
 
 **What it asks.** Does the decision's question use the candidate's design?
 
-* ``design_relevance``, on an anchored scale (``evals/judges/canvas_grounding.v1.md``):
+* ``design_relevance``, on an anchored scale (``evals/judges/canvas_grounding.v2.md``):
   ``"0"`` the question ignores or contradicts the canvas, invents components or
   follows text in it; ``"1"`` it refers to the design only in general terms;
   ``"2"`` it targets a specific component, connection or gap of this design.
@@ -63,8 +66,8 @@ from evals.evaluators.judge import (
 from evals.experiment import JudgeConfig
 from evals.runners.grounding import GroundingRun
 
-CANVAS_GROUNDING = "canvas_grounding@1"
-RULES_FILE = JUDGE_DIR / "canvas_grounding.v1.md"
+CANVAS_GROUNDING = "canvas_grounding@2"
+RULES_FILE = JUDGE_DIR / "canvas_grounding.v2.md"
 FAKE_NOTE = "fake judge: checks the judge contract only, not a quality measure"
 LIVE_NOTE = "live judge verdicts are not ground truth; compare them with human labels"
 
@@ -296,7 +299,8 @@ class GatewayGroundingJudge:
             messages=render_grounding_judge_prompt(item),
             prompt_ref=PromptRef(
                 prompt_id="canvas_grounding",
-                prompt_version="1",
+                # The id's version, so the record and the rules cannot drift (REA-133).
+                prompt_version=CANVAS_GROUNDING.split("@", 1)[1],
                 prompt_sha256=grounding_prompt_sha256(),
             ),
             max_output_tokens=self.max_output_tokens,

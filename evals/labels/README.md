@@ -28,3 +28,20 @@ One JSON object per line, one line per seeded fact of one judged run:
 | `labeled_at` | ISO 8601 date |
 
 Agreement is computed by hand until there are enough labels to justify a tool. Count verdict agreement and relevance agreement apart, and leave `uncertain` out of both.
+
+## Format: `canvas_grounding/<run_id>.jsonl` (REA-133)
+
+One JSON object per line, one line per criterion of one judged run: `design_relevance` for every case, and `alternative_accepted` as well for a `valid_alternative` case.
+
+| Field | Value |
+|---|---|
+| `run_id` | the result file's `run_id` |
+| `case` | the case id |
+| `arm` | the arm id (`decision`) |
+| `criterion` | `design_relevance` or `alternative_accepted` |
+| `label` | `design_relevance`: `"0"`, `"1"`, `"2"` or `uncertain`; `alternative_accepted`: `pass`, `fail` or `uncertain`, as the judge rules define them (`evals/judges/canvas_grounding.v2.md`) |
+| `note` | optional, at most 300 characters |
+| `labeler` | a role, never a name or an e-mail address (for example `developer-1`) |
+| `labeled_at` | ISO 8601 date |
+
+Label from the case, the canvas and the decision's reply brief, before reading the judge's verdict. Compare per criterion and leave `uncertain` out. For `design_relevance`, report agreement on the exact rating and on "2 vs not 2" apart (`evals/judges/README.md`).

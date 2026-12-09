@@ -18,7 +18,7 @@ arms:
     workflow_version: decision-first@3
     prompt: decision@4+response@4
     component: decision
-# Opt in with --judge canvas_grounding@1; a fake judge checks the contract only.
+# Opt in with --judge canvas_grounding@2; a fake judge checks the contract only.
 judge:
   provider: baseten
   model: zai-org/GLM-5.3-Flash
