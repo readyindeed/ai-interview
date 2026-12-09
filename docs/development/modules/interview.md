@@ -811,7 +811,7 @@ recorded on REA-32. The tools themselves (T03–T05), the gateway (T06) and the 
 these contracts. Code: `backend/app/interview/tools/` (`contracts`, `specs`, `authorization`,
 `budget`, `serialization`). Like `interview/domain/`, these modules import no provider, framework or
 database code (`tests/unit/test_interview_tools_boundary.py`). The tool implementations live beside
-them: `constraints` (REA-63, below).
+them: `capacity` (REA-49, held to the same import rule) and `constraints` (REA-63), both below.
 
 ### Authorization matrix (M05 D3)
 
@@ -915,6 +915,52 @@ infinity, the result becomes `tool_failed` with message `result_too_large` or
 `StagedEffects` holds the constraint IDs staged in a turn attempt, **at most 1**. It lives in the
 turn graph state (`TurnState.staged`) and is handed to the M02 atomic commit; on failure or
 cancellation it is discarded and constraint state is unchanged.
+
+### `estimate_capacity` (REA-49, M05 D7)
+
+`estimate_capacity` (`backend/app/interview/tools/capacity.py`) is a pure, synchronous function from
+the parsed `EstimateCapacityArguments` to a `ToolSuccess`. No I/O, no session, database or network
+access. Invalid arguments never reach it: `screen_tool_call` refuses them with `invalid_arguments`.
+
+| Output | Formula (the fixed `formula` string) | Unit |
+|---|---|---|
+| `avg_read_qps` | `daily_active_users * reads_per_user_per_day / 86400` | `req/s` |
+| `avg_write_qps` | `daily_active_users * writes_per_user_per_day / 86400` | `req/s` |
+| `peak_read_qps` | `avg_read_qps * peak_to_average_ratio` | `req/s` |
+| `peak_write_qps` | `avg_write_qps * peak_to_average_ratio` | `req/s` |
+| `storage_bytes_per_day` | `daily_active_users * writes_per_user_per_day * avg_write_payload_bytes * replication_factor` | `bytes/day` |
+| `total_storage_bytes` | `storage_bytes_per_day * retention_days` | `bytes` |
+| `ingress_bytes_per_sec` | `avg_write_qps * avg_write_payload_bytes` | `bytes/s` |
+| `egress_bytes_per_sec` | `avg_read_qps * avg_read_response_bytes` | `bytes/s` |
+
+```json
+{"avg_read_qps":{"value":11570.0,"unit":"req/s","formula":"daily_active_users * reads_per_user_per_day / 86400"},
+ "...": "...",
+ "missing_inputs":[]}
+```
+
+Task decisions approved by the developer on 2026-12-09 (REA-49):
+
+- **Exact arithmetic.** Each input becomes a `Fraction` of the decimal the model wrote
+  (`Fraction(str(0.1)) == 1/10`), so binary floating point never shifts a tie. Derived outputs (peak,
+  total, ingress, egress) use the exact values, not the rounded ones.
+- **Rounding.** Once, at the end, to 4 significant figures, **half up**, as by hand: 1.0005 gives
+  1.001 and 12,345 gives 12,350.
+- **`value` is always a float** in the JSON: `11570.0`, `150000000000.0`, `1e+26`. The largest valid
+  inputs give about 3.65e30 and a result of well under 4096 bytes.
+- **`missing_inputs` is always present**, `[]` when nothing is missing, in argument order. It lists
+  the null inputs among `reads_per_user_per_day`, `writes_per_user_per_day`,
+  `avg_read_response_bytes`, `avg_write_payload_bytes` and `retention_days`; an output that needs
+  one of them is left out. `replication_factor` (null means 1) and `peak_to_average_ratio` (null
+  means 2.0) are never missing. With every optional input null the result is `ok: true` with only
+  `missing_inputs`.
+- **Formulas are fixed** per output and symbolic; they do not change when a default applies. The
+  model learns the defaults from the tool description (`tools@1`, T07). There is no separate
+  "defaults applied" field.
+
+Results hold no candidate text, so no `data_trust` marker. The T07 executor runs the function under
+its 200 ms `asyncio.timeout`; the function never awaits, so the timeout could not interrupt it, but
+the D7 bounds keep it to a few dozen exact operations.
 
 ### The constraint catalog and `add_constraint` (REA-63, M05 D9, D10, D11)
 

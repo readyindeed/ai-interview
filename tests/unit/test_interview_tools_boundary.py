@@ -2,8 +2,10 @@
 
 ``contracts``, ``specs``, ``authorization``, ``budget`` and ``serialization``
 import no provider, framework, database or web code: only a few standard
-library modules, Pydantic, the interview domain and the M04 node ID type. The
-tool implementations (T03-T05) are not scanned here; they may need services.
+library modules, Pydantic, the interview domain and the M04 node ID type.
+``capacity`` (REA-49) is a pure calculation and is held to the same rule. The
+other tool implementations (T04, T05) are not scanned here; they may need
+services.
 
 Limit: a static scan of ``import`` statements, as in ``test_interview_domain_boundary``.
 """
@@ -16,9 +18,19 @@ import pytest
 import app.interview.tools as tools
 
 TOOLS_ROOT = Path(tools.__file__).parent
-CONTRACT_MODULES = ("contracts", "specs", "authorization", "budget", "serialization")
+CONTRACT_MODULES = ("contracts", "specs", "authorization", "budget", "serialization", "capacity")
 ALLOWED_ROOTS = frozenset(
-    {"collections", "dataclasses", "enum", "json", "math", "types", "typing", "pydantic"}
+    {
+        "collections",
+        "dataclasses",
+        "enum",
+        "fractions",
+        "json",
+        "math",
+        "types",
+        "typing",
+        "pydantic",
+    }
 )
 ALLOWED_APP_MODULES = ("app.interview.domain", "app.interview.tools", "app.canvas.schemas")
 

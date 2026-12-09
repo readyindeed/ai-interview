@@ -13,5 +13,6 @@ in ``docs/development/modules/interview.md`` §16.
 | ``authorization`` | ``authorize_tool``, ``tools_for_phase``, ``screen_tool_call`` |
 | ``budget`` | ``MAX_TOOL_ITERATIONS``, ``MAX_TOOL_CALLS``, ``ToolBudget`` |
 | ``serialization`` | ``serialize_tool_result`` (4096-byte cap) |
+| ``capacity`` | ``estimate_capacity``, the ``estimate_capacity`` tool (REA-49) |
 | ``constraints`` | ``stage_constraint``, the ``add_constraint`` tool (REA-63) |
 """
