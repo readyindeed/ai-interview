@@ -86,7 +86,7 @@ Do not claim tests passed unless they ran successfully. If tools, credentials, d
 - Decision First, Response Second: model proposes action; deterministic backend validates it; response model streams the approved action without tools. Normal flow uses two calls; tools, summaries and retries may add calls.
 - Persist candidate input and immutable canvas revision before execution. Keep turn graph execution temporary; PostgreSQL domain state is authoritative. Commit assistant message, phase/state changes and staged constraints atomically only on successful completion.
 - Stop/disconnect triggers best-effort cancellation; keep failed input for idempotent retry with original revision. No resumable token stream. Prevent conflicting writes. Emit committed phase changes after commit.
-- Decision-only bounded agent loop: initially 3 tool iterations and 5 total calls per turn. Validate authorization, phase, arguments and budgets; reject unauthorized calls, prevent duplicate constraint activation, stop safely at limits. Never fabricate a tool result.
+- Decision-only bounded agent loop: initially 3 tool iterations and 5 total tool calls per turn. Validate authorization, phase, arguments and budgets; reject unauthorized calls, prevent duplicate constraint activation, stop safely at limits. Never fabricate a tool result.
 
 | Tool | Allowed phases | Effect |
 |---|---|---|

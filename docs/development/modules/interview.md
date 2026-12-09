@@ -39,6 +39,7 @@ Names follow M01 where they overlap: `client_turn_id`, `state_version`, and the 
 | Lazy phase summaries: trigger and input selection | `backend/app/interview/phase_summaries.py` (M03-T02, REA-20) |
 | Decision and response packs, budgets, evidence ids | `backend/app/interview/workflow/packing.py` (M03-T04, REA-31) |
 | Context mechanisms (packs, budget, compression, summaries, facts) | `backend/app/context/`, see [context.md](context.md) (M03) |
+| Tool contracts: specs, D3 matrix, budget, results (§16) | `backend/app/interview/tools/` (M05-T01, REA-32) |
 
 `interview/domain/` is pure Python and Pydantic: no LangGraph, LangChain, LiteLLM, database or
 clock. Time is passed in as an argument.
@@ -785,3 +786,126 @@ is unchanged by them.
   from its start for every session. Every E2E spec that sends turns walks the same sequence, so a new
   keyless flow (M04, M07, M08) appends turns and never reorders them. The invalid-output eval cases
   keep their own fake data and do not reuse this fixture.
+
+## 16. Tools (M05)
+
+Contracts from REA-32 (M05-T01), refining the
+[M05 Technical Decisions](https://linear.app/ready-indeed/document/m05-technical-decisions-e48d522bbb04)
+(cited as M05 Dn) and `ARCHITECTURE.md` §7. Task decisions approved by the developer on 2026-12-09 are
+recorded on REA-32. The tools themselves (T03–T05), the gateway (T06) and the loop (T07) build on
+these contracts. Code: `backend/app/interview/tools/` (`contracts`, `specs`, `authorization`,
+`budget`, `serialization`). Like `interview/domain/`, these modules import no provider, framework or
+database code (`tests/unit/test_interview_tools_boundary.py`).
+
+### Authorization matrix (M05 D3)
+
+| Tool | Allowed phases | Effect |
+|---|---|---|
+| `estimate_capacity` | `capacity_estimation`, `deep_dive` | Read-only deterministic calculation |
+| `inspect_canvas` | `high_level_design`, `deep_dive` | Read-only graph analysis of the turn's frozen revision |
+| `add_constraint` | `deep_dive` | Stages one predefined scenario constraint |
+
+`problem_introduction`, `requirements_clarification`, `tradeoffs_wrapup` and `completed` have no
+tools: `tools_for_phase` returns an empty tuple, and their decision calls get no `tools` parameter.
+`authorize_tool(phase, name)` re-checks every requested call: a name that is not one of the three
+gives `unknown_tool`, a known tool outside its phases `tool_not_allowed_in_phase`. There is no fourth
+tool and no `submit_decision` tool.
+
+### Argument models
+
+Strict, as `InterviewDecision` (§7): every field required, `null` for an absent optional value,
+`additionalProperties: false`, strict types (`"10"` is not 10, `true` is not 1; an integer is a
+valid number), no NaN or infinity. `ToolSpec.json_schema()` is sent as the tool's parameters; it is
+flat (no `$ref`) and has no defaults. Anything that fails parsing, unparseable JSON included, gives
+`invalid_arguments` with a message naming fields and rules, never values.
+
+| Tool | Arguments |
+|---|---|
+| `estimate_capacity` (D7) | `daily_active_users` int 1–10,000,000,000 (never null); nullable: `reads_per_user_per_day`, `writes_per_user_per_day` number 0–1,000,000; `avg_read_response_bytes`, `avg_write_payload_bytes` int 0–1,000,000,000; `retention_days` int 1–36,500; `replication_factor` int 1–10 (null means 1); `peak_to_average_ratio` number 1–20 (null means 2.0) |
+| `inspect_canvas` (D8) | `analyses`: 1–5 unique values of `summary`, `disconnected_nodes`, `cycles`, `paths`, `dependencies`; `from_node_id`, `to_node_id`, `node_id` nullable, the M04 node pattern `^n[1-9][0-9]{0,3}$`; `max_paths` int 1–10 (null means 5). `paths` needs both end IDs and `dependencies` needs `node_id` |
+| `add_constraint` (D9) | `constraint_id` matching `^[a-z0-9_-]{1,64}$` |
+
+- **Nullable capacity inputs (approved 2026-12-09).** D7 lists `missing_inputs`; with only two
+  nullable inputs it could never be filled. So every input except `daily_active_users`, which every
+  output needs, may be null.
+- **Unique `analyses`** is checked by the model, not sent as `uniqueItems`: that keyword is not in
+  OpenAI's strict-mode list (unverified whether it would be refused).
+- **Descriptions.** `ToolSpec` has no description. What the model reads about each tool is the
+  versioned prompt `tools@1` (`backend/app/prompts/decision/tools.v1.md`, M05 D16), written in T07.
+
+Timeouts (D12), applied by the T07 executor with `asyncio.timeout`: `estimate_capacity` 200 ms,
+`inspect_canvas` 500 ms, `add_constraint` 300 ms. An asyncio timeout cannot interrupt synchronous
+code that never awaits; the argument bounds keep the pure computations small.
+
+### Budget (M05 D1)
+
+`MAX_TOOL_ITERATIONS = 3` and `MAX_TOOL_CALLS = 5` are constants, not settings. An **iteration** is
+one decision response with at least one tool call; a **tool call** is every requested invocation,
+rejected, malformed and duplicate ones included. A `ToolBudget` lives for one turn attempt; a user
+retry starts with a new one. `start_iteration` refuses the 4th iteration and `take_call` the 6th
+call; neither counter ever passes its limit. `tools_available` is false once either limit is reached:
+the next decision step is then the finalization.
+
+Derived, not a separate limit: a turn attempt makes at most **4 decision calls** (3 tool iterations
+and 1 finalization) and **1 response call**. Gateway retries and summary calls are outside the tool
+budget and are recorded in `llm_calls`.
+
+### Checks before a call runs
+
+`screen_tool_call(phase, name, arguments_raw, budget)` applies, in order (approved 2026-12-09):
+
+1. take one call from the budget; none left → `tool_budget_exhausted`;
+2. `authorize_tool` → `unknown_tool` or `tool_not_allowed_in_phase`;
+3. parse the arguments → `invalid_arguments`;
+4. the duplicate key seen before in this attempt → `duplicate_tool_call`.
+
+The budget comes first, so every rejected or duplicate call has consumed it. The **duplicate key** is
+the tool name plus the parsed arguments as sorted-key compact JSON, so key order and `1` against
+`1.0` do not matter; list order does. Only calls that pass steps 2 and 3 are remembered. A call in a
+step that offered no tools (a tool-less phase, or the finalization) is not screened; T07 records it
+as `tool_not_allowed_in_phase` or `tool_budget_exhausted` without executing it.
+
+### Error codes (M05 D6)
+
+`ToolErrorCode` is exactly: `unknown_tool`, `tool_not_allowed_in_phase`, `invalid_arguments`,
+`tool_timeout`, `tool_failed`, `tool_budget_exhausted`, `duplicate_tool_call`,
+`unknown_constraint`, `duplicate_constraint`, `constraint_limit_reached`. They go back to the model
+as results and never fail the turn by themselves. The turn-level codes (`agent_loop_aborted`,
+`model_capability_missing`, plus `decision_invalid` and `context_budget_exceeded`) belong to T06 and
+T07.
+
+### Result shape and serializer (M05 D5)
+
+Every requested call gets exactly one result. A rejection says the tool was not executed; a result
+is never invented.
+
+```text
+{"ok":true,"data_trust":"untrusted_candidate_content","truncated":true,"result":{...}}
+{"ok":false,"error":{"code":"...","message":"..."}}
+```
+
+`data_trust` appears when the tool set `ToolSuccess.contains_candidate_content` (results with canvas
+labels); `truncated` appears only when something was trimmed. `serialize_tool_result` writes compact
+UTF-8 JSON of at most **4096 bytes**. A larger success is trimmed, never cut mid-value: while it does
+not fit, the last item of the list with the most items is removed (ties: the first such list in
+document order). Only lists reached through objects are trimmed; items of a list are kept whole, so
+a path or cycle is complete or absent. If nothing is left to trim, or the result holds NaN or
+infinity, the result becomes `tool_failed` with message `result_too_large` or
+`result_not_serializable`. The serializer also returns the byte count and the `truncated` flag for
+`tool_executions.result_meta` (T08).
+
+### Staging (M05 D9, D10)
+
+`StagedEffects` holds the constraint IDs staged in a turn attempt, **at most 1**. It lives in the
+turn graph state and is handed to the M02 atomic commit; on failure or cancellation it is
+discarded and constraint state is unchanged. The `add_constraint` checks (`duplicate_tool_call`,
+`unknown_constraint`, `duplicate_constraint`, `constraint_limit_reached`, in that order) are T05.
+
+### Finalization (M05 D13)
+
+After the third tool iteration, or when the call budget is spent, the loop makes exactly one
+finalization decision call: no `tools`, `response_format` = `InterviewDecision`, plus the trusted
+note from `backend/app/prompts/decision/finalize.v1.md`. Tool calls in its response are ignored and
+recorded as `tool_budget_exhausted`. Invalid content gives `decision_invalid` (retryable, no repair
+call, no fallback). The normal guards and the response stage then run unchanged; the response model
+never receives tools. Implemented in T07.
