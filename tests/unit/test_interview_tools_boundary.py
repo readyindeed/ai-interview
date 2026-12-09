@@ -3,9 +3,10 @@
 ``contracts``, ``specs``, ``authorization``, ``budget`` and ``serialization``
 import no provider, framework, database or web code: only a few standard
 library modules, Pydantic, the interview domain and the M04 node ID type.
-``capacity`` (REA-49) is a pure calculation and is held to the same rule. The
-other tool implementations (T04, T05) are not scanned here; they may need
-services.
+``capacity`` (REA-49) is a pure calculation and is held to the same rule, as is
+``canvas_inspection`` (REA-56), which may also use the pure graph analyses of
+``app.canvas.analysis``: it never reaches the database, so it can neither read
+the draft nor write the canvas. ``constraints`` (T05) is not scanned here.
 
 Limit: a static scan of ``import`` statements, as in ``test_interview_domain_boundary``.
 """
@@ -18,7 +19,15 @@ import pytest
 import app.interview.tools as tools
 
 TOOLS_ROOT = Path(tools.__file__).parent
-CONTRACT_MODULES = ("contracts", "specs", "authorization", "budget", "serialization", "capacity")
+CONTRACT_MODULES = (
+    "contracts",
+    "specs",
+    "authorization",
+    "budget",
+    "serialization",
+    "capacity",
+    "canvas_inspection",
+)
 ALLOWED_ROOTS = frozenset(
     {
         "collections",
@@ -29,10 +38,16 @@ ALLOWED_ROOTS = frozenset(
         "math",
         "types",
         "typing",
+        "uuid",
         "pydantic",
     }
 )
-ALLOWED_APP_MODULES = ("app.interview.domain", "app.interview.tools", "app.canvas.schemas")
+ALLOWED_APP_MODULES = (
+    "app.interview.domain",
+    "app.interview.tools",
+    "app.canvas.schemas",
+    "app.canvas.analysis",
+)
 
 
 def _imports(path: Path) -> list[str]:

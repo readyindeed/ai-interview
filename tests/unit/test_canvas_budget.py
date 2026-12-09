@@ -10,6 +10,7 @@ The counts use the fake adapter's estimate (``ceil(chars / 4)`` + 4 per
 message), the same as every keyless test: no LiteLLM, no provider call.
 """
 
+import uuid
 from collections.abc import Iterator
 from dataclasses import replace
 from typing import Any
@@ -35,6 +36,7 @@ from app.llm.fake import FakeLlmAdapter
 from app.llm.gateway import LlmGateway
 from tests.unit.test_context_policy import approved, turn_context
 
+REVISION_ID = uuid.UUID("00000000-0000-4000-8000-000000000002")
 MODELS = ModelConfig(fast="fast-model", balanced="balanced-model", quality="quality-model")
 LOG_IDS = {"session_id": "s-1", "turn_id": "t-1", "request_id": "r-1", "attempt": 1}
 
@@ -73,7 +75,7 @@ def big_graph(nodes: int, *, description: bool, attributes: int) -> SemanticGrap
 
 async def fit(graph: SemanticGraphV1, target: int = CANVAS_TOKEN_TARGET) -> Any:
     return await fit_canvas_projection(
-        TurnCanvas(revision_no=2, graph=graph),
+        TurnCanvas(revision_id=REVISION_ID, revision_no=2, graph=graph),
         counter=GatewayTokenCounter(gateway()),
         model="fast-model",
         target=target,
@@ -163,7 +165,10 @@ def test_the_event_serializes_with_d12s_from_and_to_keys() -> None:
 
 
 def deep_dive(graph: SemanticGraphV1) -> Any:
-    return replace(turn_context(Phase.DEEP_DIVE), canvas=TurnCanvas(revision_no=2, graph=graph))
+    return replace(
+        turn_context(Phase.DEEP_DIVE),
+        canvas=TurnCanvas(revision_id=REVISION_ID, revision_no=2, graph=graph),
+    )
 
 
 async def test_a_prepared_call_records_and_logs_the_degrade() -> None:
@@ -204,7 +209,11 @@ async def test_a_call_without_a_degrade_has_no_events() -> None:
 async def test_the_counts_view_is_never_measured_or_degraded() -> None:
     context = replace(
         turn_context(Phase.REQUIREMENTS_CLARIFICATION),
-        canvas=TurnCanvas(revision_no=2, graph=big_graph(100, description=True, attributes=8)),
+        canvas=TurnCanvas(
+            revision_id=REVISION_ID,
+            revision_no=2,
+            graph=big_graph(100, description=True, attributes=8),
+        ),
     )
     prepared = await prepare_decision(gateway(), context, log_context=LOG_IDS)
     assert prepared.context_meta["events"] == []

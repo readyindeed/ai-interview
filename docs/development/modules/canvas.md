@@ -38,6 +38,7 @@ runs measured the eval's canvas items at 48 to 621 tokens.
 | Save, freeze, get revision | `backend/app/canvas/service.py` | T03 (`freeze`), T04 (`save_draft`, reads), T07 (`get_turn_revision`) (built) |
 | REST routes | `backend/app/canvas/api.py` | T04 (built) |
 | Semantic projection | `backend/app/canvas/projection.py` | T08 (built) |
+| Graph analyses for `inspect_canvas` (summary, disconnected nodes and components, cycles, paths, dependencies) | `backend/app/canvas/analysis.py` | M05-T04, REA-56 (built; interview module spec §16) |
 | Evidence validator | `backend/app/canvas/evidence.py` | T07 (built) |
 | Context policy | `backend/app/interview/context_policy.py` | T08 (built) |
 | Editor, API client, ID allocator, icons | `frontend/src/canvas/` | T05 (built) |
@@ -399,7 +400,7 @@ e1 n1->n2 [sync_request] "reads"
   `candidate_canvas`, P1, `untrusted=true`. It takes the semantic graph only, so the layout cannot
   reach it. No coordinates, sizes, handles, viewport or screenshots.
 * `disconnected` lists the nodes no edge touches, or `none`. Paths, cycles and dependencies belong to
-  the later `inspect_canvas` tool. Counts use the singular for one (`1 edge`).
+  the `inspect_canvas` tool (`canvas/analysis.py`, REA-56; interview module spec §16). Counts use the singular for one (`1 edge`).
 * Attributes are sorted by key and written `{key:"value", ...}` (keys are safe identifiers, D5).
   The description follows as `desc:"..."` (approved for REA-75); its line breaks become the JSON
   escape `\n`, so every node is one line.

@@ -10,8 +10,9 @@ Shape, compact JSON, UTF-8, with optional keys only when they apply:
 The text is at most ``MAX_TOOL_RESULT_BYTES`` bytes of UTF-8. A larger success is
 trimmed, never cut mid-value: while it does not fit, the last item of the list
 with the most items is removed (ties: the first such list in document order),
-and ``truncated: true`` is set. Only lists reached through objects are
-trimmed; the items of a list are kept whole, so a path or a cycle is either
+and ``truncated: true`` is set; it is also set when the tool trimmed the
+result itself (``ToolSuccess.truncated``, REA-56). Only lists reached through
+objects are trimmed; the items of a list are kept whole, so a path or a cycle is either
 complete or absent. If nothing is left to trim and the result still does not
 fit, or it holds a value JSON cannot carry (NaN, infinity), the text is a
 ``tool_failed`` failure instead. Each removal re-encodes the result, which is
@@ -22,7 +23,7 @@ import json
 from dataclasses import dataclass
 from typing import Any, Final
 
-from app.interview.tools.contracts import ToolErrorCode, ToolFailure, ToolResult
+from app.interview.tools.contracts import ToolErrorCode, ToolFailure, ToolResult, ToolSuccess
 
 MAX_TOOL_RESULT_BYTES: Final = 4096
 DATA_TRUST_UNTRUSTED: Final = "untrusted_candidate_content"
@@ -47,7 +48,7 @@ def serialize_tool_result(result: ToolResult) -> SerializedToolResult:
         body = json.loads(_dump(result.result))
     except ValueError:
         return _encode_failure(ToolFailure.of(ToolErrorCode.TOOL_FAILED, RESULT_NOT_SERIALIZABLE))
-    truncated = False
+    truncated = result.truncated
     while True:
         envelope: dict[str, Any] = {"ok": True}
         if result.contains_candidate_content:
@@ -73,6 +74,17 @@ def _dump(value: Any) -> str:
 def _encode_failure(failure: ToolFailure) -> SerializedToolResult:
     text = _dump(failure.model_dump(mode="json"))
     return SerializedToolResult(text=text, byte_count=len(text.encode("utf-8")), truncated=False)
+
+
+def encoded_size(result: ToolSuccess) -> int:
+    """UTF-8 bytes of ``result``'s text if nothing were trimmed; a tool's fitting measure."""
+    envelope: dict[str, Any] = {"ok": True}
+    if result.contains_candidate_content:
+        envelope["data_trust"] = DATA_TRUST_UNTRUSTED
+    if result.truncated:
+        envelope["truncated"] = True
+    envelope["result"] = result.result
+    return len(_dump(envelope).encode("utf-8"))
 
 
 def _longest_list(node: Any) -> list[Any] | None:

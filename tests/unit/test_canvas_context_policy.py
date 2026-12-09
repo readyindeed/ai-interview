@@ -11,6 +11,7 @@ after an advance from Capacity Estimation, it opens High-Level Design and sees
 the full projection, while that turn's decision saw the counts.
 """
 
+import uuid
 from dataclasses import replace
 
 import pytest
@@ -39,6 +40,7 @@ PHASES = list(INTERVIEW_PHASE_ORDER)
 LATER = [Phase.HIGH_LEVEL_DESIGN, Phase.DEEP_DIVE, Phase.TRADEOFFS_WRAPUP]
 EARLIER = [Phase.PROBLEM_INTRODUCTION, Phase.REQUIREMENTS_CLARIFICATION, Phase.CAPACITY_ESTIMATION]
 
+REVISION_ID = uuid.UUID("00000000-0000-4000-8000-000000000004")
 GRAPH = SemanticGraphV1.model_validate(
     {
         "schema_version": 1,
@@ -55,7 +57,7 @@ GRAPH = SemanticGraphV1.model_validate(
         "edges": [{"id": "e1", "source": "n1", "target": "n2", "kind": "sync_request"}],
     }
 )
-CANVAS = TurnCanvas(revision_no=4, graph=GRAPH)
+CANVAS = TurnCanvas(revision_id=REVISION_ID, revision_no=4, graph=GRAPH)
 
 
 def with_canvas(phase: Phase, canvas: TurnCanvas | None = CANVAS) -> TurnContext:

@@ -84,8 +84,12 @@ class InspectCanvasArguments(ToolArguments):
     def _check_analyses(self) -> Self:
         if len(set(self.analyses)) != len(self.analyses):
             raise ValueError("analyses must be unique")
-        if "paths" in self.analyses and (self.from_node_id is None or self.to_node_id is None):
-            raise ValueError("paths needs from_node_id and to_node_id")
+        if "paths" in self.analyses:
+            if self.from_node_id is None or self.to_node_id is None:
+                raise ValueError("paths needs from_node_id and to_node_id")
+            # Approved on 2026-12-09 (REA-56): a way back to the same node is a cycle.
+            if self.from_node_id == self.to_node_id:
+                raise ValueError("from_node_id and to_node_id must differ for paths")
         if "dependencies" in self.analyses and self.node_id is None:
             raise ValueError("dependencies needs node_id")
         return self

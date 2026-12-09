@@ -138,3 +138,15 @@ def test_the_input_result_is_not_mutated() -> None:
     success = ToolSuccess(result={"ids": ids})
     serialize_tool_result(success)
     assert success.result["ids"] == ids
+
+
+def test_a_result_the_tool_trimmed_itself_is_marked_truncated() -> None:
+    # ``inspect_canvas`` fits its own result so its labels match its node IDs
+    # (REA-56); the envelope still says that something was left out.
+    serialized = serialize_tool_result(ToolSuccess(result={"ids": ["n1"]}, truncated=True))
+    assert serialized.text == '{"ok":true,"truncated":true,"result":{"ids":["n1"]}}'
+    assert serialized.truncated is True
+
+
+def test_a_result_is_not_marked_truncated_by_default() -> None:
+    assert ToolSuccess(result={}).truncated is False

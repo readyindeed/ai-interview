@@ -811,7 +811,8 @@ recorded on REA-32. The tools themselves (T03–T05), the gateway (T06) and the 
 these contracts. Code: `backend/app/interview/tools/` (`contracts`, `specs`, `authorization`,
 `budget`, `serialization`). Like `interview/domain/`, these modules import no provider, framework or
 database code (`tests/unit/test_interview_tools_boundary.py`). The tool implementations live beside
-them: `capacity` (REA-49, held to the same import rule) and `constraints` (REA-63), both below.
+them: `capacity` (REA-49) and `canvas_inspection` (REA-56), both held to the same import rule, and
+`constraints` (REA-63), all below.
 
 ### Authorization matrix (M05 D3)
 
@@ -838,7 +839,7 @@ flat (no `$ref`) and has no defaults. Anything that fails parsing, unparseable J
 | Tool | Arguments |
 |---|---|
 | `estimate_capacity` (D7) | `daily_active_users` int 1–10,000,000,000 (never null); nullable: `reads_per_user_per_day`, `writes_per_user_per_day` number 0–1,000,000; `avg_read_response_bytes`, `avg_write_payload_bytes` int 0–1,000,000,000; `retention_days` int 1–36,500; `replication_factor` int 1–10 (null means 1); `peak_to_average_ratio` number 1–20 (null means 2.0) |
-| `inspect_canvas` (D8) | `analyses`: 1–5 unique values of `summary`, `disconnected_nodes`, `cycles`, `paths`, `dependencies`; `from_node_id`, `to_node_id`, `node_id` nullable, the M04 node pattern `^n[1-9][0-9]{0,3}$`; `max_paths` int 1–10 (null means 5). `paths` needs both end IDs and `dependencies` needs `node_id` |
+| `inspect_canvas` (D8) | `analyses`: 1–5 unique values of `summary`, `disconnected_nodes`, `cycles`, `paths`, `dependencies`; `from_node_id`, `to_node_id`, `node_id` nullable, the M04 node pattern `^n[1-9][0-9]{0,3}$`; `max_paths` int 1–10 (null means 5). `paths` needs both end IDs, and they must differ (REA-56); `dependencies` needs `node_id` |
 | `add_constraint` (D9) | `constraint_id` matching `^[a-z0-9_-]{1,64}$` |
 
 - **Nullable capacity inputs (approved 2026-12-09).** D7 lists `missing_inputs`; with only two
@@ -901,7 +902,8 @@ is never invented.
 ```
 
 `data_trust` appears when the tool set `ToolSuccess.contains_candidate_content` (results with canvas
-labels); `truncated` appears only when something was trimmed. `serialize_tool_result` writes compact
+labels); `truncated` appears only when something was trimmed, by the serializer or by the tool itself
+(`ToolSuccess.truncated`, set by `inspect_canvas`, REA-56). `serialize_tool_result` writes compact
 UTF-8 JSON of at most **4096 bytes**. A larger success is trimmed, never cut mid-value: while it does
 not fit, the last item of the list with the most items is removed (ties: the first such list in
 document order). Only lists reached through objects are trimmed; items of a list are kept whole, so
@@ -961,6 +963,62 @@ Task decisions approved by the developer on 2026-12-09 (REA-49):
 Results hold no candidate text, so no `data_trust` marker. The T07 executor runs the function under
 its 200 ms `asyncio.timeout`; the function never awaits, so the timeout could not interrupt it, but
 the D7 bounds keep it to a few dozen exact operations.
+
+### `inspect_canvas` (REA-56, M05 D8, D12)
+
+`inspect_canvas(arguments, canvas)` (`backend/app/interview/tools/canvas_inspection.py`) answers
+questions about the candidate's design with facts from the graph. The graph algorithms are pure
+functions in the canvas module (`backend/app/canvas/analysis.py`, which owns the graph); the tool
+checks node IDs, runs the requested analyses and shapes the result. No new dependency.
+
+Task decisions approved by the developer on 2026-12-09 and 2026-12-10 (recorded on REA-56):
+
+- **Which canvas.** The caller passes `TurnContext.canvas`: the turn's frozen revision, which
+  `load_turn_inputs` reads once per turn attempt through `canvas_service.get_turn_revision`
+  (`turns.canvas_revision_id`). It is the revision the decision's projection shows; a retry sees the
+  first attempt's revision. The tool reads and writes no database, so the 500 ms timeout can never
+  cancel a query and it can neither read the draft nor change the canvas. `TurnCanvas` carries
+  `revision_id` for the result.
+- **Order.** Node IDs compare by their number (`n2` before `n10`), as in M04. Two edges between the
+  same nodes with different kinds are one connection.
+- **Cycles.** Johnson's algorithm, stopped after 10. A cycle starts at its lowest-numbered node and
+  does not repeat it at the end (`["n1","n2","n3"]` is n1 → n2 → n3 → n1). Ordered by start node,
+  then lexicographically, **not** shortest first. No hop cap.
+- **Paths.** Yen's k-shortest simple paths: shortest first, ties lexicographically, at most
+  `max_paths` (null means 5), at most 20 hops. Both algorithms never enumerate everything, so a
+  100-node, 200-edge graph with an astronomical number of cycles and paths takes milliseconds.
+- **Caps.** `cycles_capped` / `paths_capped` are true when more cycles exist, or a path that is not
+  listed (over the count or the hop cap).
+- `paths` from a node to itself is `invalid_arguments` (checked by `InspectCanvasArguments`).
+
+| Key | Present |
+|---|---|
+| `revision_id`, `node_count`, `edge_count` | always |
+| `node_counts_by_type` (types present, M04 type order) | `summary` |
+| `disconnected_node_ids`, `components` (weakly connected, single nodes included) | `disconnected_nodes` |
+| `cycles`, `cycles_capped` | `cycles` |
+| `paths`, `paths_capped` | `paths` |
+| `dependencies`: `upstream` (sources of edges into the node), `downstream` (targets) | `dependencies` |
+| `labels`: `{node_id: label}` for exactly the node IDs above | when there are any |
+
+Keys follow this order whatever the order of `analyses`. No layout data. A result with `labels` is
+marked `data_trust: "untrusted_candidate_content"`; labels are only ever JSON string values.
+
+**Errors.** No revision for the turn → `tool_failed` with message `canvas_unavailable`. A node ID
+argument that is not in the revision → `invalid_arguments` naming the fields, never the values;
+every non-null ID argument is checked, also one the requested analyses do not use.
+
+**Byte cap.** The tool fits its result to 4096 bytes itself, so labels always match the IDs left in
+it. A result that fits is returned whole. Otherwise the lists are filled again in the order
+`dependencies` → `paths` → `cycles` → `disconnected_node_ids` → `components`: each takes its items in
+order while the result, labels included, still fits, and at the first that does not, the next list
+is tried. Every list is a prefix of the full answer and `truncated: true` is set. The serializer's
+rule (drop from the list with the most items) was the first choice; it was replaced on 2026-12-10
+because a single 100-node component, one item needing 100 labels, made it drop the requested cycles
+and paths first (1,895 against 3,744 bytes kept on the worst-case fixture).
+
+Measured in the unit tests: the worst cases (100 nodes, 200 edges, 60-character labels of 1 and 4
+bytes per character, every analysis) take about 10 ms against the 500 ms timeout.
 
 ### The constraint catalog and `add_constraint` (REA-63, M05 D9, D10, D11)
 
