@@ -20,5 +20,5 @@ Background milestone documents derived from the approved architecture, agent rul
 
 **Total:** 73 issues across 11 milestones.
 
-The original per-task issue files were not imported into the repository; Linear replaces them. Future task breakdowns are proposals, not approved implementation contracts. No work is marked complete. Optional full-duplex, barge-in and fully streaming voice are intentionally excluded.
+The original per-task issue files were not imported into the repository; Linear replaces them. Future task breakdowns are proposals, not approved implementation contracts. This file does not track status: milestone progress and acceptance are recorded in Linear, where the developers tick each milestone's acceptance criteria. Optional full-duplex, barge-in and fully streaming voice are intentionally excluded.
 
