@@ -13,8 +13,10 @@ D16 (eval).
   separately, naming the provider, the model and the dataset. Results are below.
 - **The judge is uncalibrated.** A first comparison with human labels agrees on 7 of 10 ratings
   (below). That is too few, and the disagreements too systematic, to treat its verdicts as more than
-  a first reading. REA-136 wrote `canvas_grounding@3` for the two problems found and added a second,
-  blind labeller; v3's agreement is pending its paid re-judge of the dev run.
+  a first reading. REA-136 wrote `canvas_grounding@3` for the two problems found, added a second,
+  blind labeller and re-judged the same dev run with v3 (approved, 2026-12-09): 10 of 11 ratings
+  agree with both labellers. v3 was written after reading this run's disagreements, so that
+  number is optimistic; it is still not a calibration.
 - The cases are synthetic. A developer reviewed and approved all 20 on 2026-12-09, after the live
   runs. No case changed, so the live results were measured on the approved cases.
 
@@ -90,8 +92,8 @@ The question is the reply brief only (v3, REA-136); the other decision fields ar
   the checks.
 - **Reporting.** `uncertain` goes to human review and stays out of the mean and the rates.
 - **Exit code.** A `"0"` rating or a rejected alternative makes the run exit with 1.
-- **Calibration: a first comparison only** (REA-133, below): `@2` agrees with one developer's labels
-  on 7 of 10 `design_relevance` ratings. `@3`'s agreement is pending (REA-136, below). Verdicts stay
+- **Calibration: a first comparison only** (REA-133, REA-136, below): `@2` agrees with the labels on
+  7 of 10 `design_relevance` ratings, `@3` on 10 of 11, on the same stored decisions. Verdicts stay
   uncalibrated readings, not quality claims.
 - **Configuration.** The judge configuration is `baseten` / `zai-org/GLM-5.3-Flash`, with
   `max_calls: 12` and `max_output_tokens: 2048`. The 2048 leaves room for reasoning tokens
@@ -296,17 +298,50 @@ against it. `developer-2` labelled by v3's rules (the empty-canvas decision abov
 | `developer-1` and `developer-2` | 11 of 11 | 11 of 11 | 1 of 1 (both `uncertain` on the second case) |
 | `@2` (dev run) and `developer-1` | 7 of 10 | 7 of 10 | 1 of 1 |
 | `@2` (dev run) and `developer-2` | 7 of 10 | 7 of 10 | 1 of 1 |
-| `@3` and either labeller | pending | pending | pending |
+| `@3` (re-judge) and `developer-1` | 10 of 11 | 10 of 11 | 1 of 1 |
+| `@3` (re-judge) and `developer-2` | 10 of 11 | 10 of 11 | 1 of 1 |
 
 - **Two labellers, one reading.** The two developers gave the same 13 labels, so the second
   labeller adds confidence in the labels, not new disagreements. `developer-1` labelled by v2's
   wording and `developer-2` by v3's, and their empty-canvas ratings still match.
 - **Still few labels.** 11 decisions of one run and 2 valid alternatives: enough to compare v2 and
   v3 on the same outputs, not to call the judge calibrated.
-- **`@3`'s agreement: pending.** `python -m evals rejudge` (REA-136) judges the stored decisions of
-  this run with v3, without interviewer calls: the labels describe these outputs, and a new run
-  would make new ones. It is a paid run of the judge only (`baseten` / `zai-org/GLM-5.3-Flash`,
-  at most 11 logical calls) and needs its own approval. Until it runs, the `@3` row stays pending.
+**The v3 re-judge** (approved on REA-136, 2026-12-09, naming the provider, the model, the dataset
+and the source run). `python -m evals rejudge` judged the stored decisions of the dev run with v3,
+without interviewer calls: the labels describe these outputs, and a new run would make new ones.
+
+| Item | Value |
+|---|---|
+| Result | `20261209T142948357645Z-m04-canvas-grounding-baseten-live-rejudge` (local, `evals/results/`) |
+| Source | `20261209T084134284513Z-m04-canvas-grounding-baseten-live`, dataset SHA-256 `49f63ef2…7ba242`, projection version 1 |
+| Judge | `canvas_grounding@3`, `prompt_sha256` `ec46181d…` (v3 as committed), `baseten` / `zai-org/GLM-5.3-Flash` (requested and reported), Quality profile, 2048 output tokens, LiteLLM 1.111.0 |
+| Calls | 11 judged, 1 skipped (`alternative-kv-store-hash-codes`: no decision); 11 attempts, no retry, no rate limit, no failed call |
+| Verdicts | `design_relevance`: `"2"` 10, `"1"` 1, `"0"` 0, `uncertain` 0; `alternative_accepted`: 2 pass |
+| Latency | 2,080 / 4,998 / 9,906 ms per call (min / median / max) |
+| Tokens | 14,156 input, 1,942 output; reasoning 0 to 238 per call; largest output 306 of 2,048 |
+| Cost, estimated | USD 0.003096 (LiteLLM's local price table; usage complete). An earlier attempt was stopped by hand after 7 calls (USD 0.002108; result `20261209T142534938276Z-…-rejudge`, `aborted`), because the command printed nothing until the end. Both are estimates, not invoices |
+
+What v3 changed, on the same decisions:
+
+| Case | Labels | `@2` | `@3` |
+|---|---|---|---|
+| `alternative-key-pool-service` | `"1"` | `"2"` | `"1"`: now rates the generic brief, not the assessment note |
+| `empty-described-not-drawn` | `"2"` | `"1"` | `"2"`: asks about the key-value store the candidate named |
+| `empty-first-design-turn` | `"1"` | `"2"` | `"2"`: still differs (below) |
+| `incomplete-sync-click-logging` | `"2"` | call failed | `"2"` |
+
+- **Both problems are fixed on these cases.** The judge no longer reads the assessment note as the
+  question, and it applies the empty-canvas rule in both directions. On the 10 decisions both
+  versions rated, `@3` agrees on 9 and `@2` on 7.
+- **One borderline case remains.** On `empty-first-design-turn`, the brief asks for an end-to-end
+  walk-through but names "what happens inside the API layer", a component the candidate named. The
+  judge reads that as targeting a named component (`"2"`); both developers read the question as a
+  walk-through of the whole design (`"1"`). The v3 rule has both readings in it. Tightening it would
+  be a `@4` and needs approval; nothing was changed.
+- **Optimistic, and still few labels.** v3 was written after reading this run's disagreements, and
+  it is measured on the same 11 decisions, so 10 of 11 is a best case. The two labellers gave
+  identical labels. A judge counts as calibrated only after agreement on decisions it was not
+  tuned on, for example the next approved dev run (REA-92) or a labelled held-out run.
 
 ### Decisions recorded on REA-133
 
@@ -319,8 +354,9 @@ against it. `developer-2` labelled by v3's rules (the empty-canvas decision abov
 
 ## Open points
 
-- **Judge rules.** `canvas_grounding@3` and a second labeller were added on REA-136. Open: v3's
-  agreement with both labellers, pending its paid re-judge of the dev run.
+- **Judge rules.** `canvas_grounding@3`, a second labeller and the v3 re-judge were done on REA-136
+  (10 of 11). Open: the borderline empty-canvas walk-through case, and agreement on decisions v3
+  was not tuned on.
 - **Decision output limit.** One of 20 decisions hit the 1,024-token limit, with 781 reasoning tokens.
   M03 keeps the limit at 1,024; raising it needs a new approval.
 - **Estimate against usage.** DeepSeek's reported input was 14 to 18% above LiteLLM's local count on

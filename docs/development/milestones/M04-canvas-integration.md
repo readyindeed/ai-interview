@@ -194,7 +194,7 @@ Unit tests are in `tests/unit/`, integration tests in `tests/integration/`, brow
 ### Open items for the reviewer
 
 - **Paid grounding runs.** Done on REA-133 (2026-12-09): a dev run with the judge and a held-out run without it, each approved separately.
-- **Grounding cases and judge.** The 20 cases were reviewed and approved, and one developer labelled the dev run (REA-133). `canvas_grounding@2` agrees on 7 of 10 ratings. REA-136 wrote `canvas_grounding@3` (rates the brief only; settles the empty-canvas anchor) and added a second, blind labeller; v3's agreement is pending its paid re-judge of the dev run.
+- **Grounding cases and judge.** The 20 cases were reviewed and approved, and one developer labelled the dev run (REA-133). `canvas_grounding@2` agrees on 7 of 10 ratings. REA-136 wrote `canvas_grounding@3` (rates the brief only; settles the empty-canvas anchor), added a second, blind labeller and re-judged the same decisions with v3: 10 of 11 agree. A best case, since v3 was tuned on them; the judge is still uncalibrated.
 - **The 2,000-token canvas target** (D12): kept as a soft target, going over it accepted (decided on REA-133, 2026-12-09). Live canvas items measured 48 to 621 tokens; a 50-node design still degrades and a 100-node design is still over the target at `labels_only` (offline counts).
 - **Node and edge limits.** Whether 100 nodes, 200 edges and the D5 text limits are enough for real designs is still open. The eval cases have at most 24 nodes.
 - **Out of scope until decided:** groups or zones (for example regions) and "revert to an earlier revision".
