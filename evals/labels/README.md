@@ -2,7 +2,7 @@
 
 Judge verdicts are not ground truth. Human labels written here are what each judge is calibrated against.
 
-No labels exist yet. The first labels will be for `context_retention@1` (REA-57), on the outputs of the approved live run of 2026-12-06 (`docs/development/experiments/M03-context-retention.md`).
+The first labels are for `canvas_grounding@2` (REA-133), on the dev run of 2026-12-09: `canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`. `context_retention@1` (REA-57) has none yet.
 
 ## Rules
 

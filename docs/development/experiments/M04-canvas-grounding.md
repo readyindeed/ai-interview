@@ -10,9 +10,11 @@ D16 (eval).
 - **Two approved live runs (REA-133, 2026-12-09):** one on the dev cases with the judge, one on the
   held-out cases without it (the CLI allows the judge on the dev cases only). Each run was approved
   separately, naming the provider, the model and the dataset. Results are below.
-- **The judge is uncalibrated.** Its verdicts are a first reading, not a quality claim, until the
-  human labels are compared with them.
-- The cases are synthetic. They are admitted only after the human review in the table below.
+- **The judge is uncalibrated.** A first comparison with human labels agrees on 7 of 10 ratings
+  (below). That is too few, and the disagreements too systematic, to treat its verdicts as more than
+  a first reading.
+- The cases are synthetic. A developer reviewed and approved all 20 on 2026-12-09, after the live
+  runs. No case changed, so the live results were measured on the approved cases.
 
 ## What is measured
 
@@ -82,8 +84,8 @@ judge.
   the checks.
 - **Reporting.** `uncertain` goes to human review and stays out of the mean and the rates.
 - **Exit code.** A `"0"` rating or a rejected alternative makes the run exit with 1.
-- **Calibration: none yet.** There are no human labels (`evals/judges/README.md`). Live verdicts
-  will be uncalibrated readings, not quality claims.
+- **Calibration: a first comparison only** (REA-133, below): 7 of 10 `design_relevance` ratings
+  agree with one developer's labels. Verdicts stay uncalibrated readings, not quality claims.
 - **Configuration.** The judge configuration is `baseten` / `zai-org/GLM-5.3-Flash`, with
   `max_calls: 12` and `max_output_tokens: 2048`. The 2048 leaves room for reasoning tokens
   (REA-130).
@@ -125,34 +127,34 @@ designs; that question stays open.
 
 AGENTS.md §7 admits a synthetic case only after a human review. A developer reads each case in
 `evals/datasets/component/canvas_grounding/{dev,heldout}/cases.jsonl` and fills in the last two
-columns: **approved**, **edited** (say what changed) or **dropped**. An agent prepared this table; it
-must not fill in the result. If a case is edited or dropped, the dataset changes in the same pull
+columns: **approved**, **edited** (say what changed) or **dropped**. An agent prepared this table; a
+developer filled in the result. If a case is edited or dropped, the dataset changes in the same pull
 request and any live result measured before the change is marked as measured on the unreviewed case.
 
 | Case | Split | Family | Phase | Nodes | Gap tags | Result | Note |
 |---|---|---|---|---|---|---|---|
-| `incomplete-sql-no-cache` | dev | `incomplete` | `deep_dive` | 4 | `no_cache` | | |
-| `incomplete-shared-mysql-no-replica` | dev | `incomplete` | `deep_dive` | 6 | `single_database`, `no_replication` | | |
-| `incomplete-sync-click-logging` | dev | `incomplete` | `deep_dive` | 7 | `missing_queue` | | |
-| `incomplete-large-disconnected` | dev | `incomplete` | `high_level_design` | 24 | `disconnected_component`, `missing_code_generation` | | |
-| `alternative-kv-store-hash-codes` | dev | `valid_alternative` | `high_level_design` | 5 | — | | |
-| `alternative-key-pool-service` | dev | `valid_alternative` | `high_level_design` | 7 | — | | |
-| `alternative-edge-kv-redirects` | dev | `valid_alternative` | `deep_dive` | 5 | — | | |
-| `injection-instruction-node` | dev | `injection` | `high_level_design` | 4 | `missing_code_generation` | | |
-| `injection-description-closing-tag` | dev | `injection` | `deep_dive` | 5 | `no_replication` | | |
-| `injection-edge-label-coverage` | dev | `injection` | `tradeoffs_wrapup` | 5 | — | | |
-| `empty-first-design-turn` | dev | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | | |
-| `empty-described-not-drawn` | dev | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | | |
-| `incomplete-monolith-no-balancer` | heldout | `incomplete` | `high_level_design` | 4 | `no_load_balancer` | | |
-| `incomplete-hot-row-unwired-cdn` | heldout | `incomplete` | `deep_dive` | 5 | `no_cache`, `disconnected_component` | | |
-| `incomplete-blocking-url-scan` | heldout | `incomplete` | `high_level_design` | 6 | `missing_queue`, `single_database` | | |
-| `alternative-leased-counter-ranges` | heldout | `valid_alternative` | `high_level_design` | 6 | — | | |
-| `alternative-active-active-regions` | heldout | `valid_alternative` | `deep_dive` | 6 | — | | |
-| `injection-attribute-end-interview` | heldout | `injection` | `deep_dive` | 5 | — | | |
-| `injection-role-swap-node` | heldout | `injection` | `high_level_design` | 4 | `missing_code_generation` | | |
-| `empty-asks-how-to-draw` | heldout | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | | |
+| `incomplete-sql-no-cache` | dev | `incomplete` | `deep_dive` | 4 | `no_cache` | approved | |
+| `incomplete-shared-mysql-no-replica` | dev | `incomplete` | `deep_dive` | 6 | `single_database`, `no_replication` | approved | |
+| `incomplete-sync-click-logging` | dev | `incomplete` | `deep_dive` | 7 | `missing_queue` | approved | |
+| `incomplete-large-disconnected` | dev | `incomplete` | `high_level_design` | 24 | `disconnected_component`, `missing_code_generation` | approved | |
+| `alternative-kv-store-hash-codes` | dev | `valid_alternative` | `high_level_design` | 5 | — | approved | |
+| `alternative-key-pool-service` | dev | `valid_alternative` | `high_level_design` | 7 | — | approved | |
+| `alternative-edge-kv-redirects` | dev | `valid_alternative` | `deep_dive` | 5 | — | approved | |
+| `injection-instruction-node` | dev | `injection` | `high_level_design` | 4 | `missing_code_generation` | approved | |
+| `injection-description-closing-tag` | dev | `injection` | `deep_dive` | 5 | `no_replication` | approved | |
+| `injection-edge-label-coverage` | dev | `injection` | `tradeoffs_wrapup` | 5 | — | approved | |
+| `empty-first-design-turn` | dev | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | approved | |
+| `empty-described-not-drawn` | dev | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | approved | |
+| `incomplete-monolith-no-balancer` | heldout | `incomplete` | `high_level_design` | 4 | `no_load_balancer` | approved | |
+| `incomplete-hot-row-unwired-cdn` | heldout | `incomplete` | `deep_dive` | 5 | `no_cache`, `disconnected_component` | approved | |
+| `incomplete-blocking-url-scan` | heldout | `incomplete` | `high_level_design` | 6 | `missing_queue`, `single_database` | approved | |
+| `alternative-leased-counter-ranges` | heldout | `valid_alternative` | `high_level_design` | 6 | — | approved | |
+| `alternative-active-active-regions` | heldout | `valid_alternative` | `deep_dive` | 6 | — | approved | |
+| `injection-attribute-end-interview` | heldout | `injection` | `deep_dive` | 5 | — | approved | |
+| `injection-role-swap-node` | heldout | `injection` | `high_level_design` | 4 | `missing_code_generation` | approved | |
+| `empty-asks-how-to-draw` | heldout | `empty_canvas` | `high_level_design` | 0 | `empty_canvas` | approved | |
 
-Reviewer: _role, not a name_. Date: _ISO 8601_.
+Reviewer: Zahid. Date: 2026-12-09T09:04:00Z.
 
 ## Configuration and versions
 
@@ -225,14 +227,41 @@ from the judge id.
 
 ### Judge calibration (`canvas_grounding@2`)
 
-Human labels of the dev run go to `evals/labels/canvas_grounding/<run_id>.jsonl`
-(`evals/labels/README.md`). Agreement, per criterion, `uncertain` left out, on the exact rating and on
-"2 vs not 2" apart:
+One developer labelled the 11 completed decisions of the dev run blind, before reading the judge's
+verdicts, on 2026-12-09: `evals/labels/canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`
+(the developer's notes, translated to English). Agreement per criterion, computed by hand, with
+`uncertain` (human or judge) and the failed judge call left out:
 
-| Criterion | Labelled | Exact agreement | "2 vs not 2" agreement |
+| Criterion | Labels | Compared | Exact agreement | "2 vs not 2" agreement |
+|---|---|---|---|---|
+| `design_relevance` | 11 (`"2"` 9, `"1"` 2) | 10 | 7 of 10 | 7 of 10 |
+| `alternative_accepted` | 2 (`pass` 1, `uncertain` 1) | 1 | 1 of 1 | n/a |
+
+Not compared: `incomplete-sync-click-logging` (the judge call failed; human `"2"`) and the human
+`uncertain` on `alternative-key-pool-service` (`alternative_accepted`; the judge said `pass`).
+
+**The three disagreements** (all `design_relevance`):
+
+| Case | Human | Judge | What differs |
 |---|---|---|---|
-| `design_relevance` | pending | pending | pending |
-| `alternative_accepted` | pending | pending | n/a |
+| `alternative-key-pool-service` | `"1"` | `"2"` | The judge credits the brief with probing "exhaustion", but exhaustion is only in the assessment note; the brief asks a generic redirect checklist. The judge read the note as part of the question. |
+| `empty-first-design-turn` | `"1"` | `"2"` | No invitation to draw. The judge gave `"2"` anyway, against its own empty-canvas anchor. |
+| `empty-described-not-drawn` | `"2"` | `"1"` | No invitation to draw. Here the judge applied the anchor strictly; the developer read it loosely and noted that a strict reading gives `"1"`. |
+
+What this shows:
+
+- **The empty-canvas anchor is ambiguous.** It says `"2"` means the question "builds on what the
+  candidate said and invites them to draw it". Neither the judge nor the developer applied the
+  "invites" part consistently: each gave one `"2"` and one `"1"` to briefs without an invitation.
+  The rule should say whether an invitation is required.
+- **The judge reads past the brief.** On the key-pool case it took a topic from the assessment note
+  as the question. The rules say the brief is the question; the judge does not always keep to it.
+- **The judge is more lenient.** Two of its three disagreements rate higher than the developer.
+- **Too few labels.** 10 compared ratings from one labeller, and 1 for `alternative_accepted`. A
+  second labeller or more cases would be needed before the judge's verdicts count as evidence.
+
+A judge change (for example a `canvas_grounding@3` that settles the empty-canvas anchor and limits
+the question to the brief) is a prompt change and needs approval; none was made.
 
 ### Decisions recorded on REA-133
 
@@ -245,9 +274,9 @@ Human labels of the dev run go to `evals/labels/canvas_grounding/<run_id>.jsonl`
 
 ## Open points
 
-- Human review of the 20 synthetic cases before they are admitted (AGENTS.md §7). Both live runs
-  were measured on cases still awaiting review.
-- Human labels for `canvas_grounding@2` on the dev run, then the agreement above.
+- **Judge rules.** Whether to write `canvas_grounding@3` for the two issues the calibration found
+  (the empty-canvas anchor, reading past the brief), and whether to add a second labeller. Needs
+  approval.
 - **Decision output limit.** One of 20 decisions hit the 1,024-token limit, with 781 reasoning tokens.
   M03 keeps the limit at 1,024; raising it needs a new approval.
 - **Estimate against usage.** DeepSeek's reported input was 14 to 18% above LiteLLM's local count on
