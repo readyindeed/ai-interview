@@ -246,6 +246,17 @@ Sessions created before REA-16 have version 1 snapshots without checklists. Appr
 The M02 endpoints answer `session_outdated` the same way: pause, resume, finish and `GET /state`
 (§11; P3, approved 2026-11-30).
 
+### Snapshot version 3: the constraint catalog (REA-63)
+
+`scenario.yaml` may list `constraints:` (§16, M05 D9). The key is optional, so the file stays
+`schema_version: 2`; `url-shortener` is now version 3 with two constraints. Because `scenario` is
+snapshotted whole, the snapshot carries the catalog and is now `snapshot_schema_version: 3`.
+
+A version 2 snapshot has no `constraints` key. Approved on 2026-12-09: it reads as an empty catalog,
+and its session keeps taking turns (`SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS = {2, 3}`). Only version 1
+still answers `session_outdated`. In such a session `add_constraint` finds no constraint
+(`unknown_constraint`).
+
 ## 6. Coverage and domain state
 
 `interview_sessions.domain_state` (JSONB, `state.v1`, D6):
@@ -656,9 +667,13 @@ D6 and D7 are not repeated here. In short:
 - Pause, resume and finish refuse a running turn, so through the API the compare-and-set never
   loses in normal use. It is the last line of defence against a concurrent writer (D7); the
   integration test simulates one (approved 2026-12-02, REA-23).
-- `turns.workflow_version = decision-first@3` (`@1` before REA-45; `@2` adds the guard's step D rows
+- `turns.workflow_version = decision-first@4` (`@1` before REA-45; `@2` adds the guard's step D rows
   2 and 3; `@3`, REA-31, adds the M03 context: lazy phase summaries before the decision, budgeted
-  and compressed packs, `decision@3`/`response@3`, and evidence from the pack as sent).
+  and compressed packs, `decision@3`/`response@3`, and evidence from the pack as sent; `@4`,
+  REA-63, adds the scenario constraints: active ones in the decision context, the staged one in the
+  response and in the commit, `decision@5`/`response@5`).
+- The commit also inserts the turn's staged constraint, if any, into `session_constraints`, in the
+  same transaction (§16, M05 D10).
 - The guarded record lives in memory until the commit (REA-45 review, 2026-12-02). The graph's
   `guard` node puts it in `TurnOutcome.decided` (`workflow/turn_graph.py`), and `commit` stores that
   same object. `run_turn(..., outcome=...)` lets the eval runner read the decision and the guard
@@ -795,7 +810,8 @@ Contracts from REA-32 (M05-T01), refining the
 recorded on REA-32. The tools themselves (T03–T05), the gateway (T06) and the loop (T07) build on
 these contracts. Code: `backend/app/interview/tools/` (`contracts`, `specs`, `authorization`,
 `budget`, `serialization`). Like `interview/domain/`, these modules import no provider, framework or
-database code (`tests/unit/test_interview_tools_boundary.py`).
+database code (`tests/unit/test_interview_tools_boundary.py`). The tool implementations live beside
+them: `constraints` (REA-63, below).
 
 ### Authorization matrix (M05 D3)
 
@@ -897,9 +913,65 @@ infinity, the result becomes `tool_failed` with message `result_too_large` or
 ### Staging (M05 D9, D10)
 
 `StagedEffects` holds the constraint IDs staged in a turn attempt, **at most 1**. It lives in the
-turn graph state and is handed to the M02 atomic commit; on failure or cancellation it is
-discarded and constraint state is unchanged. The `add_constraint` checks (`duplicate_tool_call`,
-`unknown_constraint`, `duplicate_constraint`, `constraint_limit_reached`, in that order) are T05.
+turn graph state (`TurnState.staged`) and is handed to the M02 atomic commit; on failure or
+cancellation it is discarded and constraint state is unchanged.
+
+### The constraint catalog and `add_constraint` (REA-63, M05 D9, D10, D11)
+
+**Catalog.** `constraints:` in `scenario.yaml` (`ScenarioConstraint`, `app/content/schemas.py`):
+
+```yaml
+constraints:
+  - id: regional-outage                 # ^[a-z0-9_-]{1,64}$, unique in the scenario
+    title: A data center goes offline   # at most 80 characters
+    candidate_text: >-                  # at most 600; what the candidate is told
+      The data center that hosts your primary database loses power ...
+    interviewer_note: >-                # at most 400; decision context only
+      Probes failure handling: ...
+    related_checklist_ids: [failure-handling, partitioning]  # optional; must exist in the scenario
+```
+
+Texts are non-blank. A missing key is an empty list. The catalog is part of the snapshot (§5) and
+reaches the turn through `TurnProjection.constraints`.
+
+**Tool.** `stage_constraint` (`backend/app/interview/tools/constraints.py`) is pure and synchronous:
+it takes the parsed `AddConstraintArguments`, the snapshot catalog, the active ids and the turn's
+`StagedEffects`, and returns the result and the new staged effects. No database access. Checks
+after the executor's `duplicate_tool_call`, in order: not in the catalog → `unknown_constraint`;
+already active → `duplicate_constraint`; one already staged this turn → `constraint_limit_reached`.
+Success: `{status: "staged", constraint_id, title, interviewer_note}`. Rejection messages are fixed
+texts and never echo the id. The T07 executor calls it under its 300 ms timeout.
+
+**Turn start.** `load_turn_inputs` reads the session's active constraint ids once per turn attempt,
+oldest first (`TurnContext.active_constraint_ids`). Neither the tool nor the packs read the table
+again.
+
+**Context.** The decision pack has a trusted P0 `active_constraints` item (title, candidate text,
+interviewer note of each active constraint; `(none)` without any). The response pack has a trusted
+P0 `new_constraint` item: the title and candidate text of the constraint staged this turn, or
+`(none)`. The interviewer note never reaches a response, and constraints that were already active do
+not either. `response@5` tells the reply to present a constraint to introduce faithfully, without
+adding details, and to ask how the design handles it. An id the catalog does not hold raises
+`ValueError` rather than being dropped. Details: context module spec §2.
+
+**Commit.** `turn_commit.commit_turn` inserts each staged constraint into `session_constraints` after
+the compare-and-set, in the same transaction as the assistant message and the state changes, with
+`activated_turn_id` and the phase the turn started in (always `deep_dive`; anything else is a bug and
+raises). A violation of `UNIQUE(session_id, constraint_id)` fails the turn with `state_conflict`
+(retryable); any failure rolls the row back with everything else. A constraint stays active for the
+rest of the session.
+
+**Tables** (`0007_agent_tools`, M05 D11). `session_constraints` as above. `tool_executions` is created
+here and written from T08 (REA-85); it has no ORM model yet. Checks besides D11, approved on
+2026-12-09: the constraint id pattern, the phase names, the tool `status` list (`succeeded` and the
+D6 codes), `iteration` 1–4, `sequence` and `turn_attempt` ≥ 1, `duration_ms` ≥ 0 or null and
+`tool_name` at most 64 characters. Every `tool_executions` column except `duration_ms` is NOT NULL,
+`llm_call_id` included. Indexes: primary keys and the unique constraint only.
+
+**Until T07.** Nothing in the live graph stages a constraint yet. The integration tests start the
+graph with `StagedEffects` already in its state (a test-only wrapper, no production seam). When the
+guard changes the action (for example to `redirect`), a staged constraint is still committed and
+introduced: D10 commits it with any successful turn. Whether that is right is open for T07.
 
 ### Finalization (M05 D13)
 

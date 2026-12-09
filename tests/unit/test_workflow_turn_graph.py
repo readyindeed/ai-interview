@@ -24,6 +24,7 @@ from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.domain.guards import ACTION_BRIEF
 from app.interview.events import EventSequencer, TurnEvent
 from app.interview.service import TranscriptEntry
+from app.interview.tools.contracts import StagedEffects
 from app.interview.turn_commit import CommittedTurn
 from app.interview.workflow import turn_graph
 from app.interview.workflow.context import TurnContext
@@ -93,14 +94,18 @@ class Harness:
         self.records: list[AttemptRecord] = []
         self.committed: list[str] = []
         self.records_committed: list[TurnDecisionRecord] = []
+        self.staged_committed: list[StagedEffects] = []
         self.outcome = TurnOutcome()
 
         async def recorder(record: AttemptRecord) -> None:
             self.records.append(record)
 
-        async def commit(reply: str, record: TurnDecisionRecord) -> CommittedTurn:
+        async def commit(
+            reply: str, record: TurnDecisionRecord, staged: StagedEffects
+        ) -> CommittedTurn:
             self.committed.append(reply)
             self.records_committed.append(record)
+            self.staged_committed.append(staged)
             return COMMITTED
 
         self.events = EventSequencer(self.ctx.turn_id)
@@ -173,6 +178,14 @@ async def test_the_commit_gets_the_proposal_the_approved_action_and_the_adjustme
         ("changed_action_brief", proposed.response_brief, ACTION_BRIEF),
     ]
     assert record.approved.response_brief == ACTION_BRIEF
+
+
+async def test_a_turn_that_staged_nothing_commits_empty_staged_effects() -> None:
+    """M05 D10 (REA-63): ``commit`` always gets the attempt's staged effects;
+    until the T07 executor stages something, they are empty."""
+    harness = Harness(fake(FakeStructured.of(decision())))
+    await harness.run()
+    assert harness.staged_committed == [StagedEffects()]
 
 
 async def test_each_call_sees_only_what_d10_allows() -> None:
@@ -432,7 +445,7 @@ async def test_every_call_sends_its_context_meta() -> None:
     (response_request,) = harness.adapter.requests
     for request, policy in ((decision_request, "decision"), (response_request, "response")):
         meta = ContextMeta.model_validate(request.context_meta)
-        assert meta.policy_version == f"{policy}-context@3"
+        assert meta.policy_version == f"{policy}-context@4"
         assert (meta.W, meta.R, meta.estimator) == (128_000, 1024, "fake")
         assert meta.estimated_input_tokens > 0
         assert meta.estimate_error_ratio is None  # filled per attempt by the recorder

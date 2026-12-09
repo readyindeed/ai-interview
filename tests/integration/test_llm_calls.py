@@ -382,7 +382,7 @@ async def test_a_row_carries_versions_identity_and_correlation(
 
     # M03 A2 (REA-18): ``<task>@<N>`` from the manifest, and the digest of the
     # exact template the call used (the phase's files, joined).
-    assert (row.prompt_id, row.prompt_version) == ("response", "response@4")
+    assert (row.prompt_id, row.prompt_version) == ("response", "response@5")
     assert row.prompt_sha256 == default_registry().source("response", "problem_introduction").sha256
     assert (row.task, row.profile) == ("response", "balanced")
     assert row.model_reported == "fake-model-2026-01-01"
@@ -397,13 +397,13 @@ async def test_a_row_carries_versions_identity_and_correlation(
     assert row.ttft_ms is not None and row.latency_ms is not None
     assert row.latency_ms >= row.ttft_ms >= 0
 
-    assert (decision.prompt_id, decision.prompt_version) == ("decision", "decision@4")
+    assert (decision.prompt_id, decision.prompt_version) == ("decision", "decision@5")
     assert decision.prompt_sha256 == (
         default_registry().source("decision", "problem_introduction").sha256
     )
     # M03 D13 (REA-31): how each call's context was built, and the estimate
     # against the reported input tokens (null when the provider reported none).
-    for call, policy in ((decision, "decision-context@3"), (row, "response-context@3")):
+    for call, policy in ((decision, "decision-context@4"), (row, "response-context@4")):
         meta = call.context_meta
         assert meta is not None and meta["policy_version"] == policy
         expected = meta["estimated_input_tokens"] / call.input_tokens if call.input_tokens else None

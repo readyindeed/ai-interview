@@ -15,13 +15,13 @@ dataset: evals/datasets/workflow/context_retention/dev/cases.jsonl
 mode: fake
 arms:
   - id: full-history
-    workflow_version: decision-first@3
-    prompt: decision@4+response@4
+    workflow_version: decision-first@4
+    prompt: decision@5+response@5
     component: decision
     context: full_history
   - id: phase-summaries
-    workflow_version: decision-first@3
-    prompt: decision@4+response@4
+    workflow_version: decision-first@4
+    prompt: decision@5+response@5
     component: decision
     context: phase_summaries
 # Opt-in with --judge context_retention@1; a fake judge checks the contract only.

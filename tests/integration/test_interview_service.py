@@ -95,7 +95,7 @@ async def test_create_session_snapshots_the_scenario_and_freezes_the_models(
     assert stored.scenario_id == SCENARIO_ID
     assert stored.scenario_version == scenario.meta.version
     assert stored.scenario_content_hash == scenario.content_hash
-    assert stored.snapshot_schema_version == 2  # REA-16
+    assert stored.snapshot_schema_version == 3  # REA-16, REA-63 (constraints)
     assert stored.provider == "openai"
     assert stored.model_config == {
         "fast": "gpt-5.4-mini",
@@ -954,7 +954,7 @@ async def test_begin_turn_records_the_phase_and_the_workflow_version(
     turn = await _turn(sessionmaker, begun.turn.id)
     assert (turn.phase_at_start, turn.workflow_version) == (
         "problem_introduction",
-        "decision-first@3",
+        "decision-first@4",
     )
 
 
@@ -986,7 +986,7 @@ async def test_a_retry_runs_and_records_the_workflow_it_is_given(
         turn_id=begun.turn.id,
         workflow_version=service.DECISION_FIRST_WORKFLOW_VERSION,
     )
-    assert retried.turn.workflow_version == "decision-first@3"
+    assert retried.turn.workflow_version == "decision-first@4"
     assert retried.turn.phase_at_start == "problem_introduction"
 
 

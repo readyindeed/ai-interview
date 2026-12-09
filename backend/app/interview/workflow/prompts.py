@@ -65,6 +65,7 @@ from app.content.prompts import PROMPTS_DIR, default_registry
 from app.context.models import ContextItem, ContextPack
 from app.context.untrusted import candidate_message, escape_untrusted_text
 from app.interview.context_policy import (
+    NOTHING_STAGED,
     PHASE_TITLES,
     SUMMARY_ITEM_PREFIX,
     TEMPLATE_SOURCES,
@@ -74,6 +75,7 @@ from app.interview.context_policy import (
 )
 from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import Phase
+from app.interview.tools.contracts import StagedEffects
 from app.interview.workflow.context import TurnContext
 from app.llm.contracts import ChatMessage, PromptRef
 
@@ -138,11 +140,11 @@ def decision_prompt(context: TurnContext) -> tuple[list[ChatMessage], PromptRef]
 
 
 def response_prompt(
-    context: TurnContext, approved: ApprovedAction
+    context: TurnContext, approved: ApprovedAction, *, staged: StagedEffects = NOTHING_STAGED
 ) -> tuple[list[ChatMessage], PromptRef]:
     """The response pack of ``context`` and ``approved`` rendered whole (no budget step)."""
     rules_phase, _ = response_phase_for(context.phase, approved)
-    pack = response_pack(context, approved, summaries=context.summaries)
+    pack = response_pack(context, approved, summaries=context.summaries, staged=staged)
     return render_pack(pack), prompt_ref_for("response", rules_phase)
 
 

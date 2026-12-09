@@ -113,7 +113,7 @@ def test_bad_database_url_fails_without_leaking_the_password(url: str) -> None:
 
 
 def test_script_head_is_the_latest_revision() -> None:
-    assert read_script_head() == "0006_canvas"
+    assert read_script_head() == "0007_agent_tools"
 
 
 async def test_lifespan_creates_and_disposes_the_engine(

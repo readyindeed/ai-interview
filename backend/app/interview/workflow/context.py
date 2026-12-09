@@ -56,6 +56,8 @@ class TurnContext:
     summaries: tuple[PriorPhaseSummary, ...] = ()
     # The frozen canvas revision of this turn (M04 D10); ``None`` before M04.
     canvas: TurnCanvas | None = None
+    # M05 D10: the constraints active in the session at turn start, oldest first.
+    active_constraint_ids: tuple[str, ...] = ()
 
     def guard_state(self) -> GuardState:
         return GuardState(
@@ -106,4 +108,5 @@ def build_turn_context(inputs: TurnInputs, *, now: datetime) -> TurnContext:
         transcript=tuple(inputs.transcript),
         evidence_message_ids=inputs.evidence_message_ids,
         canvas=inputs.canvas,
+        active_constraint_ids=inputs.active_constraint_ids,
     )

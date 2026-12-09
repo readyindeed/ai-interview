@@ -1,7 +1,7 @@
 # Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
 schema_version: 2
 id: url-shortener
-version: 2
+version: 3
 title: Design a URL Shortener
 summary: >-
   Design a service that turns long URLs into short links and redirects visitors
@@ -98,3 +98,36 @@ phases:
       - id: next-steps
         label: Says what they would improve or do next with more time
         required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). The decision model may introduce
+# at most one per turn with the add_constraint tool; once introduced, it stays
+# active for the session. candidate_text is told to the candidate;
+# interviewer_note is for the decision step only and never reaches the reply.
+# Original text written for this project (REA-63), reviewed by a human.
+constraints:
+  - id: viral-traffic-surge
+    title: A link goes viral
+    candidate_text: >-
+      A single short link was just shared by a very popular account. Within
+      minutes, redirects for that one link reach about 50 times the normal total
+      redirect traffic, and they stay that high for several hours. Everything
+      else stays the same.
+    interviewer_note: >-
+      Probes hot keys on the redirect path: caching per short code, a stampede
+      when a cached entry expires, a CDN or replicas in front of the redirect
+      service. A good answer keeps every other link working normally.
+    related_checklist_ids: [caching, hot-links]
+
+  - id: regional-outage
+    title: A data center goes offline
+    candidate_text: >-
+      The data center that hosts your primary database loses power and will be
+      offline for about an hour. Users in every region still open existing short
+      links, and some keep creating new ones.
+    interviewer_note: >-
+      Probes failure handling: replication and failover for reads, what happens
+      to writes (queue, reject, or promote a replica), and the risk of duplicate
+      or lost short codes after a failover. Accept either an availability-first
+      or a consistency-first answer when the trade-off is explained.
+    related_checklist_ids: [failure-handling, partitioning]

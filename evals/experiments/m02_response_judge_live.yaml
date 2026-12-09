@@ -18,8 +18,8 @@ arms:
     workflow_version: baseline-single-pass@1
     prompt: baseline_response@1
   - id: decision-first
-    workflow_version: decision-first@3
-    prompt: decision@4+response@4
+    workflow_version: decision-first@4
+    prompt: decision@5+response@5
 
 # Opt in with --judge response_quality@1. No judge calls without the flag.
 judge:

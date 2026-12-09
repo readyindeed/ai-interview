@@ -45,18 +45,18 @@ async def test_upgrade_downgrade_round_trip(
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0006_canvas",)
+        assert await _revision(engine) == ("0007_agent_tools",)
 
         caplog.clear()
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0006_canvas",)
+        assert await _revision(engine) == ("0007_agent_tools",)
         assert "Running upgrade" not in caplog.text  # the second run is a no-op
 
         await asyncio.to_thread(command.downgrade, config, "base")
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0006_canvas",)
+        assert await _revision(engine) == ("0007_agent_tools",)
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")
 
@@ -111,7 +111,7 @@ async def test_m01_sessions_are_upgraded_and_m01_check_is_restored(
         # (the whole downgrade, the later revisions' steps included, is one transaction).
         with pytest.raises(IntegrityError):
             await asyncio.to_thread(command.downgrade, config, "0003_llm_calls")
-        assert await _revision(engine) == ("0006_canvas",)
+        assert await _revision(engine) == ("0007_agent_tools",)
 
         await _sql(
             engine,
@@ -424,6 +424,200 @@ async def test_0006_canvas_tables_trigger_and_constraints(
         await clear_interview_tables(engine)
 
 
+CONSTRAINT_INSERT = (
+    "INSERT INTO session_constraints (id, session_id, constraint_id, activated_turn_id, phase)"
+    " VALUES (:id, :session_id, :constraint_id, :turn_id, :phase)"
+)
+TOOL_EXECUTION_INSERT = (
+    "INSERT INTO tool_executions (id, session_id, turn_id, turn_attempt, llm_call_id,"
+    " iteration, sequence, tool_name, provider_tool_call_id, phase, status, duration_ms,"
+    " result_meta)"
+    " VALUES (:id, :session_id, :turn_id, :turn_attempt, :llm_call_id, :iteration, :sequence,"
+    " :tool_name, 'call_1', :phase, :status, :duration_ms, CAST(:result_meta AS jsonb))"
+)
+TOOL_STATUSES = (
+    "succeeded",
+    "unknown_tool",
+    "tool_not_allowed_in_phase",
+    "invalid_arguments",
+    "tool_timeout",
+    "tool_failed",
+    "tool_budget_exhausted",
+    "duplicate_tool_call",
+    "unknown_constraint",
+    "duplicate_constraint",
+    "constraint_limit_reached",
+)
+
+
+def _constraint_row(session_id: uuid.UUID, turn_id: uuid.UUID, **overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "session_id": session_id,
+        "constraint_id": "regional-outage",
+        "turn_id": turn_id,
+        "phase": "deep_dive",
+    }
+    values.update(overrides)
+    return values
+
+
+def _execution_row(
+    session_id: uuid.UUID, turn_id: uuid.UUID, llm_call_id: uuid.UUID, **overrides: Any
+) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "session_id": session_id,
+        "turn_id": turn_id,
+        "turn_attempt": 1,
+        "llm_call_id": llm_call_id,
+        "iteration": 1,
+        "sequence": 1,
+        "tool_name": "add_constraint",
+        "phase": "deep_dive",
+        "status": "succeeded",
+        "duration_ms": 3,
+        "result_meta": '{"schema_version": 1, "result_bytes": 10, "truncated": false}',
+    }
+    values.update(overrides)
+    return values
+
+
+async def _agent_tool_tables(engine: AsyncEngine) -> int:
+    [(count,)] = await _sql(
+        engine,
+        "SELECT count(*) FROM pg_tables"
+        " WHERE tablename IN ('session_constraints', 'tool_executions')",
+    )
+    return int(count)
+
+
+async def test_0007_agent_tools_tables_and_constraints(
+    engine: AsyncEngine, test_settings: Settings
+) -> None:
+    """M05 D11 (REA-63): ``session_constraints`` and ``tool_executions``."""
+    config = alembic_config(test_settings)
+    session_id = uuid.uuid4()
+    turn_id, other_turn = uuid.uuid4(), uuid.uuid4()
+    llm_call_id = uuid.uuid4()
+    try:
+        await clear_interview_tables(engine)
+        assert await _agent_tool_tables(engine) == 2
+        await _sql(engine, SESSION_INSERT, id=session_id)
+        for seq, tid in enumerate((turn_id, other_turn), start=1):
+            await _sql(
+                engine,
+                "INSERT INTO turns (id, session_id, seq, client_turn_id, status, workflow_version)"
+                " VALUES (:id, :session_id, :seq, :client_turn_id, 'completed', 'w')",
+                id=tid,
+                session_id=session_id,
+                seq=seq,
+                client_turn_id=uuid.uuid4(),
+            )
+        await _sql(engine, LLM_CALL_INSERT, id=llm_call_id, sha=SHA, meta="{}")
+
+        # --- session_constraints --------------------------------------------------------
+        await _sql(engine, CONSTRAINT_INSERT, **_constraint_row(session_id, turn_id))
+        [row] = await _sql(engine, "SELECT created_at IS NOT NULL FROM session_constraints")
+        assert tuple(row) == (True,)
+        await _sql(
+            engine,
+            CONSTRAINT_INSERT,
+            **_constraint_row(session_id, other_turn, constraint_id="viral-traffic-surge"),
+        )
+        refused_constraints = [
+            # UNIQUE(session_id, constraint_id), even from another turn.
+            _constraint_row(session_id, other_turn),
+            _constraint_row(session_id, turn_id, constraint_id="Bad Id"),
+            _constraint_row(session_id, turn_id, constraint_id="a" * 65),
+            _constraint_row(session_id, turn_id, constraint_id="x", phase="completed"),
+            _constraint_row(session_id, turn_id, constraint_id="y", phase="nowhere"),
+            _constraint_row(session_id, uuid.uuid4(), constraint_id="z"),  # unknown turn
+            _constraint_row(uuid.uuid4(), turn_id, constraint_id="w"),  # unknown session
+        ]
+        for params in refused_constraints:
+            with pytest.raises(IntegrityError):
+                await _sql(engine, CONSTRAINT_INSERT, **params)
+
+        # --- tool_executions ------------------------------------------------------------
+        for sequence, status in enumerate(TOOL_STATUSES, start=1):
+            await _sql(
+                engine,
+                TOOL_EXECUTION_INSERT,
+                **_execution_row(
+                    session_id,
+                    turn_id,
+                    llm_call_id,
+                    sequence=sequence,
+                    status=status,
+                    duration_ms=None if status != "succeeded" else 3,
+                ),
+            )
+        await _sql(
+            engine,
+            TOOL_EXECUTION_INSERT,
+            **_execution_row(session_id, turn_id, llm_call_id, iteration=4, tool_name="x" * 64),
+        )
+        refused_executions = [
+            {"status": "ok"},
+            {"status": "agent_loop_aborted"},  # a turn-level code, not a tool status
+            {"iteration": 0},
+            {"iteration": 5},
+            {"sequence": 0},
+            {"turn_attempt": 0},
+            {"duration_ms": -1},
+            {"tool_name": "x" * 65},
+            {"llm_call_id": uuid.uuid4()},  # unknown call
+            {"llm_call_id": None},
+            {"turn_id": uuid.uuid4()},
+        ]
+        for overrides in refused_executions:
+            params = {**_execution_row(session_id, turn_id, llm_call_id), **overrides}
+            with pytest.raises(IntegrityError):
+                await _sql(engine, TOOL_EXECUTION_INSERT, **params)
+
+        # The approved index set: primary keys and the unique constraint only.
+        indexes = await _sql(
+            engine,
+            "SELECT indexname FROM pg_indexes"
+            " WHERE tablename IN ('session_constraints', 'tool_executions') ORDER BY 1",
+        )
+        assert [name for (name,) in indexes] == [
+            "session_constraints_pkey",
+            "tool_executions_pkey",
+            "uq_session_constraints_session_constraint",
+        ]
+
+        # D11: both tables go with their session (cascade); a tool execution also
+        # goes with its turn. A constraint keeps a plain reference to the turn that
+        # activated it, so that turn cannot be deleted on its own.
+        foreign_keys = await _sql(
+            engine,
+            "SELECT conname, confdeltype::text FROM pg_constraint WHERE contype = 'f'"
+            " AND conrelid IN ('session_constraints'::regclass, 'tool_executions'::regclass)"
+            " ORDER BY 1",
+        )
+        assert [tuple(fk) for fk in foreign_keys] == [
+            ("fk_session_constraints_session", "c"),
+            ("fk_session_constraints_turn", "a"),
+            ("fk_tool_executions_llm_call", "a"),
+            ("fk_tool_executions_session", "c"),
+            ("fk_tool_executions_turn", "c"),
+        ]
+        with pytest.raises(IntegrityError):
+            await _sql(engine, "DELETE FROM turns WHERE id = :id", id=turn_id)
+        await _sql(engine, "DELETE FROM session_constraints")
+        await _sql(engine, "DELETE FROM turns WHERE id = :id", id=turn_id)
+        assert await _sql(engine, "SELECT 1 FROM tool_executions") == []
+
+        await clear_interview_tables(engine)
+        await asyncio.to_thread(command.downgrade, config, "0006_canvas")
+        assert await _agent_tool_tables(engine) == 0
+    finally:
+        await asyncio.to_thread(command.upgrade, config, "head")
+        await clear_interview_tables(engine)
+
+
 def _guarded_alembic(
     database_url: str, allowed: tuple[str, int], *arguments: str
 ) -> subprocess.CompletedProcess[str]:
@@ -456,7 +650,7 @@ def test_alembic_cli_reads_the_url_from_app_settings(
         result = _guarded_alembic(test_database_url, destination, *arguments)
         assert result.returncode == 0, result.stderr
         outputs.append(result.stdout + result.stderr)
-    assert "0006_canvas (head)" in outputs[-1]
+    assert "0007_agent_tools (head)" in outputs[-1]
     password = make_url(test_database_url).password
     assert password
     assert all(password not in output for output in outputs)

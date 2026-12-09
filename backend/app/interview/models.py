@@ -1,5 +1,5 @@
 """Interview tables (M01 D4, ``0002_interview_core``; M02 D6, ``0004_interview_state``;
-M04 D7, ``0006_canvas``).
+M04 D7, ``0006_canvas``; M05 D11, ``0007_agent_tools``).
 
 The migration is the source of truth for constraints and indexes; these
 mappings mirror it for the ORM. JSONB columns are plain dicts here and are
@@ -18,6 +18,8 @@ from app.persistence.base import Base
 
 # Names of constraints the service inspects (see ``service.is_running_turn_violation``).
 ONE_RUNNING_TURN_INDEX = "uq_turns_one_running_per_session"
+# ``session_constraints.is_duplicate_activation``.
+ONE_ACTIVATION_PER_CONSTRAINT = "uq_session_constraints_session_constraint"
 
 
 def _created_at() -> Mapped[datetime]:
@@ -105,4 +107,25 @@ class PhaseTransition(Base):
     exit_reason: Mapped[str] = mapped_column(Text)
     unmet_item_ids: Mapped[list[str]] = mapped_column(JSONB)
     coverage_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = _created_at()
+
+
+class SessionConstraint(Base):
+    """A scenario constraint active in a session (M05 D10, D11).
+
+    Inserted only by a successful turn's commit, with its assistant message
+    (``app.interview.turn_commit``); never updated or deleted in V1.
+    ``UNIQUE(session_id, constraint_id)`` (``ONE_ACTIVATION_PER_CONSTRAINT``)
+    lives in the migration.
+    """
+
+    __tablename__ = "session_constraints"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("interview_sessions.id", ondelete="CASCADE")
+    )
+    constraint_id: Mapped[str] = mapped_column(Text)
+    activated_turn_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("turns.id"))
+    phase: Mapped[str] = mapped_column(Text)
     created_at: Mapped[datetime] = _created_at()

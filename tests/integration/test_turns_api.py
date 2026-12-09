@@ -235,7 +235,7 @@ async def test_a_turn_streams_ordered_events_and_commits_the_reply(
     turn_id = started.payload["turn_id"]
     turn = await turn_row(sessionmaker, turn_id)
     assert (turn.status, turn.error_code, turn.attempt_count) == ("completed", None, 1)
-    assert turn.workflow_version == "decision-first@3"
+    assert turn.workflow_version == "decision-first@4"
     async with sessionmaker() as db:
         assistant = (
             await db.execute(

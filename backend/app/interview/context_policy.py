@@ -23,6 +23,8 @@ Current-phase messages (verbatim)              yes (P2)  yes (P2)  no
 Raw transcript of the completed phase          no        no        yes
 Approved action and evaluation result          no        yes       no
 Semantic canvas (M04 D12)                      yes (P1)  yes (P1)  no
+Active scenario constraints (M05 D10)          yes (P0)  no        no
+Constraint staged this turn (M05 D9)           no        yes (P0)  no
 =============================================  ========  ========  =======
 
 * The phase progress the M02 decision sees (phase title, turn number and limit,
@@ -60,6 +62,20 @@ turn's frozen revision (never the draft):
 P1 means the D10 compression never shortens it; only the degrade step does,
 and it never drops an ID, a type, a label or an edge. Policy versions ``@3``.
 
+**Scenario constraints (M05 D9, D10; REA-63).** Authored content from the
+session's snapshot catalog, so trusted and P0: never compressed away.
+
+* ``active_constraints`` (decision): every constraint active at turn start, in
+  activation order, with its title, the text the candidate was told and the
+  interviewer note. ``(none)`` without any. From every phase on, once active.
+* ``new_constraint`` (response): the constraint ``add_constraint`` staged in
+  this turn, by title and candidate text only, so the reply can introduce it.
+  The interviewer note never reaches a response, and neither do constraints
+  that were already active. ``(none)`` when nothing was staged.
+
+An id the catalog does not hold raises ``ValueError``: nothing is dropped
+silently. Policy versions ``@4``.
+
 **Trust (A1, approved for REA-18).** Untrusted items are candidate messages and
 model output derived from them: the response brief, prior-phase summaries and
 structured facts. They are rendered escaped and delimited, never as template
@@ -94,11 +110,13 @@ from app.canvas.projection import (
 )
 from app.content.projection import TurnProjection
 from app.content.prompts import PromptSource, default_registry
+from app.content.schemas import ScenarioConstraint
 from app.context.facts import StructuredFact
 from app.context.models import ContextItem, ContextPack, Priority, Role
 from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase, content_phase
 from app.interview.service import TranscriptEntry
+from app.interview.tools.contracts import StagedEffects
 from app.interview.workflow.context import (
     PriorPhaseSummary as PriorPhaseSummary,  # moved there (REA-31); re-exported
 )
@@ -121,6 +139,8 @@ type InputKind = Literal[
     "hint_text",
     "response_phase",
     "candidate_canvas",
+    "active_constraints",
+    "new_constraint",
 ]
 
 # The id of a prior-phase summary item is this prefix and the phase (``summary:deep_dive``).
@@ -174,7 +194,7 @@ def canvas_view_for(phase: Phase) -> CanvasView:
 
 DECISION_POLICY = ContextPolicy(
     task="decision",
-    version="decision-context@3",
+    version="decision-context@4",
     inputs=MappingProxyType(
         {
             "shared_rules": P0,
@@ -188,13 +208,14 @@ DECISION_POLICY = ContextPolicy(
             "prior_phase_summaries": P3,
             "current_phase_messages": P2,
             "candidate_canvas": P1,
+            "active_constraints": P0,
         }
     ),
 )
 
 RESPONSE_POLICY = ContextPolicy(
     task="response",
-    version="response-context@3",
+    version="response-context@4",
     inputs=MappingProxyType(
         {
             "shared_rules": P0,
@@ -209,6 +230,7 @@ RESPONSE_POLICY = ContextPolicy(
             "hint_text": P0,
             "response_phase": P0,
             "candidate_canvas": P1,
+            "new_constraint": P0,
         }
     ),
 )
@@ -298,6 +320,45 @@ def time_note(context: TurnContext) -> str:
     return "This phase is within its soft time target."
 
 
+# The value of an empty constraint slot: the template slot is never left open.
+NO_CONSTRAINTS_TEXT = "(none)"
+NOTHING_STAGED = StagedEffects()
+
+
+def _catalog_entry(context: TurnContext, constraint_id: str) -> ScenarioConstraint:
+    constraint = context.scenario.constraint(constraint_id)
+    if constraint is None:
+        raise ValueError(f"constraint {constraint_id!r} is not in the scenario's catalog")
+    return constraint
+
+
+def active_constraints_text(context: TurnContext) -> str:
+    """The decision's view of the active constraints: everything, the note included."""
+    if not context.active_constraint_ids:
+        return NO_CONSTRAINTS_TEXT
+    blocks = []
+    for constraint_id in context.active_constraint_ids:
+        constraint = _catalog_entry(context, constraint_id)
+        blocks.append(
+            f"### {constraint.title} (`{constraint.id}`)\n"
+            f"Told to the candidate: {constraint.candidate_text}\n"
+            f"Interviewer note: {constraint.interviewer_note}"
+        )
+    return "\n\n".join(blocks)
+
+
+def new_constraint_text(context: TurnContext, staged: StagedEffects) -> str:
+    """The response's view of the constraint staged this turn: title and candidate
+    text only (D9). At most one is staged per turn."""
+    if not staged.constraint_ids:
+        return NO_CONSTRAINTS_TEXT
+    blocks = []
+    for constraint_id in staged.constraint_ids:
+        constraint = _catalog_entry(context, constraint_id)
+        blocks.append(f"Title: {constraint.title}\nText: {constraint.candidate_text}")
+    return "\n\n".join(blocks)
+
+
 # --- Offers ---------------------------------------------------------------------------------
 
 
@@ -371,11 +432,13 @@ def _turn_offers(
     summaries: Sequence[PriorPhaseSummary],
     approved: ApprovedAction | None,
     canvas_detail: DetailLevel,
+    staged: StagedEffects,
 ) -> list[Offer]:
     """Everything a turn can supply besides template text, in render order.
 
     The canvas is offered as the call's phase sees it: the turn's phase for the
-    decision, the phase the reply speaks for when ``approved`` is given.
+    decision, the phase the reply speaks for when ``approved`` is given. The
+    staged constraint is offered with ``approved``: only a response has one.
     """
     phase = context.phase
     ordered = sorted(summaries, key=lambda s: INTERVIEW_PHASE_ORDER.index(s.phase))
@@ -410,6 +473,15 @@ def _turn_offers(
     ]
     canvas_phase = phase if approved is None else response_phase_for(phase, approved)[0]
     offers.append(_canvas_offer(context, canvas_phase, canvas_detail))
+    offers.append(
+        Offer(
+            "active_constraints",
+            "active_constraints",
+            "system",
+            active_constraints_text(context),
+            trusted=True,
+        )
+    )
     if approved is not None:
         response_phase, action = response_phase_for(phase, approved)
         offers += [
@@ -426,6 +498,13 @@ def _turn_offers(
             Offer("hint_text", "hint_text", "system", approved.hint_text or "(none)", True),
             # A10: explicit, by title (the rules forbid internal phase names).
             Offer("response_phase", "response_phase", "system", PHASE_TITLES[response_phase], True),
+            Offer(
+                "new_constraint",
+                "new_constraint",
+                "system",
+                new_constraint_text(context, staged),
+                trusted=True,
+            ),
         ]
     current = context.phase_messages()
     current_ids = {entry.message_id for entry in current}
@@ -447,10 +526,15 @@ def turn_offers(
     summaries: Sequence[PriorPhaseSummary] = (),
     approved: ApprovedAction | None = None,
     canvas_detail: DetailLevel = "full",
+    staged: StagedEffects = NOTHING_STAGED,
 ) -> list[Offer]:
     """Every non-template input of a turn; a policy picks from them (tests use this)."""
     return _turn_offers(
-        context, summaries=summaries, approved=approved, canvas_detail=canvas_detail
+        context,
+        summaries=summaries,
+        approved=approved,
+        canvas_detail=canvas_detail,
+        staged=staged,
     )
 
 
@@ -467,7 +551,13 @@ def decision_pack(
     source = default_registry().source("decision", context.phase.value)
     offers = [
         *template_offers(source),
-        *_turn_offers(context, summaries=summaries, approved=None, canvas_detail=canvas_detail),
+        *_turn_offers(
+            context,
+            summaries=summaries,
+            approved=None,
+            canvas_detail=canvas_detail,
+            staged=NOTHING_STAGED,
+        ),
     ]
     return build_pack(DECISION_POLICY, offers)
 
@@ -478,12 +568,21 @@ def response_pack(
     *,
     summaries: Sequence[PriorPhaseSummary] = (),
     canvas_detail: DetailLevel = "full",
+    staged: StagedEffects = NOTHING_STAGED,
 ) -> ContextPack:
+    """``staged`` is the turn's ``StagedEffects``: its constraint is the one the
+    reply introduces (D9)."""
     response_phase, _ = response_phase_for(context.phase, approved)
     source = default_registry().source("response", response_phase.value)
     offers = [
         *template_offers(source),
-        *_turn_offers(context, summaries=summaries, approved=approved, canvas_detail=canvas_detail),
+        *_turn_offers(
+            context,
+            summaries=summaries,
+            approved=approved,
+            canvas_detail=canvas_detail,
+            staged=staged,
+        ),
     ]
     return build_pack(RESPONSE_POLICY, offers)
 

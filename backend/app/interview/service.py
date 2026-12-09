@@ -45,7 +45,12 @@ from app.canvas.repository import ensure_draft, lock_draft_for_freeze
 from app.canvas.schemas import SemanticGraphV1
 from app.config import Settings
 from app.content.loader import ScenarioCatalog
-from app.content.projection import SNAPSHOT_SCHEMA_VERSION, ScenarioSnapshot, TurnProjection
+from app.content.projection import (
+    SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS,
+    ScenarioSnapshot,
+    TurnProjection,
+)
+from app.interview import session_constraints
 from app.interview.domain.state import DomainState
 from app.interview.models import (
     ONE_RUNNING_TURN_INDEX,
@@ -67,8 +72,9 @@ WORKFLOW_VERSION = "baseline-single-pass@1"
 # M02 D8: the decision-first turn graph, which the HTTP API runs. @2 (REA-45): guard
 # step D also replaces the brief after a changed action or on an advance. @3
 # (M03, REA-31): the lazy phase summary, and budgeted packs instead of the full
-# transcript.
-DECISION_FIRST_WORKFLOW_VERSION = "decision-first@3"
+# transcript. @4 (M05, REA-63): active constraints in the decision context, the
+# staged constraint in the response and in the commit.
+DECISION_FIRST_WORKFLOW_VERSION = "decision-first@4"
 # Turns stored before M02 have no ``phase_at_start``. Every such session was still
 # in its first phase (the migration's default), so that is where they belong.
 PRE_M02_PHASE = "problem_introduction"
@@ -216,6 +222,9 @@ class TurnInputs:
     # M04 D10: the revision frozen when the turn started (a retry reads the same
     # one). ``None`` for a turn from before M04, which has no revision (REA-68).
     canvas: TurnCanvas | None = None
+    # M05 D10: the constraints active in the session, oldest first, read once at
+    # turn start. ``add_constraint`` and the decision context use this list.
+    active_constraint_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -496,13 +505,15 @@ def require_open(row: InterviewSession) -> None:
 
 
 def require_current_snapshot(row: InterviewSession) -> None:
-    """Refuses turns in a session whose snapshot predates the current schema.
+    """Refuses turns in a session whose snapshot predates the phase checklists.
 
     The snapshot is never rewritten (it is the session's content of record), so
-    such a session cannot gain the phase checklists it would need. Its
-    transcript stays readable. Approved on 2026-11-30 (REA-16).
+    a version 1 session cannot gain the checklists it would need. Its transcript
+    stays readable. Approved on 2026-11-30 (REA-16). A version 2 snapshot only
+    lacks the constraint catalog (REA-63), which reads as empty, so it is still
+    current (approved 2026-12-09).
     """
-    if row.snapshot_schema_version != SNAPSHOT_SCHEMA_VERSION:
+    if row.snapshot_schema_version not in SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS:
         raise InterviewError("session_outdated")
 
 
@@ -836,6 +847,8 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
         ).scalar_one()
         # The turn's frozen revision, never the draft (M04 D10; REA-75).
         revision = await canvas_service.get_turn_revision(db, turn_id)
+        # M05 D10: read once per turn attempt; no tool reads the table again.
+        active = await session_constraints.active_constraint_ids(db, current.session_id)
     try:
         snapshot = ScenarioSnapshot.model_validate(row.scenario_snapshot)
         domain_state = DomainState.model_validate(row.domain_state)
@@ -864,4 +877,5 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
             if revision is None
             else TurnCanvas(revision_no=revision.revision_no, graph=revision.semantic_graph)
         ),
+        active_constraint_ids=active,
     )
