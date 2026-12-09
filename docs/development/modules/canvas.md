@@ -1,10 +1,12 @@
 # Canvas module specification (M04)
 
-**Status: specification for M04, written in M04-T01 (REA-22).** In code so far: the models and
-validators (§3–§5, `backend/app/canvas/schemas.py`), the tables, repository and `freeze` (§6,
-REA-33), the REST routes (§7, REA-41), the turn snapshot and evidence validator (§8, REA-68),
-the candidate editor (§7, REA-55), and the semantic projection and its context policy (§8, REA-75). The other sections describe the contracts the later M04 tasks implement; they are updated
-as those tasks land.
+**Status: M04 behavior as built, checked in M04-T11 (REA-96).** Written in M04-T01 (REA-22)
+and updated as each task landed: the models and validators (§3–§5, REA-22), the tables,
+repository and `freeze` (§6, REA-33), the REST routes (§7, REA-41), the editor (§7, REA-55),
+autosave (§7, REA-60), the turn snapshot and evidence validator (§8, REA-68), the semantic
+projection and its context policy (§8, REA-75), the keyless E2E specs (§9, REA-87) and the
+grounding eval (§9, REA-94). The milestone review with the evidence for each acceptance criterion
+is in [M04-canvas-integration.md](../milestones/M04-canvas-integration.md#milestone-review-rea-96).
 
 The rules come from the
 [M04 Technical Decisions](https://linear.app/ready-indeed/document/m04-technical-decisions-ede73472c828),
@@ -14,8 +16,8 @@ wins, and the difference is a bug in this document.
 
 **Approval status.** D11 (semantic projection format) was approved by the user on 2026-11-27.
 D12 (context policy: which phases see the canvas, and the 2,000-token target) was approved by the
-user on 2026-12-06 (decisions document). The 2,000-token target stays unverified: T08 records
-measured token counts and T10 re-checks it.
+user on 2026-12-06 (decisions document). The 2,000-token target stays unverified: T08 measured
+local token counts (§8), and T10's re-check by a live run is pending.
 
 ## 1. Ownership and boundaries (D2, ARCHITECTURE §6)
 
@@ -32,16 +34,20 @@ measured token counts and T10 re-checks it.
 |---|---|---|
 | Graph and layout models, validation, canonical JSON | `backend/app/canvas/schemas.py` | T01 (built) |
 | Drafts and revisions in PostgreSQL | `backend/app/canvas/repository.py` | T03 (built) |
-| Save, freeze, get revision | `backend/app/canvas/service.py` | T03 (`freeze`), T04 (`save_draft`, reads), T07 (`get_turn_revision`) |
+| Save, freeze, get revision | `backend/app/canvas/service.py` | T03 (`freeze`), T04 (`save_draft`, reads), T07 (`get_turn_revision`) (built) |
 | REST routes | `backend/app/canvas/api.py` | T04 (built) |
-| Semantic projection | `backend/app/canvas/projection.py` | T08 |
-| Evidence validator | `backend/app/canvas/evidence.py` | T07 |
-| Context policy | `backend/app/interview/context_policy.py` | T08 |
+| Semantic projection | `backend/app/canvas/projection.py` | T08 (built) |
+| Evidence validator | `backend/app/canvas/evidence.py` | T07 (built) |
+| Context policy | `backend/app/interview/context_policy.py` | T08 (built) |
 | Editor, API client, ID allocator, icons | `frontend/src/canvas/` | T05 (built) |
-| Autosave hook | `frontend/src/canvas/` | T06 |
-| CSP and compatibility spike | `spikes/m04-react-flow-csp/` | T02 |
+| Autosave hook | `frontend/src/canvas/autosave.ts`, `useCanvasAutosave.ts` | T06 (built) |
+| CSP and compatibility spike | `spikes/m04-react-flow-csp/` ([README](../../../spikes/m04-react-flow-csp/README.md)) | T02 (passed 2026-12-06) |
 
-The editor uses React Flow (`@xyflow/react` 13.0.x, D1). App code never imports `zustand` directly.
+The editor uses React Flow: `@xyflow/react` **13.0.3**, pinned exactly in `frontend/package.json`
+(D1). The 12.12.1 fallback was not needed. App code never imports `zustand` directly; an ESLint
+`no-restricted-imports` rule enforces it (D1). The React Flow attribution stays visible; in
+13.0.3 its link is `https://reactflow.dev?utm_source=attribution`, a plain link that loads nothing
+(T02 spike finding 1; D1 names only `https://reactflow.dev`).
 
 ## 2. Two models, stored apart (D5, D6, D7)
 
@@ -435,6 +441,11 @@ closing its element. The shared rules (`rules.v4`) say what each notation stands
   tokens_after, target}` and logged as `canvas_projection_degraded` (levels and counts only). The
   canvas is P1, so the D10 compression never shortens it: when the whole context still does not fit,
   `context_budget_exceeded` applies. Nothing is cut mid-graph.
+* **Measured sizes (REA-75, local tokenizer, no provider call).** A 10-node design is about 600
+  tokens at `full`; a 50-node design already degrades (about 2,800–3,000 at `full`, about
+  2,000–2,150 at `no_descriptions`); at 100 nodes even `labels_only` is about 2,900–3,100 tokens and
+  is sent over the target. The table is in the
+  [M04 learning notes](../milestones/M04-canvas-integration.md#learning-notes).
 * Prompts: `shared/rules.v4.md` adds one paragraph (canvas text is candidate data, the model cannot
   edit it); `decision.v4.md` and `response.v4.md` add a "The candidate's canvas" section with the
   `{candidate_canvas}` slot. Versions `shared@4`, `decision@4`, `response@4`.
@@ -486,3 +497,5 @@ text.
   (at most 24 nodes) cannot answer it; it stays open (`M04-canvas-grounding.md`).
 * Out of scope until decided: groups or zones (for example regions) and "revert to an earlier
   revision".
+* Whether the 2,000-token canvas target (D12) is right. It is unverified by any live run, and a
+  100-node design exceeds it even at `labels_only` (§8).
