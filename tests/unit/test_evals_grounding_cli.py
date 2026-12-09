@@ -140,9 +140,18 @@ def test_the_keyless_run_goes_to_the_grounding_runner(executed: list[dict[str, A
 
 @pytest.mark.usefixtures("live_env")
 def test_the_grounding_judge_is_opt_in_by_its_own_name(executed: list[dict[str, Any]]) -> None:
-    code, _, err = _main("run", str(FAKE), "--judge", "canvas_grounding@2")
+    code, _, err = _main("run", str(FAKE), "--judge", "canvas_grounding@3")
     assert code == 0, err
-    assert executed[0]["kwargs"]["judge_name"] == "canvas_grounding@2"
+    assert executed[0]["kwargs"]["judge_name"] == "canvas_grounding@3"
+
+
+@pytest.mark.usefixtures("live_env")
+def test_the_released_v2_judge_is_no_longer_run(executed: list[dict[str, Any]]) -> None:
+    # REA-136: each suite runs one judge; v3 replaces v2, whose file stays as released.
+    code, _, err = _main("run", str(FAKE), "--judge", "canvas_grounding@2")
+    assert code == 2
+    assert "canvas_grounding@3" in err
+    assert executed == []
 
 
 @pytest.mark.usefixtures("live_env")
@@ -151,7 +160,7 @@ def test_the_grounding_judge_is_opt_in_by_its_own_name(executed: list[dict[str, 
     [
         (FAKE, "response_quality@1"),
         (FAKE, "context_retention@1"),
-        (EXPERIMENTS_DIR / "m03_context_retention.yaml", "canvas_grounding@2"),
+        (EXPERIMENTS_DIR / "m03_context_retention.yaml", "canvas_grounding@3"),
     ],
     ids=["grounding-with-response-judge", "grounding-with-retention-judge", "retention-with-ours"],
 )
@@ -177,7 +186,7 @@ def test_a_live_run_shows_its_calls_judge_and_pacing_before_the_yes(
     executed: list[dict[str, Any]],
 ) -> None:
     code, out, err = _main(
-        "run", str(LIVE), "--allow-paid", "--judge", "canvas_grounding@2", stdin=_Tty("no\n")
+        "run", str(LIVE), "--allow-paid", "--judge", "canvas_grounding@3", stdin=_Tty("no\n")
     )
     assert code == 2
     assert executed == []
@@ -186,7 +195,7 @@ def test_a_live_run_shows_its_calls_judge_and_pacing_before_the_yes(
     assert f"cases: {count}" in out
     assert f"calls: at least {count} decision" in out
     assert "pacing: 8 s between runs" in out
-    assert "judge: canvas_grounding@2, baseten/zai-org/GLM-5.3-Flash" in out
+    assert "judge: canvas_grounding@3, baseten/zai-org/GLM-5.3-Flash" in out
     assert f"at most {count} logical calls" in out
     assert "judge output limit: 2048 tokens" in out
     assert "not confirmed" in err
@@ -200,7 +209,7 @@ def test_the_judge_budget_must_cover_every_run(
     text = FAKE.read_text(encoding="utf-8").replace(f"max_calls: {count}", "max_calls: 3")
     path = tmp_path / "fake.yaml"
     path.write_text(text, encoding="utf-8")
-    code, _, err = _main("run", str(path), "--judge", "canvas_grounding@2")
+    code, _, err = _main("run", str(path), "--judge", "canvas_grounding@3")
     assert code == 2
     assert "judge call budget 3" in err
     assert executed == []
@@ -279,6 +288,7 @@ def test_the_summary_records_the_configuration_and_the_approved_live_runs() -> N
         experiment.judge.model,
         "decision@4+response@4",
         "canvas_grounding@2",
+        "canvas_grounding@3",
         "m04_canvas_grounding_baseten_live.yaml",
         DEV_LIVE_RUN,
         HELDOUT_LIVE_RUN,

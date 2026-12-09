@@ -172,6 +172,7 @@ Backend commands, run from the repository root:
 | Local equivalent of the CI backend, migration and frontend jobs (starts/stops the test database itself) | `scripts/ci-local.sh` |
 | Keyless eval run (fake mode, migrated database; writes `evals/results/`) | `APP_DATABASE_URL=<url> uv run python -m evals run evals/experiments/m01_baseline.yaml` |
 | Live eval run (PAID: needs approval, `--allow-paid`, a key and an interactive `yes`) | `APP_DATABASE_URL=<url> uv run python -m evals run evals/experiments/m01_baseline_baseten_live.yaml --allow-paid` |
+| Re-judge the stored decisions of a canvas grounding run, no interviewer calls (PAID for a live experiment, same gate) | `APP_DATABASE_URL=<url> uv run python -m evals rejudge evals/experiments/m04_canvas_grounding.yaml evals/results/<run>.json --judge canvas_grounding@3` |
 
 Frontend commands, run from `frontend/`:
 

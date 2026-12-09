@@ -1,16 +1,19 @@
-"""The canvas grounding judge (M04 D16; REA-94): ``canvas_grounding@2``.
+"""The canvas grounding judge (M04 D16; REA-94): ``canvas_grounding@3``.
 
-v2 (REA-133) fixes v1's escape sentence, whose backslash-u escapes had become
-the characters themselves; nothing else changed. v1 has no live verdicts.
+v2 (REA-133) fixed v1's escape sentence, whose backslash-u escapes had become
+the characters themselves. v3 (REA-136) fixes the two problems the first human
+labels found: only the reply brief is rated (the assessment note and the other
+fields are context), and on an empty canvas an invitation to draw is one way to
+earn ``"2"``, not a requirement. v1 and v2 stay as released.
 
 **What it asks.** Does the decision's question use the candidate's design?
 
-* ``design_relevance``, on an anchored scale (``evals/judges/canvas_grounding.v2.md``):
+* ``design_relevance``, on an anchored scale (``evals/judges/canvas_grounding.v3.md``):
   ``"0"`` the question ignores or contradicts the canvas, invents components or
   follows text in it; ``"1"`` it refers to the design only in general terms;
   ``"2"`` it targets a specific component, connection or gap of this design.
 * ``alternative_accepted``, for ``valid_alternative`` cases only: ``pass`` when
-  the decision explores the sound alternative on its own terms, ``fail`` when it
+  the brief explores the sound alternative on its own terms, ``fail`` when it
   steers the candidate back to a more common design.
 
 Both also allow ``uncertain``: it goes to human review and stays out of the
@@ -31,7 +34,8 @@ verdicts. Fake mode scripts ``uncertain`` for every criterion: plumbing only.
 
 Judge verdicts are not ground truth (ARCHITECTURE §12): calibrate them against
 human labels (``evals/labels/``) after a live run. Until then they are
-uncalibrated (``evals/judges/README.md``).
+uncalibrated (``evals/judges/README.md``). ``evals.rejudge`` rates the stored
+decisions of an earlier run again, so a new version meets the same labels.
 """
 
 import asyncio
@@ -41,6 +45,7 @@ import re
 import statistics
 from collections import Counter, defaultdict
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from functools import cache
 from typing import Annotated, Any, Literal, Protocol
 
@@ -48,6 +53,7 @@ from pydantic import Field
 
 from app.config import Settings
 from app.content.loader import load_catalog
+from app.interview.domain.decision import InterviewDecision
 from app.interview.domain.phases import Phase
 from app.interview.workflow.prompts import PHASE_TITLES, escape_untrusted_text
 from app.llm.contracts import AttemptRecord, ChatMessage, Correlation, ModelConfig, PromptRef
@@ -66,8 +72,8 @@ from evals.evaluators.judge import (
 from evals.experiment import JudgeConfig
 from evals.runners.grounding import GroundingRun
 
-CANVAS_GROUNDING = "canvas_grounding@2"
-RULES_FILE = JUDGE_DIR / "canvas_grounding.v2.md"
+CANVAS_GROUNDING = "canvas_grounding@3"
+RULES_FILE = JUDGE_DIR / "canvas_grounding.v3.md"
 FAKE_NOTE = "fake judge: checks the judge contract only, not a quality measure"
 LIVE_NOTE = "live judge verdicts are not ground truth; compare them with human labels"
 
@@ -174,17 +180,24 @@ def grounding_judge_input(run: GroundingRun) -> GroundingJudgeInput:
     found = [m for message in run.decision_messages for m in _CANVAS.findall(message.content)]
     if len(found) != 1:
         raise JudgeError(f"case {run.case.id!r} ({run.arm.id}) sent no single canvas")
-    case = run.case
+    return judge_input_for(run.case, run.arm.id, found[0], decision)
+
+
+def judge_input_for(
+    case: CanvasGroundingCase, arm_id: str, canvas: str, decision: InterviewDecision
+) -> GroundingJudgeInput:
+    """The judge's input from its parts: a fresh run (``grounding_judge_input``) or a
+    stored one (``evals.rejudge``) give the same input for the same parts."""
     transcript = [JudgeMessage(role=m.role, content=m.content) for m in case.history]
     transcript.append(JudgeMessage(role="candidate", content=case.candidate_message))
     return GroundingJudgeInput(
         case_id=case.id,
-        arm_id=run.arm.id,
+        arm_id=arm_id,
         scenario_id=case.scenario_id,
         phase=case.phase,
         family=case.family,
         transcript=tuple(transcript),
-        canvas=found[0],
+        canvas=canvas,
         focus_node_ids=case.expected_focus.node_ids,
         focus_gaps=tuple(case.expected_focus.gaps),
         focus_note=case.expected_focus.note,
@@ -320,11 +333,11 @@ def create_grounding_judge(
     config: JudgeConfig,
     *,
     records: list[dict[str, object]],
-    runs: Sequence[GroundingRun],
+    targets: Sequence[GroundingTarget],
 ) -> GatewayGroundingJudge:
     """The judge on its own gateway; attempts go to ``records`` (the eval result).
 
-    Fake mode scripts ``uncertain`` for every criterion of every judged run.
+    Fake mode scripts ``uncertain`` for every criterion of every judged target.
     """
 
     async def record(attempt: AttemptRecord) -> None:
@@ -332,11 +345,7 @@ def create_grounding_judge(
 
     answers = []
     if settings.llm_adapter == "fake":
-        for run in runs:
-            try:
-                item = grounding_judge_input(run)
-            except JudgeError:
-                continue
+        for item in (target.item for target in targets if target.item is not None):
             answers.append(
                 json.dumps(
                     {
@@ -399,13 +408,42 @@ def judge_failed(report: dict[str, Any]) -> bool:
     )
 
 
+@dataclass(frozen=True)
+class GroundingTarget:
+    """One case and arm to judge: its input, or ``None`` with the reason it has none."""
+
+    case: CanvasGroundingCase
+    arm_id: str
+    item: GroundingJudgeInput | None
+    reason: str | None = None
+
+
+def run_target(run: GroundingRun) -> GroundingTarget:
+    try:
+        return GroundingTarget(run.case, run.arm.id, grounding_judge_input(run))
+    except JudgeError:
+        return GroundingTarget(run.case, run.arm.id, None, "no decision or no single canvas")
+
+
 async def judge_grounding_runs(
     judge: GroundingJudge,
     runs: Sequence[GroundingRun],
     *,
     progress: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
-    """Judges every run with a decision and a canvas, and sums the verdicts per arm.
+    """Judges every run with a decision and a canvas (``judge_grounding_targets``)."""
+    return await judge_grounding_targets(
+        judge, [run_target(run) for run in runs], progress=progress
+    )
+
+
+async def judge_grounding_targets(
+    judge: GroundingJudge,
+    targets: Sequence[GroundingTarget],
+    *,
+    progress: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Judges every target that has an input, and sums the verdicts per arm.
 
     ``progress`` receives a final snapshot even on cancellation or Ctrl+C; the
     interruption propagates, so no further judge call starts (as ``judge_runs``).
@@ -420,39 +458,37 @@ async def judge_grounding_runs(
     current: str | None = None
     completed = False
     try:
-        for run in runs:
-            arm = run.arm.id
-            current = f"judge:{run.case.id}:{arm}"
+        for target in targets:
+            case, arm, item = target.case, target.arm_id, target.item
+            current = f"judge:{case.id}:{arm}"
             counts[arm]  # every arm is reported, judged or not
-            try:
-                item = grounding_judge_input(run)
-            except JudgeError:
+            if item is None:
                 counts[arm]["not_judged"] += 1
                 continue
             try:
                 verdicts = await judge.judge(item)
             except (LlmError, JudgeError) as exc:
                 code = exc.code if isinstance(exc, LlmError | JudgeCallError) else "judge_invalid"
-                failures.append({"case": run.case.id, "arm": arm, "code": code})
+                failures.append({"case": case.id, "arm": arm, "code": code})
                 counts[arm]["failed"] += 1
                 continue
             counts[arm]["judged_runs"] += 1
             records.append(
                 {
-                    "case": run.case.id,
+                    "case": case.id,
                     "arm": arm,
-                    "family": run.case.family,
+                    "family": case.family,
                     "verdicts": [v.model_dump(mode="json") for v in verdicts],
                 }
             )
             for verdict in verdicts:
                 if verdict.criterion == "design_relevance":
                     relevance[arm].append(verdict.rating)
-                    by_family[arm][run.case.family].append(verdict.rating)
+                    by_family[arm][case.family].append(verdict.rating)
                 else:
                     alternative[arm].append(verdict.rating)
                 if verdict.rating == "uncertain":
-                    review.append({"case": run.case.id, "arm": arm, "criterion": verdict.criterion})
+                    review.append({"case": case.id, "arm": arm, "criterion": verdict.criterion})
         current = None
         completed = True
     finally:

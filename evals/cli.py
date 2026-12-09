@@ -35,7 +35,13 @@ own judge, ``--judge context_retention@1``. Each suite accepts only its own judg
 
 A comparison with ``suite: canvas_grounding`` (M04 D16, REA-94) runs
 ``CanvasGroundingCase``s (``evals.grounding``): one decision call per case and
-arm, with the candidate's canvas. Its judge is ``--judge canvas_grounding@2``.
+arm, with the candidate's canvas. Its judge is ``--judge canvas_grounding@3``.
+
+``python -m evals rejudge <experiment.yaml> <result.json> --judge canvas_grounding@3
+[--allow-paid]`` (REA-136) judges the decisions a grounding run stored again,
+without interviewer calls (``evals.rejudge``). It takes the same refusals and,
+in live mode, the same paid gate; the confirmation names the judge's provider
+and model, because they are the only ones called.
 
 Exit codes: 0 every case passed, 1 a case failed an evaluator, 2 refused,
 invalid input, or the run stopped early.
@@ -59,7 +65,7 @@ from app.interview.service import DECISION_FIRST_WORKFLOW_VERSION
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
-from evals import comparison, grounding, retention
+from evals import comparison, grounding, rejudge, retention
 from evals.dataset import (
     CanvasGroundingCase,
     Case,
@@ -85,7 +91,7 @@ EXIT_REFUSED = 2
 SUITE_JUDGES = {
     "decision": "response_quality@1",
     "context_retention": "context_retention@1",
-    "canvas_grounding": "canvas_grounding@2",
+    "canvas_grounding": "canvas_grounding@3",
 }
 
 
@@ -113,7 +119,24 @@ def _parser() -> argparse.ArgumentParser:
         "--judge",
         metavar="NAME",
         help="run the configured semantic judge (response_quality@1, context_retention@1 "
-        "or canvas_grounding@2)",
+        "or canvas_grounding@3)",
+    )
+    again = commands.add_parser(
+        "rejudge", help="judge the stored decisions of a canvas grounding run again"
+    )
+    again.add_argument("experiment", type=Path, help="the run's experiment YAML file")
+    again.add_argument("result", type=Path, help="the run's result file")
+    again.add_argument("--judge", metavar="NAME", required=True, help="canvas_grounding@3")
+    again.add_argument(
+        "--allow-paid",
+        action="store_true",
+        help="allow a live experiment to call the judge provider (asks for confirmation)",
+    )
+    again.add_argument(
+        "--results-dir",
+        type=Path,
+        default=RESULTS_DIR,
+        help="where the result file is written (default: evals/results)",
     )
     return parser
 
@@ -139,17 +162,21 @@ def confirm_paid_run(
     stdin: TextIO,
     stdout: TextIO,
     details: Sequence[str] | None = None,
+    provider: str | None = None,
+    model: str | None = None,
 ) -> None:
     """Shows what will be paid for; raises ``RunRefused`` unless the answer is ``yes``.
 
-    ``details`` replaces the M01 case line (a comparison names arms and calls)."""
+    ``details`` replaces the M01 case line (a comparison names arms and calls).
+    ``provider`` and ``model`` replace the experiment's when another model is the
+    one called (a re-judge calls only the judge)."""
     lines = details or [
         f"cases: {case_count} (at least one call each; transient retries may add calls)"
     ]
     stdout.write(
         "This run makes PAID provider calls.\n"
-        f"  provider: {experiment.provider}\n"
-        f"  model:    {experiment.model}\n"
+        f"  provider: {provider or experiment.provider}\n"
+        f"  model:    {model or experiment.model}\n"
         + "".join(f"  {line}\n" for line in lines)
         + "Type 'yes' to start: "
     )
@@ -249,6 +276,16 @@ def grounding_details(
         f"calls: at least {calls} decision (transient retries may add calls)",
         _pacing(experiment, calls),
     ]
+
+
+def _settings(experiment: AnyExperiment) -> Settings:
+    """``settings_for``, refused by the names of invalid settings only."""
+    try:
+        return settings_for(experiment)
+    except ValidationError as exc:
+        names = sorted({f"APP_{str(e['loc'][0]).upper()}" for e in exc.errors() if e["loc"]})
+        # The names only: a validation error can quote the value.
+        raise RunRefused(f"invalid or missing settings: {', '.join(names)}") from None
 
 
 def settings_for(experiment: AnyExperiment) -> Settings:
@@ -594,6 +631,8 @@ def main(
     stdout = stdout or sys.stdout
     stderr = stderr or sys.stderr
     args = _parser().parse_args(argv)
+    if args.command == "rejudge":
+        return _rejudge(args, stdin=stdin, stdout=stdout, stderr=stderr)
     cases: Sequence[Case]
     decision_cases: list[DecisionCase] = []
     retention_cases: list[ContextRetentionCase] = []
@@ -689,12 +728,7 @@ def main(
         live = experiment.mode == "live"
         if live:
             check_paid_allowed(experiment, allow_paid=args.allow_paid, stdin=stdin)
-        try:
-            settings = settings_for(experiment)
-        except ValidationError as exc:
-            names = sorted({f"APP_{str(e['loc'][0]).upper()}" for e in exc.errors() if e["loc"]})
-            # The names only: a validation error can quote the value.
-            raise RunRefused(f"invalid or missing settings: {', '.join(names)}") from None
+        settings = _settings(experiment)
         if live:
             if credentials_for(settings).key(experiment.provider) is None:
                 variable = f"APP_{experiment.provider.upper()}_API_KEY"
@@ -771,3 +805,105 @@ def main(
         stdout=stdout,
         stderr=stderr,
     )
+
+
+def _rejudge(args: argparse.Namespace, *, stdin: TextIO, stdout: TextIO, stderr: TextIO) -> int:
+    """``rejudge``: the refusals and the paid gate of ``run``, for judge calls only."""
+    try:
+        experiment = load_experiment(args.experiment)
+        if not isinstance(experiment, ComparisonExperiment) or experiment.suite != (
+            "canvas_grounding"
+        ):
+            raise RunRefused("rejudge needs a canvas_grounding experiment")
+        if args.judge != SUITE_JUDGES["canvas_grounding"]:
+            raise RunRefused(
+                f"a canvas_grounding experiment runs judge {SUITE_JUDGES['canvas_grounding']}, "
+                f"not {args.judge}"
+            )
+        judge = experiment.judge
+        if judge is None:
+            raise RunRefused("rejudge needs an experiment with explicit judge configuration")
+        cases = load_cases(experiment.dataset_path, CanvasGroundingCase)
+        check_against_catalog(cases, load_catalog())
+        source = rejudge.load_source(args.result, experiment, cases)
+        if source.judged > judge.max_calls:
+            raise RunRefused(f"judge call budget {judge.max_calls} is below {source.judged} runs")
+        live = experiment.mode == "live"
+        if live:
+            check_paid_allowed(experiment, allow_paid=args.allow_paid, stdin=stdin)
+        settings = _settings(experiment)
+        if live:
+            if credentials_for(settings).key(judge.provider) is None:
+                raise RunRefused(f"no key for judge provider {judge.provider}")
+            skipped = len(source.targets) - source.judged
+            confirm_paid_run(
+                experiment,
+                source.judged,
+                stdin=stdin,
+                stdout=stdout,
+                provider=judge.provider,
+                model=judge.model,
+                details=[
+                    f"judge: {args.judge}, re-judging {source.judged} stored decision(s) "
+                    f"of run {source.run_id} ({skipped} skipped); no interviewer calls",
+                    f"judge calls: at most {source.judged} logical calls, "
+                    f"at most {source.judged * 3} attempts including retries",
+                    f"judge output limit: {judge.max_output_tokens} tokens; "
+                    f"pacing: {judge.pace_seconds:g} s between judge calls",
+                ],
+            )
+    except (ExperimentError, DatasetError, RunRefused, rejudge.RejudgeError) as exc:
+        stderr.write(f"error: {exc}\n")
+        return EXIT_REFUSED
+    return execute_rejudge(
+        experiment, source, settings, results_dir=args.results_dir, stdout=stdout, stderr=stderr
+    )
+
+
+def execute_rejudge(
+    experiment: ComparisonExperiment,
+    source: rejudge.Source,
+    settings: Settings,
+    *,
+    results_dir: Path,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    """Judges ``source`` again and writes the result, even when the run stops early."""
+    configure_logging(settings, stream=stderr)
+    register_settings_secrets(settings)
+    progress = rejudge.Progress()
+    aborted: dict[str, str | None] | None = None
+    started_at = datetime.now(UTC)
+    try:
+        asyncio.run(
+            rejudge.run_rejudge(settings, credentials_for(settings), experiment, source, progress)
+        )
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as exc:
+        # The type only: exception text can quote request content.
+        current = (progress.judgement or {}).get("current")
+        logger.error("eval_run_failed", error_type=type(exc).__name__, case=current)
+        aborted = {"error_type": type(exc).__name__, "at_case": current}
+    result = rejudge.build_rejudge_result(
+        experiment=experiment,
+        adapter=settings.llm_adapter,
+        source=source,
+        progress=progress,
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
+        aborted=aborted,
+    )
+    path = write_result(results_dir, result)
+    rejudge.print_summary(result, stdout)
+    stdout.write(f"result: {path}\n")
+    if aborted is not None:
+        stderr.write(
+            f"error: the re-judge stopped at {aborted['at_case']!r} ({aborted['error_type']}); "
+            f"the verdicts so far are in {path}\n"
+        )
+        return EXIT_REFUSED
+    from evals.evaluators.grounding_judge import judge_failed
+
+    if result["judge"]["failures"]:
+        return EXIT_REFUSED
+    return EXIT_FAILED if judge_failed(result["judge"]) else EXIT_PASSED
