@@ -209,6 +209,24 @@ describe('CanvasSaver (M04 D9)', () => {
       expect(gaps).toEqual([2000, 4000, 8000, 16000, 30000, 30000, 30000])
     })
 
+    it('has no attempt limit: it keeps retrying every 30 s until the server answers (REA-132)', async () => {
+      saver.edit(doc('A'), 0)
+      await vi.advanceTimersByTimeAsync(1000)
+      // 40 failed attempts: 2 + 4 + 8 + 16 s, then 36 waits of 30 s.
+      for (let attempt = 0; attempt < 40; attempt += 1) {
+        server.puts[attempt].answer.reject(SERVER_DOWN())
+        await settle()
+        expect(saver.snapshot.status).toBe('retrying')
+        await vi.advanceTimersByTimeAsync(backoffDelay(attempt))
+        expect(server.puts).toHaveLength(attempt + 2)
+      }
+      // The server is back: the next attempt saves, with nothing to click.
+      server.puts[40].answer.resolve(4)
+      await settle()
+      expect(saver.snapshot).toMatchObject({ status: 'saved', version: 4 })
+      expect(server.puts[40].document).toEqual(doc('A'))
+    })
+
     it('retries a network failure and a timeout like a 5xx', async () => {
       saver.edit(doc('A'), 0)
       await vi.advanceTimersByTimeAsync(1000)
@@ -649,6 +667,25 @@ describe('CanvasSaver (M04 D9)', () => {
       server.gets[0].resolve({ version: 4, document: doc('A') })
       await settle()
       expect(saver.snapshot).toMatchObject({ status: 'saved', version: 4 })
+    })
+
+    it('a keepalive while a PUT is in flight sends the pre-flight version (REA-132)', async () => {
+      saver.edit(doc('A'), 0)
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(server.puts[0].version).toBe(3)
+      saver.edit(doc('AB'), 0)
+      const send = vi.fn(() => true)
+      saver.keepalive(send)
+      // Same If-Match as the PUT in flight: if that PUT lands first, the
+      // keepalive meets 412 and, with the saver gone, 'AB' is lost.
+      expect(send).toHaveBeenCalledExactlyOnceWith(3, doc('AB'))
+
+      // While the saver keeps running nothing is lost: the PUT lands, and the
+      // pending edit is saved with the version it returned.
+      server.puts[0].answer.resolve(4)
+      await settle()
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(server.puts[1]).toMatchObject({ version: 4, document: doc('AB') })
     })
 
     it('dispose aborts the request in flight and stops every timer', async () => {

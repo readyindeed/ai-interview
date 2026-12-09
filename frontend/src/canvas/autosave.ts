@@ -15,10 +15,12 @@
 //   next PUT carries all of them and the version the previous PUT returned.
 //   A newer edit never aborts the request in flight.
 // * Errors: a network failure, a timeout or a 5xx is retried after 2, 4, 8,
-//   16 s, then every 30 s ("Retrying"). 412 pauses autosave until the
-//   candidate chooses "Load latest" or "Overwrite" ("Conflict"). 422, 413 and
-//   other refusals keep the local canvas and wait for the next edit
-//   ("Invalid"). 409 `session_completed` stops autosave for good.
+//   16 s, then every 30 s ("Retrying"), with no attempt limit: the server is
+//   local, so it saves by itself once the app is back (REA-132). 412 pauses
+//   autosave until the candidate chooses "Load latest" or "Overwrite"
+//   ("Conflict"). 422, 413 and other refusals keep the local canvas and wait
+//   for the next edit ("Invalid"). 409 `session_completed` stops autosave for
+//   good.
 // * `flush()` saves now and resolves the saved version, for the turn submit
 //   (D10). It rejects when the canvas cannot be saved, so the turn is not
 //   sent with a canvas the candidate did not see saved.
@@ -293,6 +295,11 @@ export class CanvasSaver {
    * `send` with the unsaved canvas, unless there is nothing that may be sent.
    * `send` returns whether it sent anything (a body over 60 KiB is skipped).
    * A sent write is remembered as uncertain (see the top of this file).
+   *
+   * With a PUT in flight, the keepalive carries the same pre-flight version.
+   * If that PUT lands first, the keepalive meets 412 and nobody reads it: if
+   * this saver is gone too (page closed, session changed), the edits made
+   * while that PUT was in flight are lost. Accepted as best effort (REA-132).
    */
   keepalive(
     send: (version: number, document: CanvasDocument) => boolean,

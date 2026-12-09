@@ -307,10 +307,12 @@ browser. The hook is called in `App`, so the canvas panel and the chat's compose
   flight; unmounting does (`AbortController`).
 * **Status.** Saved, Saving, Unsaved, Retrying, Conflict, Invalid.
 * **Errors.** Network failure, timeout, garbled answer or 5xx: retry after 2, 4, 8, 16 s, then every
-  30 s (Retrying). 412: pause; the banner offers "Load latest" (GET, a fresh editor on the server
-  draft) and "Overwrite" (PUT the local canvas with the version from the 412's `ETag`). 422: keep
-  the local canvas, map each `error.details` path to the node or edge ID of the sent document, mark
-  that element and show the fixed message for its code in the Inspector; nothing is sent until the
+  30 s (Retrying), with no attempt limit (decided on REA-132): the server is local, a retry costs
+  one small PUT and no inference, and the canvas saves by itself once the app is back. Retrying
+  stays on screen until then; Send still tries at once (flush). 412: pause; the banner offers
+  "Load latest" (GET, a fresh editor on the server draft) and "Overwrite" (PUT the local canvas
+  with the version from the 412's `ETag`). 422: keep the local canvas, map each `error.details`
+  path to the node or edge ID of the sent document, mark that element and show the fixed message for its code in the Inspector; nothing is sent until the
   next edit. 413 and other refusals: a message, nothing sent until the next edit. 409
   `session_completed`: the editor turns read-only and autosave stops. Client-side problems
   (`validation.ts`) are Invalid too: nothing is sent while they exist.
@@ -330,7 +332,13 @@ browser. The hook is called in `App`, so the canvas panel and the chat's compose
   banner with the version from the 409's `ETag` (approved on REA-60).
 * **Leaving the page.** On `pagehide`, and when the hook's saver is disposed (session change,
   unmount), unsaved work is sent with `fetch(..., {keepalive: true})` if the UTF-8 body is at most
-  60 KiB. Best effort; nobody reads the answer.
+  60 KiB. Best effort; nobody reads the answer. With a PUT in flight, the keepalive carries the
+  same pre-flight version (documented on REA-132, not fixed):
+  * the keepalive lands first: the PUT gets 412, the draft is read, and the keepalive is
+    recognised as our own write (see above). Nothing is lost.
+  * the PUT lands first: the keepalive gets 412. If the saver is gone (the page closed, or the
+    session changed), the edits made while that PUT was in flight are lost. If the saver keeps
+    running, its pending save sends them with the version the PUT returned.
 * **Privacy and scope.** Canvas content stays in memory: no `localStorage`, `sessionStorage` or
   IndexedDB (a Vitest spy test). The hook calls only the `/canvas` routes; saving never triggers
   inference. No offline storage and no live sync between tabs.
