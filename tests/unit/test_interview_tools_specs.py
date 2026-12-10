@@ -288,6 +288,14 @@ def test_paths_needs_both_ends_and_dependencies_needs_a_node() -> None:
     )
 
 
+def test_paths_from_a_node_to_itself_is_invalid() -> None:
+    # Approved on 2026-12-09 (REA-56): a way back to the same node is a cycle.
+    error = _parse_error(CANVAS, _canvas(analyses=["paths"], from_node_id="n3", to_node_id="n3"))
+    assert "from_node_id and to_node_id must differ" in error.message
+    # Without ``paths`` the two ends are not used, so they may be equal.
+    parse_arguments(CANVAS, json.dumps(_canvas(from_node_id="n3", to_node_id="n3")))
+
+
 def test_extra_canvas_fields_are_invalid() -> None:
     _parse_error(CANVAS, {**_canvas(), "revision_id": "r1"})
 

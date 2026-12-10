@@ -191,8 +191,10 @@ class TranscriptEntry:
 @dataclass(frozen=True)
 class TurnCanvas:
     """The canvas a turn's calls may see (M04 D10, D11; REA-75): the frozen
-    revision's semantic graph and number. Never the layout, never the draft."""
+    revision's ID, number and semantic graph. Never the layout, never the draft.
+    ``inspect_canvas`` analyses it and returns ``revision_id`` (M05 D8; REA-56)."""
 
+    revision_id: uuid.UUID
     revision_no: int
     graph: SemanticGraphV1
 
@@ -875,7 +877,11 @@ async def load_turn_inputs(sessionmaker: Sessionmaker, *, turn_id: uuid.UUID) ->
         canvas=(
             None
             if revision is None
-            else TurnCanvas(revision_no=revision.revision_no, graph=revision.semantic_graph)
+            else TurnCanvas(
+                revision_id=revision.id,
+                revision_no=revision.revision_no,
+                graph=revision.semantic_graph,
+            )
         ),
         active_constraint_ids=active,
     )

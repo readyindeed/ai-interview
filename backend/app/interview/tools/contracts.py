@@ -61,6 +61,9 @@ class ToolSuccess(_Contract):
     # Set by a tool whose result holds candidate-authored text (canvas labels).
     # The serializer then adds ``data_trust: "untrusted_candidate_content"`` (D5).
     contains_candidate_content: bool = False
+    # Set by a tool that left part of its result out to fit the byte cap itself
+    # (``inspect_canvas``, REA-56). The serializer then adds ``truncated: true``.
+    truncated: bool = False
 
 
 class ToolFailure(_Contract):

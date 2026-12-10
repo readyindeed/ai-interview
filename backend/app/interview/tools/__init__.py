@@ -15,4 +15,5 @@ in ``docs/development/modules/interview.md`` §16.
 | ``serialization`` | ``serialize_tool_result`` (4096-byte cap) |
 | ``capacity`` | ``estimate_capacity``, the ``estimate_capacity`` tool (REA-49) |
 | ``constraints`` | ``stage_constraint``, the ``add_constraint`` tool (REA-63) |
+| ``canvas_inspection`` | ``inspect_canvas``, the graph analysis tool (REA-56) |
 """
