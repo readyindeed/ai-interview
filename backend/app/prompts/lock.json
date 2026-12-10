@@ -8,57 +8,72 @@
     "decision/decision.v1.md": {
       "sha256": "58de97be3ad8faa0a2ad53d8daae2c18f65549fc493128c3c10d068e628f78c7",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/decision.v2.md": {
       "sha256": "b0b87952eb662006ed0a9c1f1e53b71a185b3c7e879bd502b42872f8a504f53f",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/decision.v3.md": {
       "sha256": "71544e1bf7f92e85bd37647c70c6b9226c7483f45e08d80a47958145abfd440f",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/decision.v4.md": {
       "sha256": "f3ab391d1c7ab22a2e5627d6a1d23f6c68a008023082bd9246b3caf331dca5f0",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/decision.v5.md": {
       "sha256": "3cf0b74bbaa338420589301baed1ff546b376d1e47a79aed8dfa01121b6a61be",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
+    },
+    "decision/decision.v6.md": {
+      "sha256": "574c08bbf6039eb555c2f4059e5519c247f5dbbb83960f1d4d8fff47f2e78d1c",
+      "task": "decision",
+      "task_version": 6
+    },
+    "decision/finalize.v1.md": {
+      "sha256": "88f3c8bea87866ada6bffeef96f7608ddc7709b8ed0464df9175f0741bc8f688",
+      "task": "decision",
+      "task_version": 6
     },
     "decision/phases/capacity_estimation.v1.md": {
       "sha256": "6ac7ead605fb4752719473c07a1dcaeca50f5e1f200c38ad2d5a28071d725f2d",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/phases/deep_dive.v1.md": {
       "sha256": "b0d353db68ed114e65e84c10431ac074b3bc9e179b133caeea5eb0e0c0eaa557",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/phases/high_level_design.v1.md": {
       "sha256": "6e9fdf737930e305bdaec46d7ea482bd7548281645ac74b1f566c6fb1f76d34d",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/phases/problem_introduction.v1.md": {
       "sha256": "c6ad05220f99d646fd24e98e3571de607291d16ef5402399764d5bb2472f3126",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/phases/requirements_clarification.v1.md": {
       "sha256": "708531672943d18b4d086219284a4c0871aff27f6248eff7c1cf5c3c01d1af2f",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
     },
     "decision/phases/tradeoffs_wrapup.v1.md": {
       "sha256": "c3b400ccbf494a3b06f6de6d2113e22733a0e81327c136e1dc2d5accc7d9967e",
       "task": "decision",
-      "task_version": 5
+      "task_version": 6
+    },
+    "decision/tools.v1.md": {
+      "sha256": "e6e0a01f1b2ff3461efc85eb6eb994bbf5e95c27a7fec64afb117fa5d1a476e9",
+      "task": "decision",
+      "task_version": 6
     },
     "response/phases/capacity_estimation.v1.md": {
       "sha256": "dd0628571710e403676e5b08872648e8d7a9ca656690afadd3dcdbe1e1671326",
@@ -148,8 +163,8 @@
       "version": 1
     },
     "decision": {
-      "parts_sha256": "469fb8853a9199527e295dc5bcb1aab4415b854bd270db68c694ee7d035d79d3",
-      "version": 5
+      "parts_sha256": "0d06b8b5186ccfe0883adda96af7a4d1aaccb24d937f977153ff0b038792b369",
+      "version": 6
     },
     "response": {
       "parts_sha256": "05860245cb5ab47671c7552f0c523600ee1106e3abb8b90552eedca613e5de40",

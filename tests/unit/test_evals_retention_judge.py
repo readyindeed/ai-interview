@@ -34,7 +34,7 @@ from evals.runners.retention import FAKE_DECISION, RetentionRun
 DEV = REPO_ROOT / "evals/datasets/workflow/context_retention/dev/cases.jsonl"
 SUMMARIES = Arm(
     id="phase-summaries",
-    workflow_version="decision-first@4",
+    workflow_version="decision-first@5",
     prompt=DECISION_FIRST_PROMPT,
     component="decision",
 )

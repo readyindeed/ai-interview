@@ -29,7 +29,13 @@ from app.canvas.service import get_turn_revision
 from app.config import Settings
 from app.factory import create_app
 from app.interview.models import InterviewSession, Turn
-from app.llm.contracts import LlmRequest, ModelConfig, StructuredOutput, StructuredResult
+from app.llm.contracts import (
+    DecisionStepResult,
+    LlmRequest,
+    ModelConfig,
+    StructuredOutput,
+    StructuredResult,
+)
 from app.llm.fake import FakeLlmAdapter, ScriptEntry
 from app.llm.gateway import LlmGateway
 from tests.conftest import serve
@@ -71,6 +77,15 @@ class HookedAdapter(FakeLlmAdapter):
         if hook is not None:
             await hook(request)
         return await super().complete_structured(request, output)
+
+    async def complete_decision_step(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> DecisionStepResult:
+        # Since REA-80 the decision is a decision step.
+        hook, self._hook = self._hook, None
+        if hook is not None:
+            await hook(request)
+        return await super().complete_decision_step(request, output)
 
 
 @dataclass
@@ -372,7 +387,7 @@ async def test_a_retry_sends_the_original_revisions_projection_not_the_newer_dra
         assert 'n1 [service] "Original API"' in system
         assert "Edited API" not in system
     assert decision.context_meta is not None and response.context_meta is not None
-    assert decision.context_meta["policy_version"] == "decision-context@4"
+    assert decision.context_meta["policy_version"] == "decision-context@5"
     assert response.context_meta["policy_version"] == "response-context@4"
 
 

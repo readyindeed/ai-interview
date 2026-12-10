@@ -51,6 +51,8 @@ D10: dict[str, tuple[bool, str]] = {
     "context_window_unknown": (False, "none"),
     "phase_summary_failed": (True, "retry"),
     "phase_summary_invalid": (True, "retry"),
+    # M05 D2, D6 (REA-80): the turn graph hit its recursion limit (a bug).
+    "agent_loop_aborted": (True, "retry"),
 }
 
 

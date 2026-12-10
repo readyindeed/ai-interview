@@ -25,6 +25,7 @@ Approved action and evaluation result          no        yes       no
 Semantic canvas (M04 D12)                      yes (P1)  yes (P1)  no
 Active scenario constraints (M05 D10)          yes (P0)  no        no
 Constraint staged this turn (M05 D9)           no        yes (P0)  no
+Constraints ``add_constraint`` may stage       yes (P0)  no        no
 =============================================  ========  ========  =======
 
 * The phase progress the M02 decision sees (phase title, turn number and limit,
@@ -73,8 +74,14 @@ session's snapshot catalog, so trusted and P0: never compressed away.
   The interviewer note never reaches a response, and neither do constraints
   that were already active. ``(none)`` when nothing was staged.
 
+* ``available_constraints`` (decision, REA-80, decided 2026-12-10): in a phase
+  where ``add_constraint`` is offered (Deep Dive), every catalog constraint
+  that is not active yet, with its id, title, candidate text and interviewer
+  note, so the model can name a valid ``constraint_id``. ``(none)`` in every
+  other phase, and when every constraint is already active.
+
 An id the catalog does not hold raises ``ValueError``: nothing is dropped
-silently. Policy versions ``@4``.
+silently. Policy versions ``@4``; the decision's ``@5`` since REA-80.
 
 **Trust (A1, approved for REA-18).** Untrusted items are candidate messages and
 model output derived from them: the response brief, prior-phase summaries and
@@ -116,7 +123,8 @@ from app.context.models import ContextItem, ContextPack, Priority, Role
 from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase, content_phase
 from app.interview.service import TranscriptEntry
-from app.interview.tools.contracts import StagedEffects
+from app.interview.tools.contracts import StagedEffects, ToolName
+from app.interview.tools.specs import TOOL_SPECS
 from app.interview.workflow.context import (
     PriorPhaseSummary as PriorPhaseSummary,  # moved there (REA-31); re-exported
 )
@@ -141,6 +149,7 @@ type InputKind = Literal[
     "candidate_canvas",
     "active_constraints",
     "new_constraint",
+    "available_constraints",
 ]
 
 # The id of a prior-phase summary item is this prefix and the phase (``summary:deep_dive``).
@@ -194,7 +203,7 @@ def canvas_view_for(phase: Phase) -> CanvasView:
 
 DECISION_POLICY = ContextPolicy(
     task="decision",
-    version="decision-context@4",
+    version="decision-context@5",
     inputs=MappingProxyType(
         {
             "shared_rules": P0,
@@ -209,6 +218,7 @@ DECISION_POLICY = ContextPolicy(
             "current_phase_messages": P2,
             "candidate_canvas": P1,
             "active_constraints": P0,
+            "available_constraints": P0,
         }
     ),
 )
@@ -347,6 +357,23 @@ def active_constraints_text(context: TurnContext) -> str:
     return "\n\n".join(blocks)
 
 
+def available_constraints_text(context: TurnContext) -> str:
+    """What ``add_constraint`` may still stage this turn (REA-80): the catalog
+    entries that are not active, in catalog order, only in a phase that offers
+    the tool. The decision sees the whole entry, the note included."""
+    if context.phase not in TOOL_SPECS[ToolName.ADD_CONSTRAINT].allowed_phases:
+        return NO_CONSTRAINTS_TEXT
+    active = set(context.active_constraint_ids)
+    blocks = [
+        f"### {constraint.title} (`{constraint.id}`)\n"
+        f"Text for the candidate: {constraint.candidate_text}\n"
+        f"Interviewer note: {constraint.interviewer_note}"
+        for constraint in context.scenario.constraints
+        if constraint.id not in active
+    ]
+    return "\n\n".join(blocks) or NO_CONSTRAINTS_TEXT
+
+
 def new_constraint_text(context: TurnContext, staged: StagedEffects) -> str:
     """The response's view of the constraint staged this turn: title and candidate
     text only (D9). At most one is staged per turn."""
@@ -479,6 +506,15 @@ def _turn_offers(
             "active_constraints",
             "system",
             active_constraints_text(context),
+            trusted=True,
+        )
+    )
+    offers.append(
+        Offer(
+            "available_constraints",
+            "available_constraints",
+            "system",
+            available_constraints_text(context),
             trusted=True,
         )
     )

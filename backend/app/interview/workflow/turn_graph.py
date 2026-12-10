@@ -1,17 +1,49 @@
-"""The per-turn graph of the decision-first interviewer (M02 D8).
+"""The per-turn graph of the decision-first interviewer (M02 D8; M05 D2).
 
 ::
 
     assemble_context -> decide -> guard -> respond -> commit -> END
-                                       \\-> fail (raises)
+                         |   ^        \\-> fail (raises)
+                         v   |
+                     execute_tools -> finalize -> guard
+
+The tool loop (M05, REA-80) sits between ``decide`` and ``guard``:
+
+* ``decide`` makes one decision step (``LlmGateway.invoke_decision_step``):
+  the phase's tools (D3, ``tool_definitions``) and the ``InterviewDecision``
+  schema in the same call. The answer is either tool calls or a decision. A
+  tool-less phase offers no tools, so its turn is the M02 turn; a stray call
+  there is recorded as ``tool_not_allowed_in_phase`` and never run.
+* ``execute_tools`` runs the calls (``app.interview.tools.executor``): one
+  result per call, in order, rejected ones included. The assistant message
+  with the calls and one ``tool`` message per call are appended to the
+  step's messages. ``add_constraint`` updates ``staged``.
+* Then, while ``ToolBudget.tools_available`` (fewer than 3 iterations and 5
+  calls used, D1), back to ``decide``; otherwise ``finalize``.
+* ``finalize`` (D13) makes exactly one step with no tools and the trusted
+  ``FINALIZE_NOTE`` as a last system message. Tool calls in its answer are
+  ignored and recorded as ``tool_budget_exhausted``; content that does not
+  parse is ``decision_invalid`` (no repair call). Then ``guard`` as usual.
+
+So a turn attempt makes at most 4 decision steps and 1 response call. The
+counters live in the graph state (``budget``); ``RECURSION_LIMIT`` (25) is a
+backstop only: hitting it is a bug and fails the turn with
+``agent_loop_aborted``. ``decision_started`` is sent once per turn, on the
+first step; there is no per-iteration event (D2).
+
+**Context (D15).** The first step of a phase with tools fits its pack with
+``TOOL_OBSERVATION_RESERVE_TOKENS`` held back; later steps send the same pack
+plus the tool messages, checked whole against the budget
+(``packing.check_decision_step``).
 
 * ``assemble_context``: the ``ContextAssembler`` port. Since M03 (REA-31) it
   also makes the summary of a phase that just completed, before the decision
   (``app.interview.workflow.packing``, D5).
 * ``decide``: the decision pack fitted to its budget (M03 D4, D8, D10), then one
-  structured call, task ``decision`` (profile Fast), parsed into
-  ``InterviewDecision``. The model **proposes**. The coverage evidence the guard
-  accepts is the candidate messages of that pack as sent (A5).
+  decision step, task ``decision`` (profile Fast), parsed into
+  ``InterviewDecision`` when it is not tool calls. The model **proposes**. The
+  coverage evidence the guard accepts is the candidate messages of that pack
+  as sent (A5).
 * ``guard``: the deterministic guards (``app.interview.domain.guards``) turn the
   proposal into an ``ApprovedAction``. The backend **decides**.
 * ``respond``: the response pack with the approved action, fitted to its
@@ -26,9 +58,11 @@
   response call. It re-raises the error; the runner reports it.
 
 **Staged effects (M05 D10; REA-63).** ``TurnState.staged`` holds what the turn
-attempt staged: the constraint ``add_constraint`` added (T07's executor sets
-it). ``respond`` passes it to the response pack, so the reply introduces the
-constraint; ``commit`` passes it to the commit. A run that fails or is
+attempt staged: the constraint ``add_constraint`` added (``execute_tools``
+sets it). ``respond`` passes it to the response pack, so the reply introduces the
+constraint; ``commit`` passes it to the commit. When the guard changes the
+action the model proposed, ``guard`` drops what was staged: it was staged for
+the proposed action (REA-80, decided 2026-12-10). A run that fails or is
 cancelled simply ends, and its state, staged effects included, goes with it.
 
 **No checkpointer, temporary execution.** The graph is compiled once, without a
@@ -55,28 +89,51 @@ to reach the database or a provider, so tests can replace each edge.
 import asyncio
 import functools
 import time
-from collections.abc import AsyncGenerator, Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, Literal, Protocol, TypedDict
 
 import structlog
 from langgraph.config import get_stream_writer
+from langgraph.errors import GraphRecursionError
 from langgraph.graph import END, START, StateGraph
 from langgraph.graph.state import CompiledStateGraph
 from langgraph.runtime import Runtime
 
-from app.context.limits import TASK_MAX_OUTPUT_TOKENS
+from app.context.limits import TASK_MAX_OUTPUT_TOKENS, TOOL_OBSERVATION_RESERVE_TOKENS
 from app.interview.context_policy import NOTHING_STAGED
 from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.domain.guards import GuardResult, guard
 from app.interview.events import EventSequencer, TurnEvent, UsageUpdated
-from app.interview.tools.contracts import StagedEffects
+from app.interview.tools import executor
+from app.interview.tools.budget import ToolBudget
+from app.interview.tools.contracts import StagedEffects, ToolErrorCode, ToolName
+from app.interview.tools.executor import (
+    RequestedCall,
+    ToolCallOutcome,
+    ToolFunction,
+    ToolInputs,
+    unexecuted_outcomes,
+)
 from app.interview.turn_commit import CommittedTurn
 from app.interview.workflow.context import ContextAssembler, TurnContext
-from app.interview.workflow.packing import log_ids, prepare_decision, prepare_response
-from app.llm.contracts import Correlation
+from app.interview.workflow.packing import (
+    PreparedCall,
+    check_decision_step,
+    log_ids,
+    prepare_decision,
+    prepare_response,
+)
+from app.interview.workflow.prompts import FINALIZE_NOTE, tool_definitions
+from app.llm.contracts import (
+    ChatMessage,
+    Correlation,
+    DecisionStep,
+    NormalizedToolCall,
+    ToolDefinition,
+)
 from app.llm.contracts import TextDelta as LlmTextDelta
 from app.llm.errors import LlmError
 from app.llm.gateway import LlmGateway
@@ -90,6 +147,9 @@ DECISION_MAX_OUTPUT_TOKENS = TASK_MAX_OUTPUT_TOKENS["decision"]
 RESPONSE_MAX_OUTPUT_TOKENS = TASK_MAX_OUTPUT_TOKENS["response"]
 # The M02 name, still read by the eval harness and tests: the decision's limit.
 MAX_OUTPUT_TOKENS = DECISION_MAX_OUTPUT_TOKENS
+# M05 D2: LangGraph's step limit per run, set explicitly. The loop's own
+# counters stop it far earlier (about 12 steps at most); reaching this is a bug.
+RECURSION_LIMIT = 25
 
 
 @dataclass
@@ -104,6 +164,9 @@ class TurnOutcome:
 
     committed: CommittedTurn | None = None
     decided: TurnDecisionRecord | None = None
+    # M05 (REA-80): every tool call the model asked for in this attempt, with
+    # its status, in order; also when the turn failed. T08 stores them.
+    tool_calls: list[ToolCallOutcome] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -124,6 +187,9 @@ class TurnDeps:
     # M03 D11: this attempt's debug trace writer, or ``None`` when tracing was
     # off at its start. Nodes never read the toggle themselves.
     trace: DebugTraceWriter | None = None
+    # M05: the tool functions; ``None`` means the real ones
+    # (``executor.DEFAULT_TOOLS``). Tests pass spies or slow fakes.
+    tools: Mapping[ToolName, ToolFunction] | None = None
 
 
 class TurnState(TypedDict, total=False):
@@ -135,6 +201,15 @@ class TurnState(TypedDict, total=False):
     reply: str
     # M05 D10: what this attempt staged; absent means nothing.
     staged: StagedEffects
+    # M05 D1: this attempt's counters, created by the first ``decide``. A retry
+    # is a new run, so it starts with a new budget.
+    budget: ToolBudget
+    # The first step's fitted pack; later steps send it again, unchanged.
+    prepared: PreparedCall
+    # What the loop added after the pack: the calls and their results.
+    tool_messages: list[ChatMessage]
+    # The tool calls of the last step, until ``execute_tools`` answers them.
+    pending: tuple[NormalizedToolCall, ...]
 
 
 async def _assemble_context(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
@@ -146,32 +221,157 @@ async def _assemble_context(state: TurnState, runtime: Runtime[TurnDeps]) -> Tur
 
 
 async def _decide(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
+    """One decision step with the phase's tools (none in a tool-less phase)."""
     deps = runtime.context
-    get_stream_writer()(deps.events.decision_started())
     context = state["context"]
+    first = "prepared" not in state
+    if first:
+        get_stream_writer()(deps.events.decision_started())
+    tools = tool_definitions(context.phase)
     try:
-        prepared = await prepare_decision(
-            deps.gateway,
-            context,
-            log_context=log_ids(deps.correlation, deps.attempt),
-            trace=deps.trace,
-        )
-        request = deps.gateway.build_request(
-            task="decision",
-            messages=prepared.messages,
-            prompt_ref=prepared.prompt_ref,
-            correlation=deps.correlation,
-            max_output_tokens=DECISION_MAX_OUTPUT_TOKENS,
-            context_meta=prepared.context_meta,
-        )
-        # M01 D16 stays the gateway's last safety net (A3).
-        await deps.gateway.check_context_fit(request)
-        decision = await deps.gateway.invoke_structured(request, InterviewDecision)
+        if first:
+            prepared = await prepare_decision(
+                deps.gateway,
+                context,
+                log_context=log_ids(deps.correlation, deps.attempt),
+                trace=deps.trace,
+                reserved_tokens=TOOL_OBSERVATION_RESERVE_TOKENS if tools else 0,
+            )
+        else:
+            prepared = state["prepared"]
+        step = await _decision_step(deps, state, prepared, tools=tools)
     except LlmError as error:
         return {"failure": error}
-    # A5: the guard accepts as evidence only what this decision saw.
+    update: TurnState = {"prepared": prepared, "pending": step.tool_calls}
+    if first:
+        update["budget"] = ToolBudget()
+    if step.decision is None:
+        return update
+    if step.ignored_tool_calls:
+        # D3: a tool-less phase offered none; the calls are never run.
+        _record(deps, step.ignored_tool_calls, ToolErrorCode.TOOL_NOT_ALLOWED_IN_PHASE)
+    return {**update, **_decided(context, prepared, step.decision)}
+
+
+async def _execute_tools(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
+    """Answer every call of the last step (``app.interview.tools.executor``)."""
+    deps = runtime.context
+    context = state["context"]
+    calls = state["pending"]
+    budget = state["budget"]
+    executed = await executor.execute_tool_calls(
+        [RequestedCall(id=c.id, name=c.name, arguments_raw=c.arguments_raw) for c in calls],
+        phase=context.phase,
+        budget=budget,
+        inputs=ToolInputs(
+            canvas=context.canvas,
+            constraint_catalog=context.scenario.constraints,
+            active_constraint_ids=context.active_constraint_ids,
+        ),
+        staged=state.get("staged", NOTHING_STAGED),
+        tools=deps.tools if deps.tools is not None else executor.DEFAULT_TOOLS,
+    )
+    outcomes = [executed_call.outcome for executed_call in executed.calls]
+    deps.outcome.tool_calls.extend(outcomes)
+    # Ids, names and codes only: arguments and results can quote the conversation.
+    logger.info(
+        "tool_step_executed",
+        **log_ids(deps.correlation, deps.attempt),
+        iteration=budget.iterations_used,
+        calls_used=budget.calls_used,
+        statuses=[str(outcome.status) for outcome in outcomes],
+    )
+    added = [
+        ChatMessage(role="assistant", content="", tool_calls=list(calls)),
+        *(ChatMessage(role="tool", content=c.text, tool_call_id=c.call.id) for c in executed.calls),
+    ]
+    return {
+        "tool_messages": [*state.get("tool_messages", []), *added],
+        "staged": executed.staged,
+        "pending": (),
+    }
+
+
+async def _finalize(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
+    """D13: one step without tools and with the finalization note."""
+    deps = runtime.context
+    context = state["context"]
+    prepared = state["prepared"]
+    note = ChatMessage(role="system", content=FINALIZE_NOTE)
+    try:
+        step = await _decision_step(deps, state, prepared, tools=(), extra=[note])
+    except LlmError as error:
+        return {"failure": error}
+    if step.decision is None:  # pragma: no cover - a step without tools always decides
+        return {"failure": LlmError("the finalization made no decision", code="internal_error")}
+    if step.ignored_tool_calls:
+        _record(deps, step.ignored_tool_calls, ToolErrorCode.TOOL_BUDGET_EXHAUSTED)
+    return _decided(context, prepared, step.decision)
+
+
+async def _decision_step(
+    deps: TurnDeps,
+    state: TurnState,
+    prepared: PreparedCall,
+    *,
+    tools: Sequence[ToolDefinition],
+    extra: Sequence[ChatMessage] = (),
+) -> DecisionStep[InterviewDecision]:
+    """Send the pack, the loop's messages and ``extra`` as one decision step."""
+    added = [*state.get("tool_messages", []), *extra]
+    messages = [*prepared.messages, *added]
+    context_meta = prepared.context_meta
+    if added:
+        context_meta = await check_decision_step(
+            deps.gateway,
+            prepared,
+            messages,
+            log_context=log_ids(deps.correlation, deps.attempt),
+        )
+    request = deps.gateway.build_request(
+        task="decision",
+        messages=messages,
+        prompt_ref=prepared.prompt_ref,
+        correlation=deps.correlation,
+        max_output_tokens=DECISION_MAX_OUTPUT_TOKENS,
+        context_meta=context_meta,
+    )
+    # M01 D16 stays the gateway's last safety net (A3).
+    await deps.gateway.check_context_fit(request)
+    # D4: ``parallel_tool_calls=false``; the gateway sends it only where verified.
+    return await deps.gateway.invoke_decision_step(
+        request, InterviewDecision, tools=tools, parallel_tool_calls=False
+    )
+
+
+def _decided(
+    context: TurnContext, prepared: PreparedCall, decision: InterviewDecision
+) -> TurnState:
+    # A5: the guard accepts as evidence only what the decision saw: the pack.
     seen = replace(context, evidence_message_ids=prepared.evidence_message_ids)
     return {"decision": decision, "context": seen}
+
+
+def _record(deps: TurnDeps, calls: Sequence[NormalizedToolCall], code: ToolErrorCode) -> None:
+    """Calls of a step that offered no tools: never run, never answered, recorded."""
+    requested = [RequestedCall(id=c.id, name=c.name, arguments_raw=c.arguments_raw) for c in calls]
+    deps.outcome.tool_calls.extend(unexecuted_outcomes(requested, code))
+    logger.info(
+        "tool_calls_ignored",
+        **log_ids(deps.correlation, deps.attempt),
+        count=len(calls),
+        status=str(code),
+    )
+
+
+def _after_decide(state: TurnState) -> Literal["execute_tools", "guard"]:
+    if "failure" not in state and state.get("pending"):
+        return "execute_tools"
+    return "guard"
+
+
+def _after_tools(state: TurnState) -> Literal["decide", "finalize"]:
+    return "decide" if state["budget"].tools_available else "finalize"
 
 
 async def _guard(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
@@ -189,6 +389,18 @@ async def _guard(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         approved=guarded.approved,
         adjustments=list(guarded.adjustments),
     )
+    staged = state.get("staged", NOTHING_STAGED)
+    if staged.constraint_ids and guarded.approved.action != state["decision"].proposed_action:
+        # REA-80 (decided 2026-12-10): the constraint was staged for the action
+        # the model proposed. The guard replaced that action, so the reply
+        # must not introduce it and the commit must not activate it.
+        logger.info(
+            "staged_constraint_dropped",
+            **log_ids(runtime.context.correlation, runtime.context.attempt),
+            constraint_ids=list(staged.constraint_ids),
+            approved_action=guarded.approved.action,
+        )
+        return {"guarded": guarded, "staged": NOTHING_STAGED}
     return {"guarded": guarded}
 
 
@@ -289,13 +501,17 @@ def build_turn_graph() -> StateGraph[TurnState, TurnDeps, TurnState, TurnState]:
     graph = StateGraph(TurnState, context_schema=TurnDeps)
     graph.add_node("assemble_context", _timed("assemble_context", _assemble_context))
     graph.add_node("decide", _timed("decide", _decide))
+    graph.add_node("execute_tools", _timed("execute_tools", _execute_tools))
+    graph.add_node("finalize", _timed("finalize", _finalize))
     graph.add_node("guard", _timed("guard", _guard))
     graph.add_node("respond", _timed("respond", _respond))
     graph.add_node("fail", _timed("fail", _fail))
     graph.add_node("commit", _timed("commit", _commit))
     graph.add_edge(START, "assemble_context")
     graph.add_edge("assemble_context", "decide")
-    graph.add_edge("decide", "guard")
+    graph.add_conditional_edges("decide", _after_decide, ["execute_tools", "guard"])
+    graph.add_conditional_edges("execute_tools", _after_tools, ["decide", "finalize"])
+    graph.add_edge("finalize", "guard")
     graph.add_conditional_edges("guard", _route, ["respond", "fail"])
     graph.add_edge("respond", "commit")
     graph.add_edge("commit", END)
@@ -340,11 +556,20 @@ async def run_graph(deps: TurnDeps) -> AsyncGenerator[TurnEvent]:
     queue: asyncio.Queue[tuple[Literal["event", "end", "error", "gone"], Any]] = asyncio.Queue()
 
     async def pump() -> None:
-        stream: Any = TURN_GRAPH.astream({}, context=deps, stream_mode="custom")
+        stream: Any = TURN_GRAPH.astream(
+            {}, context=deps, stream_mode="custom", config={"recursion_limit": RECURSION_LIMIT}
+        )
         try:
             async with aclosing(stream) as events:
                 async for event in events:
                     await queue.put(("event", event))
+        except GraphRecursionError:
+            # M05 D2: a backstop the counters should never let the loop reach.
+            logger.error("agent_loop_aborted", turn_id=str(deps.correlation.turn_id))
+            await queue.put(
+                ("error", LlmError("the turn graph hit its step limit", code="agent_loop_aborted"))
+            )
+            return
         except Exception as error:
             await queue.put(("error", error))
             return

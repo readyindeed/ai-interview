@@ -375,3 +375,42 @@ async def test_a_real_summary_pack_fits_its_budget_through_the_gateway() -> None
     assert fitted.meta.estimator == "fake"
     assert [e.item_id for e in fitted.meta.items] == [i.id for i in pack.items]
     assert 0 < fitted.meta.estimated_input_tokens <= summary_budget.input_budget
+
+
+# --- The tool reservation (M05 D15; REA-80) ------------------------------------------------
+
+
+async def test_a_reservation_fits_the_pack_into_the_budget_minus_the_reserved_tokens() -> None:
+    """The first decision step of a tool phase holds back room for the tool
+    messages that later steps add: the pack must fit ``input_budget - reserved``."""
+    fitted = await fit_pack(
+        make_pack(),
+        budget=budget(3100),
+        model=MODEL,
+        counter=CharCounter(),
+        render=render,
+        reserved_tokens=101,
+    )
+    assert actions(fitted)["hint"] == "dropped"  # 3000 > 3100 - 101
+    assert fitted.meta.estimated_input_tokens == 2900
+    assert (fitted.meta.input_budget, fitted.meta.reserved_tokens) == (3100, 101)
+    assert fitted.meta.model_dump(mode="json")["reserved_tokens"] == 101
+
+
+async def test_essential_context_that_fits_only_without_the_reservation_is_refused() -> None:
+    with pytest.raises(LlmError) as raised:
+        await fit_pack(
+            make_pack(),
+            budget=budget(1300),
+            model=MODEL,
+            counter=CharCounter(),
+            render=render,
+            reserved_tokens=1300,
+        )
+    assert raised.value.code == "context_budget_exceeded"
+
+
+async def test_without_a_reservation_the_record_keeps_its_m03_shape() -> None:
+    fitted = await fit(3000)
+    assert fitted.meta.reserved_tokens == 0
+    assert "reserved_tokens" not in fitted.meta.model_dump(mode="json")

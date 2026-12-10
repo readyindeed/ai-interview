@@ -50,6 +50,8 @@ type ErrorCode = Literal[
     "context_window_unknown",
     "phase_summary_failed",
     "phase_summary_invalid",
+    # M05 D2, D6 (REA-80): the turn's tool loop hit LangGraph's recursion limit.
+    "agent_loop_aborted",
 ]
 type UserAction = Literal[
     "configure_key", "check_provider_account", "edit_input", "retry", "wait_and_retry", "none"
@@ -99,6 +101,10 @@ ERROR_TABLE: dict[ErrorCode, tuple[bool, UserAction]] = {
     "phase_summary_failed": (True, "retry"),
     # The summary call's output failed schema validation. No repair call.
     "phase_summary_invalid": (True, "retry"),
+    # M05 D2 (REA-80). The explicit counters end the loop long before the
+    # graph's ``recursion_limit`` (25); reaching it is a bug. Retryable: a
+    # retry starts a new attempt with a fresh budget.
+    "agent_loop_aborted": (True, "retry"),
 }
 if set(ERROR_TABLE) != set(get_args(ErrorCode.__value__)):  # every code has exactly one row
     raise RuntimeError("ERROR_TABLE and ErrorCode disagree")

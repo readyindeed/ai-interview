@@ -45,6 +45,14 @@ the gateway copies it into every attempt row. ``context_assembled`` and
 ``context_assembly`` and ``prompt_rendered`` through the attempt's writer,
 before the call is sent. Without one, nothing is written.
 
+**The tool loop (M05 D15; REA-80).** In a phase with tools, the first decision
+step fits its pack into the budget less ``TOOL_OBSERVATION_RESERVE_TOKENS``
+(``prepare_decision(reserved_tokens=...)``). Every later step sends the same
+pack followed by the tool messages, which are current-turn messages and never
+compressed; ``check_decision_step`` counts that whole input against the full
+budget and fails with ``context_budget_exceeded`` when it does not fit. Its
+``context_meta`` is the pack's record with the step's own estimate.
+
 **No session lock is held here.** The summary call and the budget step run
 between Tx1 and the commit, outside any transaction.
 """
@@ -58,7 +66,7 @@ from typing import Any, Literal
 import structlog
 
 from app.canvas.projection import CANVAS_ITEM_ID, DetailLevel, render_canvas_context
-from app.context.budget import CanvasProjectionDegraded, GatewayTokenCounter
+from app.context.budget import CanvasProjectionDegraded, GatewayTokenCounter, compute_budget
 from app.context.compression import FittedPack, fit_for_gateway
 from app.context.limits import CANVAS_TOKEN_TARGET
 from app.context.ports import TokenCounter
@@ -79,6 +87,7 @@ from app.interview.tools.contracts import StagedEffects
 from app.interview.workflow.context import TurnContext, build_turn_context
 from app.interview.workflow.prompts import prompt_ref_for, render_pack
 from app.llm.contracts import ChatMessage, Correlation, PromptRef
+from app.llm.errors import LlmError
 from app.llm.gateway import LlmGateway
 from app.observability.debug_traces import DebugTraceWriter
 
@@ -230,9 +239,11 @@ async def prepare_decision(
     *,
     log_context: dict[str, object],
     trace: DebugTraceWriter | None = None,
+    reserved_tokens: int = 0,
 ) -> PreparedCall:
     """The decision call of ``context``: its pack fitted to the budget and rendered.
 
+    ``reserved_tokens`` is held back for the tool messages of later steps (M05 D15).
     Raises ``context_window_unknown`` or ``context_budget_exceeded`` (D14).
     """
     detail, events = await _canvas_detail(
@@ -240,7 +251,12 @@ async def prepare_decision(
     )
     pack = decision_pack(context, summaries=context.summaries, canvas_detail=detail)
     fitted = await fit_for_gateway(
-        pack, gateway=gateway, render=render_pack, log_context=log_context, events=events
+        pack,
+        gateway=gateway,
+        render=render_pack,
+        log_context=log_context,
+        events=events,
+        reserved_tokens=reserved_tokens,
     )
     current = context.phase.value
     current_ids = {str(entry.message_id) for entry in context.transcript if entry.phase == current}
@@ -255,6 +271,45 @@ async def prepare_decision(
         context_meta=fitted.meta.model_dump(mode="json"),
         evidence_message_ids=evidence,
     )
+
+
+async def check_decision_step(
+    gateway: LlmGateway,
+    prepared: PreparedCall,
+    messages: list[ChatMessage],
+    *,
+    log_context: Mapping[str, object],
+) -> dict[str, Any]:
+    """The ``context_meta`` of a later decision step, once its whole input fits (D15).
+
+    ``messages`` are the prepared pack's messages and everything the loop added
+    after them. They are counted against the full decision budget (no
+    reservation now: the room it held is what these messages use). Over it:
+    ``context_budget_exceeded``; nothing is compressed or cut at this point.
+    """
+    model = gateway.model_for("decision")
+    budget = compute_budget(
+        task="decision",
+        provider=gateway.session_provider,
+        window=gateway.model_window(model),
+        configured_max_input_tokens=gateway.configured_max_input_tokens,
+    )
+    estimate = await GatewayTokenCounter(gateway).count(model=model, messages=messages)
+    if estimate.tokens > budget.input_budget:
+        # Numbers only; no key contains "token" (the M00 redaction masks it).
+        logger.warning(
+            "context_budget_exceeded",
+            **log_context,
+            task="decision",
+            step="tool_loop",
+            input_budget=budget.input_budget,
+            estimated_input=estimate.tokens,
+        )
+        raise LlmError(
+            "the decision step's input does not fit the model's input budget",
+            code="context_budget_exceeded",
+        )
+    return {**prepared.context_meta, "estimated_input_tokens": estimate.tokens}
 
 
 async def prepare_response(

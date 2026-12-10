@@ -15,8 +15,8 @@ dataset: evals/datasets/component/canvas_grounding/dev/cases.jsonl
 mode: fake
 arms:
   - id: decision
-    workflow_version: decision-first@4
-    prompt: decision@5+response@5
+    workflow_version: decision-first@5
+    prompt: decision@6+response@5
     component: decision
 # Opt in with --judge canvas_grounding@3; a fake judge checks the contract only.
 # `python -m evals rejudge <this file> <result> --judge canvas_grounding@3` judges a

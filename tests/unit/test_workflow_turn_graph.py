@@ -38,6 +38,7 @@ from app.interview.workflow.turn_graph import (
 from app.llm.contracts import (
     AttemptRecord,
     Correlation,
+    ModelCapabilities,
     ModelConfig,
     ModelWindow,
     StreamEnd,
@@ -230,7 +231,19 @@ async def test_an_invalid_decision_fails_the_turn_before_any_response_call() -> 
 
 
 async def test_a_model_without_structured_output_fails_before_any_call() -> None:
-    adapter = FakeLlmAdapter("openai", script=[], structured=[], structured_support="unsupported")
+    # Since REA-80 the decision is a decision step, which reads the model's
+    # capabilities (M05 D14); real adapters derive both from one map entry.
+    adapter = FakeLlmAdapter(
+        "openai",
+        script=[],
+        structured=[],
+        structured_support="unsupported",
+        capabilities=ModelCapabilities(
+            supports_tools="verified",
+            supports_parallel_flag="verified",
+            supports_structured_output="unsupported",
+        ),
+    )
     harness = Harness(adapter)
     with pytest.raises(LlmError) as raised:
         await harness.run()
@@ -332,12 +345,26 @@ async def test_an_empty_reply_commits_nothing() -> None:
 def test_the_graph_has_the_d8_nodes_and_no_checkpointer() -> None:
     assert TURN_GRAPH.checkpointer is None
     nodes = set(TURN_GRAPH.get_graph().nodes) - {"__start__", "__end__"}
-    assert nodes == {"assemble_context", "decide", "guard", "respond", "fail", "commit"}
+    # M05 D2 (REA-80): the tool loop's two nodes.
+    assert nodes == {
+        "assemble_context",
+        "decide",
+        "execute_tools",
+        "finalize",
+        "guard",
+        "respond",
+        "fail",
+        "commit",
+    }
     edges = {(e.source, e.target) for e in TURN_GRAPH.get_graph().edges}
     assert {
         ("__start__", "assemble_context"),
         ("assemble_context", "decide"),
         ("decide", "guard"),
+        ("decide", "execute_tools"),
+        ("execute_tools", "decide"),
+        ("execute_tools", "finalize"),
+        ("finalize", "guard"),
         ("guard", "respond"),
         ("guard", "fail"),
         ("respond", "commit"),
@@ -443,9 +470,12 @@ async def test_every_call_sends_its_context_meta() -> None:
     await harness.run()
     ((decision_request, _),) = harness.adapter.structured_requests
     (response_request,) = harness.adapter.requests
-    for request, policy in ((decision_request, "decision"), (response_request, "response")):
+    for request, policy in (
+        (decision_request, "decision-context@5"),
+        (response_request, "response-context@4"),
+    ):
         meta = ContextMeta.model_validate(request.context_meta)
-        assert meta.policy_version == f"{policy}-context@4"
+        assert meta.policy_version == policy
         assert (meta.W, meta.R, meta.estimator) == (128_000, 1024, "fake")
         assert meta.estimated_input_tokens > 0
         assert meta.estimate_error_ratio is None  # filled per attempt by the recorder

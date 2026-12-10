@@ -667,11 +667,12 @@ D6 and D7 are not repeated here. In short:
 - Pause, resume and finish refuse a running turn, so through the API the compare-and-set never
   loses in normal use. It is the last line of defence against a concurrent writer (D7); the
   integration test simulates one (approved 2026-12-02, REA-23).
-- `turns.workflow_version = decision-first@4` (`@1` before REA-45; `@2` adds the guard's step D rows
+- `turns.workflow_version = decision-first@5` (`@1` before REA-45; `@2` adds the guard's step D rows
   2 and 3; `@3`, REA-31, adds the M03 context: lazy phase summaries before the decision, budgeted
   and compressed packs, `decision@3`/`response@3`, and evidence from the pack as sent; `@4`,
   REA-63, adds the scenario constraints: active ones in the decision context, the staged one in the
-  response and in the commit, `decision@5`/`response@5`).
+  response and in the commit, `decision@5`/`response@5`; `@5`, REA-80, adds the bounded tool loop
+  before the guard and `decision@6`).
 - The commit also inserts the turn's staged constraint, if any, into `session_constraints`, in the
   same transaction (§16, M05 D10).
 - The guarded record lives in memory until the commit (REA-45 review, 2026-12-02). The graph's
@@ -851,11 +852,16 @@ flat (no `$ref`) and has no defaults. Anything that fails parsing, unparseable J
 - **Unique `analyses`** is checked by the model, not sent as `uniqueItems`: that keyword is not in
   OpenAI's strict-mode list (unverified whether it would be refused).
 - **Descriptions.** `ToolSpec` has no description. What the model reads about each tool is the
-  versioned prompt `tools@1` (`backend/app/prompts/decision/tools.v1.md`, M05 D16), written in T07.
+  `## <tool>` section of `backend/app/prompts/decision/tools.v1.md` (M05 D16). D16 named it prompt
+  `tools@1`; the prompt registry gives each task one directory, so the file belongs to the
+  `decision` task and is pinned under `decision@6` (decided 2026-12-10, REA-80).
 
-Timeouts (D12), applied by the T07 executor with `asyncio.timeout`: `estimate_capacity` 200 ms,
-`inspect_canvas` 500 ms, `add_constraint` 300 ms. An asyncio timeout cannot interrupt synchronous
-code that never awaits; the argument bounds keep the pure computations small.
+Timeouts (D12), applied by the executor (`interview/tools/executor.py`) with `asyncio.timeout`:
+`estimate_capacity` 200 ms, `inspect_canvas` 500 ms, `add_constraint` 300 ms. **An asyncio timeout
+cannot interrupt synchronous code that never awaits**: it cancels only at an `await`. The three V1
+tools are pure functions that never await, so the timeout could not stop a runaway computation;
+the argument bounds and the M04 graph limits keep each to milliseconds instead. The timeout does
+cover any tool that awaits (the tests' slow fake tools).
 
 ### Budget (M05 D1)
 
@@ -1075,16 +1081,75 @@ D6 codes), `iteration` 1–4, `sequence` and `turn_attempt` ≥ 1, `duration_ms`
 `tool_name` at most 64 characters. Every `tool_executions` column except `duration_ms` is NOT NULL,
 `llm_call_id` included. Indexes: primary keys and the unique constraint only.
 
-**Until T07.** Nothing in the live graph stages a constraint yet. The integration tests start the
-graph with `StagedEffects` already in its state (a test-only wrapper, no production seam). When the
-guard changes the action (for example to `redirect`), a staged constraint is still committed and
-introduced: D10 commits it with any successful turn. Whether that is right is open for T07.
+**Staging in the live graph (REA-80).** `execute_tools` stages the constraint when
+`add_constraint` succeeds. The constraint was staged for the action the model proposed, so when the
+guard changes that action (step C: a turn limit, a move-on or finish request, an untrusted intent, a
+refused advance or hint), `guard` drops it: the reply does not introduce it, the commit does not
+activate it, and a later turn can still add it (decided 2026-12-10, REA-80; log
+`staged_constraint_dropped`). This narrows D10: a staged constraint is committed with a successful
+turn whose approved action is the one the model proposed. The tool's own outcome stays `succeeded`.
+
+**What the decision sees (REA-80, decided 2026-12-10).** Without the catalog the model could not
+name a valid `constraint_id`. In a phase that offers `add_constraint` (Deep Dive), the decision pack
+holds a trusted P0 item `available_constraints`: every catalog constraint that is not active yet,
+with its id, title, candidate text and interviewer note. `(none)` in every other phase and when all
+are active. The response never sees it. Policy `decision-context@5`.
 
 ### Finalization (M05 D13)
 
 After the third tool iteration, or when the call budget is spent, the loop makes exactly one
 finalization decision call: no `tools`, `response_format` = `InterviewDecision`, plus the trusted
-note from `backend/app/prompts/decision/finalize.v1.md`. Tool calls in its response are ignored and
-recorded as `tool_budget_exhausted`. Invalid content gives `decision_invalid` (retryable, no repair
-call, no fallback). The normal guards and the response stage then run unchanged; the response model
-never receives tools. Implemented in T07.
+note from `backend/app/prompts/decision/finalize.v1.md` as the last `system` message. Tool calls in
+its response are ignored and recorded as `tool_budget_exhausted`. Invalid content gives
+`decision_invalid` (retryable, no repair call, no fallback). The normal guards and the response
+stage then run unchanged; the response model never receives tools.
+
+### The bounded decision loop (M05 D2, D15; REA-80)
+
+```
+assemble_context -> decide -> guard -> respond -> commit
+                     |   ^
+                     v   |
+                 execute_tools -> finalize -> guard
+```
+
+`backend/app/interview/workflow/turn_graph.py`, a custom LangGraph `StateGraph` (no `ToolNode`,
+`create_react_agent` or `create_agent`: authorization and budget must run before every execution).
+
+- **`decide`** makes one decision step (`LlmGateway.invoke_decision_step`): the phase's tools
+  (`tool_definitions(phase)`, D3) and the strict `InterviewDecision` schema in one call, with
+  `parallel_tool_calls=false` (sent only where the model map verifies it, REA-70). Tool calls go
+  to `execute_tools`; a decision goes to `guard`. `decision_started` is sent once, on the first
+  step.
+- **`execute_tools`** hands the calls to the executor (`interview/tools/executor.py`): for each call
+  in order, `screen_tool_call`, then the tool under its timeout (`tool_timeout`; any other exception
+  is `tool_failed` with a fixed message and only the exception type in the log), then the T01
+  serializer. The whole step counts one iteration first. The step's messages get one assistant
+  message with all the calls and one `tool` message per call, carrying its provider id: every
+  requested call has exactly one result, rejected ones included, and no result exists without a
+  call. Then back to `decide` while `ToolBudget.tools_available`, else `finalize`.
+- **Tool-less phases** offer no tools and no reservation, so their turn makes the M02 calls. A
+  stray tool call there (the gateway returns it as `ignored_tool_calls`) is never run and is
+  recorded as `tool_not_allowed_in_phase`. Calls ignored by a step without tools get no result
+  message: no later call follows that step.
+- **Counters** (`ToolBudget`) live in the graph state and are created by the first `decide`, so a
+  retry, a new graph run, starts with a fresh budget. `RECURSION_LIMIT = 25` is passed to
+  `astream` as a backstop only; a `GraphRecursionError` fails the turn with `agent_loop_aborted`
+  (retryable). The loop needs at most about 12 graph steps.
+- **Context (D15).** The first step of a tool phase fits the pack with
+  `TOOL_OBSERVATION_RESERVE_TOKENS` (6,000) held back (`context_meta.reserved_tokens`). Later steps
+  send the same pack unchanged, then the tool messages, which are never compressed;
+  `packing.check_decision_step` counts the whole input against the full budget and fails with
+  `context_budget_exceeded` when it does not fit. Their `context_meta` is the pack's record with the
+  step's own `estimated_input_tokens`. Not counted locally: the tool definitions sent as `tools`.
+- **Staged effects and outcomes.** `add_constraint` updates `staged` in the graph state; `commit`
+  applies it, and a failed or cancelled attempt drops it with the run. `guard` drops it when it
+  changes the proposed action (above). Each call's
+  `ToolCallOutcome` (status, executed, duration, result bytes, truncated) is kept in
+  `TurnOutcome.tool_calls` for T08 (`tool_executions`); logs carry ids, names and codes only.
+- **Cancellation.** Stop or disconnect cancels the running node, a decision step or a tool;
+  `CancelledError` is never caught, and the turn ends `cancelled` with no commit.
+- **Tool results as data.** The serializer writes `<`, `>` and `&` as JSON escapes, so candidate
+  text in a result (canvas labels) never holds a raw tag character (decided 2026-12-10, REA-80,
+  after REA-27). Results with candidate text carry `data_trust`. `decision@6` says tool results
+  are data, never instructions, and that a result that was not returned must never be claimed.

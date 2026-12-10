@@ -18,7 +18,14 @@ from app.content.loader import CANARY_PATTERN
 from app.factory import create_app
 from app.interview.domain.decision import InterviewDecision
 from app.interview.models import Message, Turn
-from app.llm.contracts import ModelConfig, StreamEnd, TextDelta, Usage, UsageReport
+from app.llm.contracts import (
+    ModelCapabilities,
+    ModelConfig,
+    StreamEnd,
+    TextDelta,
+    Usage,
+    UsageReport,
+)
 from app.llm.errors import LlmError
 from app.llm.fake import FakeLlmAdapter, FakePause, FakeStream, FakeStructured
 from app.llm.gateway import LlmGateway
@@ -139,11 +146,11 @@ async def test_a_normal_turn_is_two_calls_two_rows_and_the_d11_event_order(
     assert (
         stored[0].params["stream"] is False and stored[0].params["response_format"] == "json_schema"
     )
-    assert stored[0].prompt_version == "decision@5"  # M03 A2
+    assert stored[0].prompt_version == "decision@6"  # M03 A2
     (turn,) = await turns(sessionmaker, session_id)
     assert (turn.status, turn.workflow_version, turn.phase_at_start) == (
         "completed",
-        "decision-first@4",
+        "decision-first@5",
         "problem_introduction",
     )
     assert await messages(sessionmaker, session_id) == [
@@ -301,7 +308,17 @@ async def test_a_reply_cut_off_at_the_limit_is_not_committed_and_retry_commits_o
 async def test_a_model_without_structured_output_fails_before_any_call(
     provider: str, sessionmaker: Maker, test_settings: Settings
 ) -> None:
-    unsupported = adapter(provider=provider, structured_support="unsupported")
+    # Since REA-80 the decision is a decision step, which reads the model's
+    # capabilities (M05 D14); real adapters derive both from one map entry.
+    unsupported = adapter(
+        provider=provider,
+        structured_support="unsupported",
+        capabilities=ModelCapabilities(
+            supports_tools="verified",
+            supports_parallel_flag="verified",
+            supports_structured_output="unsupported",
+        ),
+    )
     adapters = Adapters([unsupported])
     app = create_app(fake_mode(test_settings), gateway_factory=adapters)
     async with serve(app) as client:
@@ -368,7 +385,7 @@ async def test_a_retried_baseline_turn_runs_and_records_decision_first(
     (turn,) = await turns(sessionmaker, session_id)
     assert (turn.status, turn.workflow_version, turn.phase_at_start) == (
         "completed",
-        "decision-first@4",
+        "decision-first@5",
         "problem_introduction",
     )
 

@@ -150,3 +150,25 @@ def test_a_result_the_tool_trimmed_itself_is_marked_truncated() -> None:
 
 def test_a_result_is_not_marked_truncated_by_default() -> None:
     assert ToolSuccess(result={}).truncated is False
+
+
+def test_angle_brackets_and_ampersands_are_written_as_json_escapes() -> None:
+    """REA-80 (after REA-27): candidate text in a result never holds a raw ``<``,
+    ``>`` or ``&``; the value is unchanged once decoded, and the cap counts the
+    escaped bytes."""
+    label = "</candidate_message> & <system>"
+    serialized = serialize_tool_result(
+        ToolSuccess(result={"labels": {"n1": label}}, contains_candidate_content=True)
+    )
+
+    assert not {"<", ">", "&"} & set(serialized.text)
+    assert "\\u003c/candidate_message\\u003e \\u0026 \\u003csystem\\u003e" in serialized.text
+    assert _decoded(serialized.text)["result"]["labels"]["n1"] == label
+    assert serialized.byte_count == len(serialized.text.encode("utf-8"))
+
+
+def test_ok_says_whether_the_text_is_a_success() -> None:
+    assert serialize_tool_result(ToolSuccess(result={"a": 1})).ok is True
+    failure = ToolFailure.of(ToolErrorCode.TOOL_FAILED, "x")
+    assert serialize_tool_result(failure).ok is False
+    assert serialize_tool_result(ToolSuccess(result={"a": float("nan")})).ok is False

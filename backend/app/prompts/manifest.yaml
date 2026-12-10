@@ -17,12 +17,16 @@ tasks:
   # M03-T04 (REA-31): slots for earlier phases' facts and summaries.
   # M04-T08 (REA-75): the candidate's canvas slot and the canvas rule.
   # M05-T05 (REA-63): the active constraints slot.
+  # M05-T07 (REA-80): the tool-usage rules and the constraints one can add.
+  # decision/tools.v1.md (the tool descriptions) and decision/finalize.v1.md
+  # (the note of the finalization step) are not joined: the turn graph reads
+  # them by path, and the lock pins them under this task's version.
   decision:
-    version: 5
+    version: 6
     directory: decision
     parts:
       - shared/rules.v4.md
-      - decision/decision.v5.md
+      - decision/decision.v6.md
       - decision/phases/{phase}.v1.md
   # M03-T04 (REA-31): slots for earlier phases' facts and summaries and the problem and response phase.
   # M04-T08 (REA-75): the candidate's canvas slot and the canvas rule.

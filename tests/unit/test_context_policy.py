@@ -61,6 +61,7 @@ APPROVED = "Approved action and evaluation result"
 CANVAS = "Semantic canvas (M04 D12)"
 ACTIVE = "Active scenario constraints (M05 D10)"
 NEW_CONSTRAINT = "Constraint staged this turn: title and candidate text (M05 D9)"
+AVAILABLE = "Constraints add_constraint may stage (M05 D9; REA-80)"
 
 D4: dict[str, tuple[bool, bool, bool]] = {  # (decision, response, summary)
     RULES: (True, True, True),
@@ -75,6 +76,7 @@ D4: dict[str, tuple[bool, bool, bool]] = {  # (decision, response, summary)
     CANVAS: (True, True, False),
     ACTIVE: (True, False, False),
     NEW_CONSTRAINT: (False, True, False),
+    AVAILABLE: (True, False, False),
 }
 
 # Each input kind belongs to exactly one D4 row. The phase progress is part of
@@ -99,6 +101,7 @@ ROW_OF: dict[InputKind, str] = {
     "candidate_canvas": CANVAS,
     "active_constraints": ACTIVE,
     "new_constraint": NEW_CONSTRAINT,
+    "available_constraints": AVAILABLE,
 }
 
 
@@ -234,7 +237,7 @@ def test_each_policy_declares_exactly_its_d4_column(policy: ContextPolicy, colum
 
 def test_decision_and_response_differ_exactly_as_in_d4() -> None:
     decision, response = _rows(DECISION_POLICY.inputs), _rows(RESPONSE_POLICY.inputs)
-    assert decision - response == {CHECKLIST, KNOWLEDGE, ACTIVE}
+    assert decision - response == {CHECKLIST, KNOWLEDGE, ACTIVE, AVAILABLE}
     assert response - decision == {APPROVED, NEW_CONSTRAINT}
 
 
@@ -391,7 +394,9 @@ def test_the_reply_that_opened_the_phase_is_a_current_phase_message(phase: Phase
             (str(_id(4)), "assistant", Priority.P2),
             (str(_id(5)), "user", Priority.P0),
         ], pack.task
-        assert pack.policy_version == f"{pack.task}-context@4"
+        # REA-80: the decision policy gained ``available_constraints``.
+        expected = {"decision": "decision-context@5", "response": "response-context@4"}
+        assert pack.policy_version == expected[pack.task]
     # It is offered once, as a current-phase message; the rest of the phase
     # before stays a completed-phase message (only the summary takes those).
     offers = turn_offers(ctx)
@@ -747,3 +752,37 @@ def test_a_staged_id_missing_from_the_catalog_is_an_error() -> None:
     staged = StagedEffects(constraint_ids=("no-such-constraint",))
     with pytest.raises(ValueError, match="not in the scenario"):
         response_pack(turn_context(Phase.DEEP_DIVE), approved(), staged=staged)
+
+
+# --- Constraints ``add_constraint`` may stage (REA-80) ------------------------------------
+
+
+def test_in_deep_dive_the_decision_sees_every_constraint_it_may_still_stage() -> None:
+    """Decided on 2026-12-10 (REA-80): without the catalog the model could not
+    name a valid ``constraint_id``. Authored content, so trusted and P0; the
+    note is decision context, as for active constraints. An active one is not
+    offered again."""
+    assert OUTAGE is not None and SURGE is not None
+    item = decision_pack(turn_context(Phase.DEEP_DIVE, active=(SURGE.id,))).item(
+        "available_constraints"
+    )
+    assert (item.trusted, item.priority, item.role) == (True, Priority.P0, "system")
+    for text in (OUTAGE.id, OUTAGE.title, OUTAGE.candidate_text, OUTAGE.interviewer_note):
+        assert text in item.content
+    assert SURGE.id not in item.content
+
+
+@pytest.mark.parametrize("phase", [p for p in PHASES if p is not Phase.DEEP_DIVE])
+def test_outside_deep_dive_no_constraint_is_offered(phase: Phase) -> None:
+    item = decision_pack(turn_context(phase)).item("available_constraints")
+    assert item.content == "(none)"
+
+
+def test_with_every_constraint_active_none_is_offered() -> None:
+    every = tuple(c.id for c in SCENARIO.constraints)
+    item = decision_pack(turn_context(Phase.DEEP_DIVE, active=every)).item("available_constraints")
+    assert item.content == "(none)"
+
+
+def test_the_decision_policy_version_names_the_new_input() -> None:
+    assert DECISION_POLICY.version == "decision-context@5"

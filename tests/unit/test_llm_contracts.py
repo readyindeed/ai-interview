@@ -127,7 +127,8 @@ def test_every_d10_code_has_retryable_and_user_action() -> None:
     assert ERROR_TABLE["context_window_unknown"] == (False, "none")
     assert ERROR_TABLE["phase_summary_failed"] == (True, "retry")
     assert ERROR_TABLE["phase_summary_invalid"] == (True, "retry")
-    assert len(ERROR_TABLE) == 22
+    assert ERROR_TABLE["agent_loop_aborted"] == (True, "retry")
+    assert len(ERROR_TABLE) == 23
 
 
 def test_error_takes_retryable_and_user_action_from_the_table() -> None:

@@ -39,7 +39,7 @@ DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
 SINGLE = Arm(
     id="single-pass", workflow_version="baseline-single-pass@1", prompt="baseline_response@1"
 )
-DECIDE = Arm(id="decision-first", workflow_version="decision-first@4", prompt=DECISION_FIRST_PROMPT)
+DECIDE = Arm(id="decision-first", workflow_version="decision-first@5", prompt=DECISION_FIRST_PROMPT)
 DECIDE_ONLY = DECIDE.model_copy(update={"id": "decision", "component": "decision"})
 RESPOND_ONLY = DECIDE.model_copy(update={"id": "response", "component": "response"})
 
@@ -95,7 +95,7 @@ async def test_a_case_is_seeded_in_its_phase_with_its_history_and_state(
         catalog=load_catalog(),
         provider="baseten",
         case=case,
-        workflow_version="decision-first@4",
+        workflow_version="decision-first@5",
     )
     session = await _session(sessionmaker)
     assert session.current_phase == "requirements_clarification"
@@ -111,7 +111,7 @@ async def test_a_case_is_seeded_in_its_phase_with_its_history_and_state(
     (turn,) = await _turns(sessionmaker)
     assert turn.status == "completed"
     assert turn.phase_at_start == "requirements_clarification"
-    assert turn.workflow_version == "decision-first@4"
+    assert turn.workflow_version == "decision-first@5"
     async with sessionmaker() as db:
         candidate = (
             await db.execute(select(Message.id).where(Message.role == "candidate"))
