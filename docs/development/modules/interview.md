@@ -1075,7 +1075,7 @@ raises). A violation of `UNIQUE(session_id, constraint_id)` fails the turn with 
 rest of the session.
 
 **Tables** (`0007_agent_tools`, M05 D11). `session_constraints` as above. `tool_executions` is created
-here and written from T08 (REA-85); it has no ORM model yet. Checks besides D11, approved on
+here and written from T08 (REA-85, see "Tool call records" below). Checks besides D11, approved on
 2026-12-09: the constraint id pattern, the phase names, the tool `status` list (`succeeded` and the
 D6 codes), `iteration` 1–4, `sequence` and `turn_attempt` ≥ 1, `duration_ms` ≥ 0 or null and
 `tool_name` at most 64 characters. Every `tool_executions` column except `duration_ms` is NOT NULL,
@@ -1145,10 +1145,24 @@ assemble_context -> decide -> guard -> respond -> commit
 - **Staged effects and outcomes.** `add_constraint` updates `staged` in the graph state; `commit`
   applies it, and a failed or cancelled attempt drops it with the run. `guard` drops it when it
   changes the proposed action (above). Each call's
-  `ToolCallOutcome` (status, executed, duration, result bytes, truncated) is kept in
-  `TurnOutcome.tool_calls` for T08 (`tool_executions`); logs carry ids, names and codes only.
+  `ToolCallOutcome` (status, executed, duration, result bytes, truncated, counts) is kept in
+  `TurnOutcome.tool_calls` and recorded in `tool_executions` (below); logs carry ids, names and
+  codes only.
 - **Cancellation.** Stop or disconnect cancels the running node, a decision step or a tool;
   `CancelledError` is never caught, and the turn ends `cancelled` with no commit.
+- **Tool call records (M05 D11; REA-85).** `TurnDeps.journal` (`interview/tool_journal.py`, built
+  by the runner per attempt) gets every requested call right after it is handled: the executor's
+  `on_handled` callback for executed and rejected calls, `decide` and `finalize` for ignored ones.
+  It writes one `tool_executions` row in its own, shielded transaction
+  (`observability/tool_executions.py`) and, while debug tracing is on, one `tool_execution` trace
+  with the redacted raw arguments and the result text. `iteration` is the number of the decision
+  step that asked (`pending_call_id` in the graph state is its `llm_calls` row): 1-3 for tool steps;
+  for ignored calls the next number (a tool-less phase: 1; the finalization: up to 4), decided
+  2026-12-10. `sequence` counts across the attempt. `result_meta` holds sizes and per-tool counts,
+  read from the result text the model saw (`interview/tools/result_meta.py`). A failed write is
+  logged (`tool_execution_record_failed`, type only) and changes neither the loop nor the turn. A
+  call not handled when the turn is cancelled (a tool cancelled mid-run, or later calls of its
+  step) gets no row; there is no `cancelled` status (decided 2026-12-10).
 - **Tool results as data.** The serializer writes `<`, `>` and `&` as JSON escapes, so candidate
   text in a result (canvas labels) never holds a raw tag character (decided 2026-12-10, REA-80,
   after REA-27). Results with candidate text carry `data_trust`. `decision@6` says tool results

@@ -30,6 +30,7 @@ that a rollback could still undo.
 """
 
 import asyncio
+import functools
 import uuid
 from collections.abc import AsyncGenerator, Callable
 from contextlib import aclosing
@@ -41,6 +42,7 @@ from app.interview import service, turn_commit
 from app.interview.domain.decision import TurnDecisionRecord
 from app.interview.events import TurnErrorCode, TurnEvent
 from app.interview.service import BegunTurn, InterviewError, Sessionmaker
+from app.interview.tool_journal import ToolJournal
 from app.interview.tools.contracts import StagedEffects
 from app.interview.turn_attempt import TurnAttempt
 from app.interview.turn_commit import CommittedTurn
@@ -51,6 +53,7 @@ from app.llm.contracts import Correlation, ModelConfig
 from app.llm.errors import LlmError
 from app.llm.gateway import GatewayFactory
 from app.observability.debug_traces import DebugTraceWriter, DebugTracing
+from app.observability.tool_executions import record_tool_execution
 
 logger = structlog.stdlib.get_logger(__name__)
 
@@ -86,6 +89,10 @@ async def run_turn(
     when it is on, this attempt gets one ``DebugTraceWriter`` that the gateway,
     the assembler and the nodes share; when it is off, or ``None`` (the eval
     runners), nothing is traced. Switching it later affects the next attempt.
+
+    Every tool call of the attempt is recorded in ``tool_executions``
+    (``ToolJournal``, M05 D11), with the same trace writer for its
+    ``tool_execution`` traces.
     """
     bookkeeping = TurnAttempt(sessionmaker, begun)
     turn = bookkeeping.turn
@@ -145,6 +152,13 @@ async def run_turn(
             outcome=outcome,
             attempt=bookkeeping.attempt,
             trace=trace,
+            journal=ToolJournal(
+                functools.partial(record_tool_execution, sessionmaker),
+                session_id=turn.session_id,
+                turn_id=turn.id,
+                attempt=bookkeeping.attempt,
+                trace=trace,
+            ),
         )
         async with aclosing(run_graph(deps)) as graph_events:
             async for event in graph_events:

@@ -25,6 +25,15 @@ The tool loop (M05, REA-80) sits between ``decide`` and ``guard``:
   ignored and recorded as ``tool_budget_exhausted``; content that does not
   parse is ``decision_invalid`` (no repair call). Then ``guard`` as usual.
 
+**Tool call records (M05 D11; REA-85).** Every requested call, rejected and
+ignored ones included, goes to ``TurnDeps.journal`` right after it is handled:
+one ``tool_executions`` row in its own transaction, plus a ``tool_execution``
+debug trace while tracing is on (``app.interview.tool_journal``). ``iteration``
+is the number of the decision step that asked for the call (``pending_call_id``
+is that step's ``llm_calls`` row): 1-3 for tool steps, and for calls a step
+without tools ignored, the next number (a tool-less phase: 1; the
+finalization: up to 4). A failing record never changes the loop or the turn.
+
 So a turn attempt makes at most 4 decision steps and 1 response call. The
 counters live in the graph state (``budget``); ``RECURSION_LIMIT`` (25) is a
 backstop only: hitting it is a bug and fails the turn with
@@ -89,6 +98,7 @@ to reach the database or a provider, so tests can replace each edge.
 import asyncio
 import functools
 import time
+import uuid
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field, replace
@@ -106,11 +116,14 @@ from app.context.limits import TASK_MAX_OUTPUT_TOKENS, TOOL_OBSERVATION_RESERVE_
 from app.interview.context_policy import NOTHING_STAGED
 from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
 from app.interview.domain.guards import GuardResult, guard
+from app.interview.domain.phases import Phase
 from app.interview.events import EventSequencer, TurnEvent, UsageUpdated
+from app.interview.tool_journal import ToolJournal
 from app.interview.tools import executor
 from app.interview.tools.budget import ToolBudget
 from app.interview.tools.contracts import StagedEffects, ToolErrorCode, ToolName
 from app.interview.tools.executor import (
+    ExecutedCall,
     RequestedCall,
     ToolCallOutcome,
     ToolFunction,
@@ -190,6 +203,9 @@ class TurnDeps:
     # M05: the tool functions; ``None`` means the real ones
     # (``executor.DEFAULT_TOOLS``). Tests pass spies or slow fakes.
     tools: Mapping[ToolName, ToolFunction] | None = None
+    # M05 (REA-85): records every tool call of this attempt; ``None`` records
+    # nothing (graph unit tests).
+    journal: ToolJournal | None = None
 
 
 class TurnState(TypedDict, total=False):
@@ -210,6 +226,8 @@ class TurnState(TypedDict, total=False):
     tool_messages: list[ChatMessage]
     # The tool calls of the last step, until ``execute_tools`` answers them.
     pending: tuple[NormalizedToolCall, ...]
+    # The ``llm_calls`` row of the step that asked for ``pending`` (REA-85).
+    pending_call_id: uuid.UUID
 
 
 async def _assemble_context(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
@@ -242,14 +260,23 @@ async def _decide(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         step = await _decision_step(deps, state, prepared, tools=tools)
     except LlmError as error:
         return {"failure": error}
-    update: TurnState = {"prepared": prepared, "pending": step.tool_calls}
-    if first:
-        update["budget"] = ToolBudget()
+    update: TurnState = {
+        "prepared": prepared,
+        "pending": step.tool_calls,
+        "pending_call_id": step.llm_call_id,
+    }
+    budget = update["budget"] = ToolBudget() if first else state["budget"]
     if step.decision is None:
         return update
     if step.ignored_tool_calls:
         # D3: a tool-less phase offered none; the calls are never run.
-        _record(deps, step.ignored_tool_calls, ToolErrorCode.TOOL_NOT_ALLOWED_IN_PHASE)
+        await _record(
+            deps,
+            context.phase,
+            step,
+            ToolErrorCode.TOOL_NOT_ALLOWED_IN_PHASE,
+            iteration=budget.iterations_used + 1,
+        )
     return {**update, **_decided(context, prepared, step.decision)}
 
 
@@ -259,6 +286,20 @@ async def _execute_tools(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnSt
     context = state["context"]
     calls = state["pending"]
     budget = state["budget"]
+    llm_call_id = state["pending_call_id"]
+
+    async def on_handled(handled: ExecutedCall) -> None:
+        if deps.journal is not None:
+            await deps.journal.handled(
+                handled.call,
+                handled.outcome,
+                handled.text,
+                llm_call_id=llm_call_id,
+                # The executor counted this step before screening its first call.
+                iteration=budget.iterations_used,
+                phase=context.phase,
+            )
+
     executed = await executor.execute_tool_calls(
         [RequestedCall(id=c.id, name=c.name, arguments_raw=c.arguments_raw) for c in calls],
         phase=context.phase,
@@ -270,6 +311,7 @@ async def _execute_tools(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnSt
         ),
         staged=state.get("staged", NOTHING_STAGED),
         tools=deps.tools if deps.tools is not None else executor.DEFAULT_TOOLS,
+        on_handled=on_handled,
     )
     outcomes = [executed_call.outcome for executed_call in executed.calls]
     deps.outcome.tool_calls.extend(outcomes)
@@ -305,7 +347,13 @@ async def _finalize(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
     if step.decision is None:  # pragma: no cover - a step without tools always decides
         return {"failure": LlmError("the finalization made no decision", code="internal_error")}
     if step.ignored_tool_calls:
-        _record(deps, step.ignored_tool_calls, ToolErrorCode.TOOL_BUDGET_EXHAUSTED)
+        await _record(
+            deps,
+            context.phase,
+            step,
+            ToolErrorCode.TOOL_BUDGET_EXHAUSTED,
+            iteration=state["budget"].iterations_used + 1,
+        )
     return _decided(context, prepared, step.decision)
 
 
@@ -352,16 +400,32 @@ def _decided(
     return {"decision": decision, "context": seen}
 
 
-def _record(deps: TurnDeps, calls: Sequence[NormalizedToolCall], code: ToolErrorCode) -> None:
+async def _record(
+    deps: TurnDeps,
+    phase: Phase,
+    step: DecisionStep[InterviewDecision],
+    code: ToolErrorCode,
+    *,
+    iteration: int,
+) -> None:
     """Calls of a step that offered no tools: never run, never answered, recorded."""
+    calls = step.ignored_tool_calls
     requested = [RequestedCall(id=c.id, name=c.name, arguments_raw=c.arguments_raw) for c in calls]
-    deps.outcome.tool_calls.extend(unexecuted_outcomes(requested, code))
+    outcomes = unexecuted_outcomes(requested, code)
+    deps.outcome.tool_calls.extend(outcomes)
     logger.info(
         "tool_calls_ignored",
         **log_ids(deps.correlation, deps.attempt),
         count=len(calls),
         status=str(code),
     )
+    if deps.journal is None:
+        return
+    for call, outcome in zip(requested, outcomes, strict=True):
+        # No result message goes back for these calls: the trace's result is ``None``.
+        await deps.journal.handled(
+            call, outcome, None, llm_call_id=step.llm_call_id, iteration=iteration, phase=phase
+        )
 
 
 def _after_decide(state: TurnState) -> Literal["execute_tools", "guard"]:

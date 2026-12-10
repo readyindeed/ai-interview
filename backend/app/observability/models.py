@@ -1,9 +1,11 @@
-"""Execution metadata tables (M01 D5, migrations ``0003_llm_calls`` and ``0005_context``).
+"""Execution metadata tables (M01 D5, migrations ``0003_llm_calls``, ``0005_context``
+and ``0007_agent_tools``).
 
 The migration is the source of truth for constraints and indexes; this mapping
-mirrors it for the ORM. ``llm_calls`` holds no prompt text, message content or
-credentials. ``debug_traces`` (M03 D11) is the exception for content: opt-in,
-redacted before it is written, and deletable apart from domain data.
+mirrors it for the ORM. ``llm_calls`` and ``tool_executions`` hold no prompt
+text, message content, tool arguments, tool results or credentials.
+``debug_traces`` (M03 D11) is the exception for content: opt-in, redacted
+before it is written, and deletable apart from domain data.
 """
 
 import uuid
@@ -76,3 +78,31 @@ class DebugTrace(Base):
     payload_bytes: Mapped[int] = mapped_column(Integer)
     truncated: Mapped[bool] = mapped_column(Boolean, server_default="false")
     redaction_version: Mapped[str] = mapped_column(Text)
+
+
+class ToolExecution(Base):
+    """One requested tool call (M05 D11; REA-85), rejected and ignored ones included.
+
+    Written in its own transaction right after the call is handled, so the rows
+    of a failed or cancelled turn attempt stay. ``duration_ms`` is ``None`` when
+    the tool did not run; ``result_meta`` is a ``ToolResultMeta``.
+    """
+
+    __tablename__ = "tool_executions"
+
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    session_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("interview_sessions.id", ondelete="CASCADE")
+    )
+    turn_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("turns.id", ondelete="CASCADE"))
+    turn_attempt: Mapped[int] = mapped_column(Integer)
+    llm_call_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("llm_calls.id"))
+    iteration: Mapped[int] = mapped_column(Integer)
+    sequence: Mapped[int] = mapped_column(Integer)
+    tool_name: Mapped[str] = mapped_column(Text)
+    provider_tool_call_id: Mapped[str] = mapped_column(Text)
+    phase: Mapped[str] = mapped_column(Text)
+    status: Mapped[str] = mapped_column(Text)
+    duration_ms: Mapped[int | None] = mapped_column(Integer)
+    result_meta: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

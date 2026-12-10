@@ -36,8 +36,12 @@ A call that timed out or failed leaves them unchanged. Nothing is written here:
 the turn's commit applies them.
 
 **Outcomes.** ``ToolCallOutcome`` is the metadata of each call (status,
-duration, result size). T08 stores it as ``tool_executions`` rows; until then
-the graph keeps it in ``TurnOutcome.tool_calls`` and logs ids and codes only.
+duration, result size and, for a success, the per-tool counts of
+``app.interview.tools.result_meta``). The optional ``on_handled`` callback gets
+each call right after it is handled, before the next one is screened, so the
+graph can store its ``tool_executions`` row at once (T08, REA-85): a turn
+cancelled later in the step keeps the rows of the calls already handled. The
+callback must not raise; the executor writes nothing itself.
 
 The tools are injected (``ToolFunction``), so a test can replace them with a
 spy or a slow fake. ``DEFAULT_TOOLS`` are the three real ones.
@@ -46,7 +50,7 @@ spy or a slow fake. ``DEFAULT_TOOLS`` are the three real ones.
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from types import MappingProxyType
 from typing import Final, Literal
 
@@ -66,6 +70,7 @@ from app.interview.tools.contracts import (
     ToolName,
     ToolResult,
 )
+from app.interview.tools.result_meta import result_counts
 from app.interview.tools.serialization import serialize_tool_result
 from app.interview.tools.specs import (
     AddConstraintArguments,
@@ -124,6 +129,8 @@ class ToolCallOutcome:
     duration_ms: float | None
     result_bytes: int
     truncated: bool
+    # ``result_meta`` counts of a success (``result_counts``); empty otherwise.
+    counts: Mapping[str, int] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -188,25 +195,30 @@ async def execute_tool_calls(
     inputs: ToolInputs,
     staged: StagedEffects,
     tools: Mapping[ToolName, ToolFunction] = DEFAULT_TOOLS,
+    on_handled: Callable[[ExecutedCall], Awaitable[None]] | None = None,
 ) -> ExecutedStep:
     """One result per call in ``calls``, in order; see the module docstring."""
-    if not budget.start_iteration():
-        # Unreachable from the graph; nothing runs past the iteration limit.
-        refused = ToolFailure.of(
-            ToolErrorCode.TOOL_BUDGET_EXHAUSTED,
-            "Not executed: the tool call budget of this turn is used up.",
-        )
-        return ExecutedStep(
-            calls=tuple(_unexecuted(call, refused) for call in calls), staged=staged
-        )
+    exhausted = not budget.start_iteration()
     executed: list[ExecutedCall] = []
     for call in calls:
-        screened = screen_tool_call(phase, call.name, call.arguments_raw, budget)
-        if isinstance(screened, ToolFailure):
-            executed.append(_unexecuted(call, screened))
-            continue
-        result_call, staged = await _run(call, screened, inputs, staged, tools)
-        executed.append(result_call)
+        if exhausted:
+            # Unreachable from the graph; nothing runs past the iteration limit.
+            handled = _unexecuted(
+                call,
+                ToolFailure.of(
+                    ToolErrorCode.TOOL_BUDGET_EXHAUSTED,
+                    "Not executed: the tool call budget of this turn is used up.",
+                ),
+            )
+        else:
+            screened = screen_tool_call(phase, call.name, call.arguments_raw, budget)
+            if isinstance(screened, ToolFailure):
+                handled = _unexecuted(call, screened)
+            else:
+                handled, staged = await _run(call, screened, inputs, staged, tools)
+        executed.append(handled)
+        if on_handled is not None:
+            await on_handled(handled)
     return ExecutedStep(calls=tuple(executed), staged=staged)
 
 
@@ -246,6 +258,7 @@ async def _run(
         duration_ms=duration_ms,
         result_bytes=serialized.byte_count,
         truncated=serialized.truncated,
+        counts=result_counts(spec.name, serialized.text) if status == "succeeded" else {},
     )
     return ExecutedCall(call=call, text=serialized.text, outcome=outcome), staged
 
