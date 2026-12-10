@@ -1,0 +1,39 @@
+{
+  "_comment": "REA-40 hand-built fixture for T06: a non-streamed chat completion in OpenAI's wire format (also Baseten's). No real response, key or interview data.",
+  "id": "chatcmpl-fixture",
+  "object": "chat.completion",
+  "created": 1,
+  "model": "fixture-model",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "refusal": null,
+        "content": "{\"intent\":\"answer\",\"proposed_action\":\"ask_question\",\"coverage_updates\":[],\"focus_item_id\":\"cap_traffic\",\"hint_level\":0,\"assessment_note\":\"Fixture note: the candidate gave usage numbers but no QPS yet.\",\"response_brief\":\"Fixture brief: ask the candidate to turn daily reads into peak QPS.\"}",
+        "tool_calls": [
+          {
+            "id": "call_fixture_1",
+            "type": "function",
+            "function": {
+              "name": "estimate_capacity",
+              "arguments": "{\"daily_active_users\":50000000,\"reads_per_user_per_day\":20,\"writes_per_user_per_day\":2,\"avg_read_response_bytes\":2000,\"avg_write_payload_bytes\":500,\"retention_days\":1825,\"replication_factor\":3,\"peak_to_average_ratio\":null}"
+            }
+          }
+        ]
+      },
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 812,
+    "completion_tokens": 140,
+    "total_tokens": 952,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  }
+}

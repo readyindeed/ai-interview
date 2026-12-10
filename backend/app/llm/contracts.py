@@ -32,44 +32,119 @@ call, so each ``llm_calls`` row stores it. It is a plain JSON object here
 because ``app.llm`` does not import ``app.context``. It holds ids, priorities,
 numbers and versions, never prompt text.
 
+**Decision steps with tools (M05 D4, D14; REA-70).** A decision step is a
+structured call that may also offer tools (``ToolDefinition``). The adapter
+returns a ``DecisionStepResult``: the raw answer text plus the tool calls the
+model asked for (``NormalizedToolCall``, arguments as the raw string the
+provider sent, never parsed here). The gateway turns it into a
+``DecisionStep``: either tool calls or a validated decision. A later step sends
+the calls and their results back as messages: an assistant ``ChatMessage``
+with ``tool_calls`` and one ``tool`` message per call. ``ModelCapabilities``
+says what the session's model can do, from a local table.
+
 **Debug traces (M03 D11, REA-46).** ``AttemptTrace`` is the one shape here that
 holds prompt and answer text. The gateway hands it only to an opt-in tracer
 (``app.observability.debug_traces``), which redacts it before it is stored. It
 never goes into ``AttemptRecord``, ``llm_calls`` or a log line.
 """
 
+from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 from uuid import UUID, uuid4
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-type Role = Literal["system", "user", "assistant"]
+# ``tool``: the result of one tool call, sent back in a later decision step (M05).
+type Role = Literal["system", "user", "assistant", "tool"]
 # ``baseline_response``: the M01 single-pass baseline (kept for the T08 comparison).
 # ``decision`` and ``response``: the two calls of an M02 decision-first turn (D8).
 # ``summary``: the summary of a completed phase (M03 D5, A9).
 type Task = Literal["baseline_response", "decision", "response", "judge", "summary"]
 type Profile = Literal["fast", "balanced", "quality"]
-type FinishReason = Literal["stop", "length", "content_filter", "other"]
+# ``tool_calls`` only for a decision step (REA-70); other calls map it to ``other``.
+type FinishReason = Literal["stop", "length", "content_filter", "tool_calls", "other"]
 # D11: ``verified`` when LiteLLM's local model map knows the model; checked locally, no network.
 type CapabilityStatus = Literal["verified", "unverified"]
 # M02 D9: whether a model can answer with a strict JSON schema, from a local table.
 # ``unknown`` is allowed with a logged warning; ``unsupported`` is refused before any call.
 type StructuredSupport = Literal["supported", "unsupported", "unknown"]
+# M05 D14: what a model can do, from LiteLLM's local map: ``verified`` (the map
+# says yes), ``unsupported`` (the map says no), ``unverified`` (the map says
+# nothing). Unknown is not incompatible (ARCHITECTURE §3).
+type ToolCapabilityStatus = Literal["verified", "unverified", "unsupported"]
 # M03 D9: who estimated input tokens. ``litellm_local`` is LiteLLM's local
 # ``token_counter``; ``fake`` is the fake adapter's heuristic (fake mode never
 # loads LiteLLM), so a fake estimate cannot pass for a real one.
 type TokenEstimator = Literal["litellm_local", "fake"]
 
 
+def _none(value: object) -> bool:
+    return value is None
+
+
+def _empty(value: object) -> bool:
+    return value == []
+
+
 class _Contract(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
 
+class NormalizedToolCall(_Contract):
+    """One tool call the model asked for, in a provider-neutral shape (M05 D14).
+
+    ``id`` is the provider's tool-call id: the result message must name it.
+    ``name`` is what the model sent, possibly a tool that does not exist (the
+    executor answers ``unknown_tool``). ``arguments_raw`` is the provider's
+    argument string, unparsed and possibly malformed; the T07 executor parses
+    it (``invalid_arguments``). It can quote the conversation: never logged.
+    """
+
+    id: str = Field(min_length=1)
+    name: str
+    arguments_raw: str
+
+
 class ChatMessage(_Contract):
+    """One message. ``tool_calls`` only on an assistant message, the model's
+    earlier calls; ``tool_call_id`` only, and always, on a ``tool`` message,
+    the result of the call with that id."""
+
     role: Role
     content: str
+    # Left out of a dump when unset, so a plain message keeps its M01-M04 shape
+    # (debug traces, stored request copies).
+    tool_calls: list[NormalizedToolCall] = Field(default_factory=list, exclude_if=_empty)
+    tool_call_id: str | None = Field(default=None, min_length=1, exclude_if=_none)
+
+    @model_validator(mode="after")
+    def _tool_fields_match_the_role(self) -> Self:
+        if self.tool_calls and self.role != "assistant":
+            raise ValueError("only an assistant message carries tool calls")
+        if (self.role == "tool") != (self.tool_call_id is not None):
+            raise ValueError("a tool message, and only a tool message, names its tool call")
+        return self
+
+
+class ToolDefinition(_Contract):
+    """A tool offered to the model (M05 D4). ``parameters`` is a strict JSON
+    schema (``additionalProperties: false``, every property required), such as
+    a T01 argument model's export. Provider-neutral: the adapter writes the
+    provider's wire format."""
+
+    name: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    description: str = Field(min_length=1)
+    parameters: dict[str, Any]
+
+
+class ModelCapabilities(_Contract):
+    """What a model can do for a decision step (M05 D14), from a local table."""
+
+    supports_tools: ToolCapabilityStatus
+    supports_parallel_flag: ToolCapabilityStatus
+    supports_structured_output: ToolCapabilityStatus
 
 
 class PromptRef(_Contract):
@@ -122,6 +197,11 @@ class LlmRequest(_Contract):
     correlation: Correlation = Correlation()
     # M03 D13: how the context was built; copied into every attempt record.
     context_meta: dict[str, Any] | None = None
+    # M05 D4: set only by ``LlmGateway.invoke_decision_step``. Empty: no
+    # ``tools`` parameter is sent. ``parallel_tool_calls``: ``None`` is not sent.
+    # Left out of a dump when unset, like ``ChatMessage``'s tool fields.
+    tools: list[ToolDefinition] = Field(default_factory=list, exclude_if=_empty)
+    parallel_tool_calls: bool | None = Field(default=None, exclude_if=_none)
 
 
 # --- Stream events -----------------------------------------------------------
@@ -202,6 +282,44 @@ class StructuredResult(_Contract):
     refused: bool = False
 
 
+class DecisionStepResult(StructuredResult):
+    """What an adapter returns for a decision step (M05 D14): the structured
+    answer's raw text and the tool calls, both unparsed.
+
+    ``invalid_tool_calls`` counts calls the adapter could not normalize (no id
+    or no name): they cannot be answered, so the gateway fails a step that
+    offered tools with ``decision_invalid``.
+    """
+
+    tool_calls: list[NormalizedToolCall] = Field(default_factory=list)
+    invalid_tool_calls: int = Field(default=0, ge=0)
+
+
+@dataclass(frozen=True)
+class DecisionStep[M: BaseModel]:
+    """One decision step as the gateway hands it on (M05 D4, D14).
+
+    Exactly one of ``tool_calls`` (the step offered tools and the model called
+    some) and ``decision`` (validated against the schema). ``ignored_tool_calls``
+    are calls from a step that offered no tools (finalization, tool-less
+    phases, D3/D13): never work to do, only to record. ``llm_call_id`` is the
+    ``llm_calls`` row of the attempt that answered (``tool_executions``, T08).
+    """
+
+    llm_call_id: UUID
+    tool_calls: tuple[NormalizedToolCall, ...] = ()
+    decision: M | None = None
+    ignored_tool_calls: tuple[NormalizedToolCall, ...] = ()
+
+    def __post_init__(self) -> None:
+        if bool(self.tool_calls) == (self.decision is not None):
+            raise ValueError("a decision step has exactly one of tool calls and a decision")
+
+    @property
+    def kind(self) -> Literal["tool_calls", "decision"]:
+        return "tool_calls" if self.tool_calls else "decision"
+
+
 # --- Context budget (M03 D8, D9) ---------------------------------------------
 
 
@@ -257,6 +375,12 @@ class CallParams(_Contract):
     first_chunk_timeout_s: float | None
     idle_timeout_s: float | None
     total_timeout_s: float
+    # M05 D4, D14: a decision step only; left out of other calls' params.
+    # How many tools were offered, the parallel flag as sent (``None``: not
+    # sent) and the model's capabilities as checked.
+    tools_offered: int | None = Field(default=None, ge=0, exclude_if=_none)
+    parallel_tool_calls: bool | None = Field(default=None, exclude_if=_none)
+    capabilities: ModelCapabilities | None = Field(default=None, exclude_if=_none)
 
 
 class AttemptRecord(_Contract):

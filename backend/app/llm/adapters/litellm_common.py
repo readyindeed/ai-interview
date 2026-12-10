@@ -44,6 +44,7 @@ text is never copied: it can echo request content.
 
 import asyncio
 import contextlib
+import json
 from collections.abc import AsyncGenerator, Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
@@ -82,10 +83,13 @@ from app.llm.contracts import (  # noqa: E402
     AdapterStreamEvent,
     CapabilityStatus,
     ChatMessage,
+    DecisionStepResult,
     FinishReason,
     LlmRequest,
+    ModelCapabilities,
     ModelPricing,
     ModelWindow,
+    NormalizedToolCall,
     ProviderChunk,
     StreamEnd,
     StructuredOutput,
@@ -93,6 +97,8 @@ from app.llm.contracts import (  # noqa: E402
     StructuredSupport,
     TextDelta,
     TokenCount,
+    ToolCapabilityStatus,
+    ToolDefinition,
     Usage,
     UsageReport,
 )
@@ -126,6 +132,9 @@ _FINISH_REASONS: dict[str, FinishReason] = {
     "length": "length",
     "content_filter": "content_filter",
 }
+# A decision step names a tool-call ending (REA-122 comment on REA-70); other
+# calls offer no tools and keep mapping it to ``other``.
+_STEP_FINISH_REASONS: dict[str, FinishReason] = {**_FINISH_REASONS, "tool_calls": "tool_calls"}
 
 
 def _error(code: ErrorCode, retry_after: float | None = None) -> AdapterError:
@@ -281,7 +290,7 @@ async def stream_completion(
     try:
         stream = await litellm.acompletion(
             model=model,
-            messages=[message.model_dump() for message in request.messages],
+            messages=wire_messages(request.messages),
             api_key=api_key,
             api_base=api_base,
             max_tokens=request.max_output_tokens,
@@ -357,14 +366,82 @@ async def complete_structured(
     name the provider answered with is in ``_hidden_params``, an internal
     attribute (guarded the same way); without it the model is unknown.
     """
+    response = await _complete_json(
+        model=model,
+        request=request,
+        output=output,
+        api_key=api_key,
+        api_base=api_base,
+        options=options,
+        extra={},
+    )
+    return StructuredResult(**_read_answer(response, model, _FINISH_REASONS))
+
+
+async def complete_decision_step(
+    *,
+    model: str,
+    request: LlmRequest,
+    output: StructuredOutput,
+    api_key: str,
+    api_base: str,
+    options: Mapping[str, Any] | None = None,
+) -> DecisionStepResult:
+    """One non-streamed decision step (M05 D4, D14): ``complete_structured``
+    plus the request's tools in the same call.
+
+    * ``tools`` only when the request has some (none: tool-less phases and
+      finalization send no ``tools`` key at all); each with ``strict: true``,
+      as the T01 argument schemas are strict-mode schemas.
+    * ``parallel_tool_calls`` only when the request sets it (the gateway sets it
+      only for a model whose map verifies the flag, REA-70).
+    * Never ``tool_choice``: the model decides (D4).
+
+    The tool calls come back with their arguments as the raw string LiteLLM
+    hands over; LiteLLM 1.111.0 neither parses nor repairs them (REA-40). A call
+    without an id or a name cannot be answered and is counted as invalid.
+    ``finish_reason = tool_calls`` is reported as such, not as ``other``.
+    """
+    extra: dict[str, Any] = {}
+    if request.tools:
+        extra["tools"] = [_wire_tool(tool) for tool in request.tools]
+        if request.parallel_tool_calls is not None:
+            extra["parallel_tool_calls"] = request.parallel_tool_calls
+    response = await _complete_json(
+        model=model,
+        request=request,
+        output=output,
+        api_key=api_key,
+        api_base=api_base,
+        options=options,
+        extra=extra,
+    )
+    answer = _read_answer(response, model, _STEP_FINISH_REASONS)
+    choices = _get(response, "choices") or []
+    message = _get(choices[0], "message") if choices else None
+    calls, invalid = _tool_calls(_get(message, "tool_calls"))
+    return DecisionStepResult(**answer, tool_calls=calls, invalid_tool_calls=invalid)
+
+
+async def _complete_json(
+    *,
+    model: str,
+    request: LlmRequest,
+    output: StructuredOutput,
+    api_key: str,
+    api_base: str,
+    options: Mapping[str, Any] | None,
+    extra: Mapping[str, Any],
+) -> Any:
+    """The non-streamed LiteLLM call shared by structured calls and decision steps."""
     if not api_key.strip():
         raise AdapterError(
             _MESSAGES["provider_key_missing"], code="provider_key_missing", before_call=True
         )
     try:
-        response = await litellm.acompletion(
+        return await litellm.acompletion(
             model=model,
-            messages=[message.model_dump() for message in request.messages],
+            messages=wire_messages(request.messages),
             api_key=api_key,
             api_base=api_base,
             max_tokens=request.max_output_tokens,
@@ -376,11 +453,18 @@ async def complete_structured(
             num_retries=0,
             max_retries=0,
             **dict(options or {}),
+            **dict(extra),
         )
     except asyncio.CancelledError:
         raise
     except Exception as exc:
         raise map_exception(exc) from None
+
+
+def _read_answer(
+    response: Any, model: str, finish_reasons: Mapping[str, FinishReason]
+) -> dict[str, Any]:
+    """The fields of a ``StructuredResult`` from a non-streamed response."""
     choices = _get(response, "choices") or []
     choice = choices[0] if choices else None
     message = _get(choice, "message")
@@ -399,13 +483,79 @@ async def complete_structured(
     if finish == "length" and usage is not None and usage.output_tokens == 0:
         _log_output_limit_synthesized(model, stream=False)
         usage = model_reported = None
-    return StructuredResult(
-        content=content if isinstance(content, str) else "",
-        usage=usage,
-        model_reported=model_reported,
-        finish_reason=_FINISH_REASONS.get(finish, "other") if isinstance(finish, str) else None,
-        refused=isinstance(refusal, str) and bool(refusal.strip()),
-    )
+    return {
+        "content": content if isinstance(content, str) else "",
+        "usage": usage,
+        "model_reported": model_reported,
+        "finish_reason": finish_reasons.get(finish, "other") if isinstance(finish, str) else None,
+        "refused": isinstance(refusal, str) and bool(refusal.strip()),
+    }
+
+
+def _tool_calls(raw: Any) -> tuple[list[NormalizedToolCall], int]:
+    """The provider's tool calls, normalized, and how many could not be.
+
+    Arguments stay the provider's string. A provider that sent an object
+    instead gets it as compact JSON, so the executor parses one form.
+    """
+    calls: list[NormalizedToolCall] = []
+    invalid = 0
+    for item in raw or []:
+        call_id = _get(item, "id")
+        function = _get(item, "function")
+        name = _get(function, "name")
+        arguments = _get(function, "arguments")
+        if not isinstance(call_id, str) or not call_id or not isinstance(name, str):
+            invalid += 1
+            continue
+        if arguments is None:
+            arguments = ""
+        elif not isinstance(arguments, str):
+            try:
+                arguments = json.dumps(arguments, separators=(",", ":"))
+            except TypeError, ValueError:
+                invalid += 1
+                continue
+        calls.append(NormalizedToolCall(id=call_id, name=name, arguments_raw=arguments))
+    return calls, invalid
+
+
+def _wire_tool(tool: ToolDefinition) -> dict[str, Any]:
+    return {
+        "type": "function",
+        "function": {
+            "name": tool.name,
+            "description": tool.description,
+            "parameters": tool.parameters,
+            "strict": True,
+        },
+    }
+
+
+def wire_messages(messages: list[ChatMessage]) -> list[dict[str, Any]]:
+    """Messages in the OpenAI wire format (also Baseten's).
+
+    A plain message is ``role`` and ``content`` only, as before M05. An
+    assistant message with tool calls carries them (content ``None`` when it
+    has none); a ``tool`` message names its call (``tool_call_id``).
+    """
+    wire: list[dict[str, Any]] = []
+    for message in messages:
+        item: dict[str, Any] = {"role": message.role, "content": message.content}
+        if message.tool_calls:
+            item["content"] = message.content or None
+            item["tool_calls"] = [
+                {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {"name": call.name, "arguments": call.arguments_raw},
+                }
+                for call in message.tool_calls
+            ]
+        if message.tool_call_id is not None:
+            item["tool_call_id"] = message.tool_call_id
+        wire.append(item)
+    return wire
 
 
 def _log_output_limit_synthesized(model: str, *, stream: bool) -> None:
@@ -440,21 +590,49 @@ def _hidden_model(response: Any) -> str | None:
     return model or None
 
 
-def structured_output_support(model: str) -> StructuredSupport:
-    """From LiteLLM's local model map (``supports_response_schema``); no network.
+def _map_status(model: str, key: str) -> ToolCapabilityStatus:
+    """One capability from LiteLLM's local model map; no network (M05 D14).
 
-    ``unknown`` when the map does not know the model or says nothing about it.
+    ``True`` is ``verified``, ``False`` is ``unsupported``; anything else, and a
+    model the map does not know, is ``unverified``. LiteLLM's own
+    ``supports_*`` helpers return ``False`` for a missing value, which would
+    turn "unknown" into "unsupported" (REA-40), so the map is read directly.
     """
     try:
         info = litellm.get_model_info(model)
     except Exception:
-        return "unknown"
-    supported = info.get("supports_response_schema")
-    if supported is True:
-        return "supported"
-    if supported is False:
+        return "unverified"
+    value = info.get(key)
+    if value is True:
+        return "verified"
+    if value is False:
         return "unsupported"
-    return "unknown"
+    return "unverified"
+
+
+def model_capabilities(model: str) -> ModelCapabilities:
+    """What ``model`` can do for a decision step (M05 D14), from the local map."""
+    return ModelCapabilities(
+        supports_tools=_map_status(model, "supports_function_calling"),
+        supports_parallel_flag=_map_status(model, "supports_parallel_function_calling"),
+        supports_structured_output=_map_status(model, "supports_response_schema"),
+    )
+
+
+_STRUCTURED_SUPPORT: dict[ToolCapabilityStatus, StructuredSupport] = {
+    "verified": "supported",
+    "unsupported": "unsupported",
+    "unverified": "unknown",
+}
+
+
+def structured_output_support(model: str) -> StructuredSupport:
+    """From LiteLLM's local model map (``supports_response_schema``); no network.
+
+    ``unknown`` when the map does not know the model or says nothing about it.
+    The same reading as ``model_capabilities``, so the two cannot disagree.
+    """
+    return _STRUCTURED_SUPPORT[_map_status(model, "supports_response_schema")]
 
 
 def capability_status(model: str) -> CapabilityStatus:
@@ -489,9 +667,7 @@ def fits_context(model: str, request: LlmRequest) -> bool | None:
     if not isinstance(window, int) or window <= 0:
         return None
     try:
-        estimate = litellm.token_counter(
-            model=model, messages=[message.model_dump() for message in request.messages]
-        )
+        estimate = litellm.token_counter(model=model, messages=wire_messages(request.messages))
     except Exception as exc:
         # The type only: the message could quote request content.
         logger.error("token_count_failed", error_type=type(exc).__name__)
@@ -524,9 +700,7 @@ def count_message_tokens(model: str, messages: list[ChatMessage], *, provider: s
     log: the message could quote request content.
     """
     try:
-        tokens = litellm.token_counter(
-            model=model, messages=[message.model_dump() for message in messages]
-        )
+        tokens = litellm.token_counter(model=model, messages=wire_messages(messages))
         tokenizer = select_tokenizer(model)["type"]
     except Exception as exc:
         logger.error("token_count_failed", error_type=type(exc).__name__)

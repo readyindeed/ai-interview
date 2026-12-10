@@ -1,7 +1,7 @@
 """The Baseten adapter, on LiteLLM (M01 D9, D11; REA-76).
 
 Baseten's Model API speaks the OpenAI wire format, so this adapter is the OpenAI
-one with three differences. The streaming loop, the error mapping and the usage
+one with four differences. The streaming loop, the error mapping and the usage
 rules are the shared ones in ``litellm_common``.
 
 1. **Where.** The Model API base URL is fixed and passed on every call, and the
@@ -15,7 +15,11 @@ rules are the shared ones in ``litellm_common``.
    billable HTTP requests (L1). ``allowed_openai_params=["max_retries"]`` keeps
    it. ``test_llm_baseten.py`` counts the requests, and fails if a LiteLLM
    upgrade makes the workaround unnecessary.
-3. **No reasoning for the baseline.** ``reasoning_effort="none"`` for the
+3. **The parallel-tool flag (REA-39 L4, REA-70).** LiteLLM refuses
+   ``parallel_tool_calls`` for ``baseten/`` unless it is in
+   ``allowed_openai_params``; it is added there only for a decision step that
+   sends the flag.
+4. **No reasoning for the baseline.** ``reasoning_effort="none"`` for the
    ``baseline_response`` task (D11 amendment, approved on 2026-11-30). The spike
    measured the first chunk at 305 ms instead of 1205 ms and 30 instead of 125
    output tokens, and reasoning can no longer use up the 1024-token budget.
@@ -32,9 +36,11 @@ from typing import Any
 
 from app.llm.adapters.litellm_common import (
     capability_status,
+    complete_decision_step,
     complete_structured,
     count_message_tokens,
     fits_context,
+    model_capabilities,
     model_pricing,
     model_window,
     stream_completion,
@@ -44,7 +50,9 @@ from app.llm.contracts import (
     AdapterStreamEvent,
     CapabilityStatus,
     ChatMessage,
+    DecisionStepResult,
     LlmRequest,
+    ModelCapabilities,
     ModelPricing,
     ModelWindow,
     StructuredOutput,
@@ -84,7 +92,13 @@ class BasetenAdapter:
     @staticmethod
     def call_options(request: LlmRequest) -> dict[str, Any]:
         """The LiteLLM arguments only Baseten calls get (see the module docstring)."""
-        options: dict[str, Any] = {"allowed_openai_params": list(_ALLOWED_OPENAI_PARAMS)}
+        allowed = list(_ALLOWED_OPENAI_PARAMS)
+        if request.tools and request.parallel_tool_calls is not None:
+            # REA-39 L4: LiteLLM refuses the flag for baseten/ before sending
+            # anything unless it is allowed. Sent only where the map verifies
+            # it (REA-70), which no Baseten model does in litellm 1.111.0.
+            allowed.append("parallel_tool_calls")
+        options: dict[str, Any] = {"allowed_openai_params": allowed}
         effort = REASONING_EFFORT.get(request.task)
         if effort is not None:
             options["reasoning_effort"] = effort
@@ -103,6 +117,24 @@ class BasetenAdapter:
         if request.provider != BASETEN_PROVIDER:
             raise ProviderMismatchError(expected=BASETEN_PROVIDER, actual=request.provider)
         return await complete_structured(
+            model=self.litellm_model(request.model),
+            request=request,
+            output=output,
+            api_key=self._require_key(),
+            api_base=BASETEN_API_BASE,
+            options=self.call_options(request),
+        )
+
+    def model_capabilities(self, model: str) -> ModelCapabilities:
+        return model_capabilities(self.litellm_model(model))
+
+    async def complete_decision_step(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> DecisionStepResult:
+        """The M05 decision step (D4): the strict schema plus the request's tools."""
+        if request.provider != BASETEN_PROVIDER:
+            raise ProviderMismatchError(expected=BASETEN_PROVIDER, actual=request.provider)
+        return await complete_decision_step(
             model=self.litellm_model(request.model),
             request=request,
             output=output,

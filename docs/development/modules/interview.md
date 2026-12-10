@@ -812,7 +812,10 @@ these contracts. Code: `backend/app/interview/tools/` (`contracts`, `specs`, `au
 `budget`, `serialization`). Like `interview/domain/`, these modules import no provider, framework or
 database code (`tests/unit/test_interview_tools_boundary.py`). The tool implementations live beside
 them: `capacity` (REA-49) and `canvas_inspection` (REA-56), both held to the same import rule, and
-`constraints` (REA-63), all below.
+`constraints` (REA-63), all below. The gateway side (REA-70) is
+`LlmGateway.invoke_decision_step`: one call with the phase's tools and the strict decision schema,
+returning tool calls with raw arguments or a validated decision (`backend/app/llm/README.md`,
+"Decision steps with tools").
 
 ### Authorization matrix (M05 D3)
 
