@@ -198,8 +198,10 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
 * Every file under `backend/app/prompts/` is in `lock.json`: its sha256 (`\r\n` normalised) and the
   task version it belongs to.
 * `manifest.yaml` maps each task to an integer version and its ordered parts. Current versions:
-  `shared@4`, `decision@5`, `response@5`, `summary@1`, `baseline_response@1` (REA-75: the canvas
-  rule and slot; REA-63: the constraint slots and the rule for introducing a constraint).
+  `shared@4`, `decision@6`, `response@5`, `summary@1`, `baseline_response@1` (REA-75: the canvas
+  rule and slot; REA-63: the constraint slots and the rule for introducing a constraint; REA-80:
+  the tool-usage rules, the constraints one can add, and the tool descriptions and finalization
+  note read by path).
 * A changed file without a version bump fails the check. An invalid manifest stops startup with
   `prompt_manifest_invalid`.
 * Commands: `uv run python -m app.content.prompts` checks; add `--write-lock` after a bump.
@@ -207,7 +209,14 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
   digest covers the joined, stripped template the call used, before variables are filled, so it
   differs per phase (approved for REA-18).
 * The eval judge's prompt (`evals/judges/`) stays outside this root.
-* The workflow version is `decision-first@4` (REA-63).
+* The workflow version is `decision-first@5` (REA-80: the bounded tool loop).
+* **Tool reservation (M05 D15, REA-80).** `fit_pack(..., reserved_tokens=N)` fits the pack into
+  `input_budget - N`, with the same compression order, and records `reserved_tokens` in
+  `context_meta` (left out when 0, so calls without tools keep the M03 shape). The first decision
+  step of a tool phase reserves `TOOL_OBSERVATION_RESERVE_TOKENS` (6,000) for the tool messages of
+  the later steps, which are checked on their real size. With the never-compressed worst case
+  (about 34k fake, 31k LiteLLM, under the 40k cap) the margin is thin: that case fails with
+  `context_budget_exceeded`, never by cutting essentials.
 
 ## 7. Telemetry (D13, A13)
 

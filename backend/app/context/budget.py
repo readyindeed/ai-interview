@@ -108,6 +108,10 @@ class ContextMeta(BaseModel):
     tokenizer_fallback: bool
     items: tuple[ContextMetaItem, ...]
     events: tuple[CanvasProjectionDegraded, ...] = ()
+    # M05 D15 (REA-80): tokens held back from ``input_budget`` for the tool
+    # messages of later decision steps. Additive, left out when 0, so rows and
+    # calls without tools keep the M03 shape.
+    reserved_tokens: int = Field(default=0, ge=0, exclude_if=lambda value: value == 0)
     # D13: estimated / reported input tokens of the attempt; null while unknown, never 0.
     estimate_error_ratio: float | None = Field(default=None, gt=0)
 

@@ -53,8 +53,24 @@ a JSON string with ``<``, ``>`` and ``&`` as JSON escapes, and wrapped it in
 wrapper's tags holds a ``<`` or an ``&``, so it could not close the wrapper
 even if the renderer had a bug. A turn without a revision sends the trusted
 ``NO_CANVAS_TEXT`` instead.
+
+**Tools (M05 D16; REA-80).** Two more files of the ``decision`` task are read
+by path, not joined into the system message; the lock pins them under
+``decision@N``, so neither can change without a version bump:
+
+* ``decision/tools.v1.md``: one ``## <tool>`` section per tool. Its text is the
+  ``description`` of that tool's ``ToolDefinition``; the ``parameters`` are the
+  T01 argument schema. ``tool_definitions(phase)`` gives the tools the phase
+  allows (D3), in the stable ``TOOL_SPECS`` order, and none in a tool-less phase.
+* ``decision/finalize.v1.md``: ``FINALIZE_NOTE``, the trusted note the D13
+  finalization step adds as a last ``system`` message: tools are unavailable.
+
+Calls record the ``decision`` task's ref; a step with tools differs from one
+without only in its ``tools`` parameter and the tool messages it carries.
 """
 
+import functools
+import re
 from typing import Literal
 
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage
@@ -75,12 +91,14 @@ from app.interview.context_policy import (
 )
 from app.interview.domain.decision import ApprovedAction
 from app.interview.domain.phases import Phase
-from app.interview.tools.contracts import StagedEffects
+from app.interview.tools.authorization import tools_for_phase
+from app.interview.tools.contracts import StagedEffects, ToolName
 from app.interview.workflow.context import TurnContext
-from app.llm.contracts import ChatMessage, PromptRef
+from app.llm.contracts import ChatMessage, PromptRef, ToolDefinition
 
 # Re-exported: tests, the eval judge and the call sites import them from here.
 __all__ = [
+    "FINALIZE_NOTE",
     "PHASE_TITLES",
     "PROMPTS_DIR",
     "decision_prompt",
@@ -89,7 +107,12 @@ __all__ = [
     "render_pack",
     "response_prompt",
     "summary_prompt_ref",
+    "tool_definitions",
 ]
+
+TOOLS_PROMPT = "decision/tools.v1.md"
+FINALIZE_PROMPT = "decision/finalize.v1.md"
+FINALIZE_NOTE = (PROMPTS_DIR / FINALIZE_PROMPT).read_text(encoding="utf-8").strip()
 
 type Call = Literal["decision", "response"]
 
@@ -108,6 +131,36 @@ def prompt_ref_for(call: Call, phase: Phase) -> PromptRef:
         prompt_id=source.prompt_id,
         prompt_version=source.prompt_version,
         prompt_sha256=source.sha256,
+    )
+
+
+@functools.cache
+def _tool_descriptions() -> dict[ToolName, str]:
+    """The ``## <tool>`` sections of ``tools.v1.md``; exactly one per tool."""
+    text = (PROMPTS_DIR / TOOLS_PROMPT).read_text(encoding="utf-8")
+    sections = re.split(r"^## ", text, flags=re.MULTILINE)[1:]
+    found: dict[ToolName, str] = {}
+    for section in sections:
+        heading, _, body = section.partition("\n")
+        name = ToolName(heading.strip())
+        if name in found:
+            raise ValueError(f"{TOOLS_PROMPT}: {name} is described twice")
+        found[name] = body.strip()
+    if set(found) != set(ToolName) or not all(found.values()):
+        raise ValueError(f"{TOOLS_PROMPT} must describe every tool exactly once")
+    return found
+
+
+def tool_definitions(phase: Phase) -> tuple[ToolDefinition, ...]:
+    """The tools a decision step in ``phase`` offers (D3); empty in a tool-less phase."""
+    descriptions = _tool_descriptions()
+    return tuple(
+        ToolDefinition(
+            name=spec.name.value,
+            description=descriptions[spec.name],
+            parameters=spec.json_schema(),
+        )
+        for spec in tools_for_phase(phase)
     )
 
 

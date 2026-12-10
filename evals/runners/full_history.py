@@ -29,7 +29,7 @@ messages of the pack as sent; an earlier phase's message is never evidence.
 
 The app never imports this module: the runtime turn graph, its policies and
 its tests are unchanged. ``context_meta`` records the policy version
-``decision-context-full-history@3``, so a stored call says which context it had.
+``decision-context-full-history@4``, so a stored call says which context it had.
 """
 
 import uuid
@@ -58,7 +58,8 @@ FULL_HISTORY_DECISION_POLICY = ContextPolicy(
     task="decision",
     # @2 (REA-75): the inputs come from DECISION_POLICY, which gained the canvas (M04 D12).
     # @3 (REA-63): ... and the active constraints (M05 D10).
-    version="decision-context-full-history@3",
+    # @4 (REA-80): ... and the constraints add_constraint may still stage.
+    version="decision-context-full-history@4",
     inputs=MappingProxyType(
         {
             **{

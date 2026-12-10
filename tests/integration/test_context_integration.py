@@ -510,7 +510,9 @@ async def test_the_first_turn_of_a_new_phase_sees_the_opening_question(
         assert call.context_meta is not None
         items = {item["item_id"]: item for item in call.context_meta["items"]}
         assert items[str(opening_id)]["action"] == "kept", call.task
-        assert call.context_meta["policy_version"] == f"{call.task}-context@4"
+        # REA-80: the decision policy gained ``available_constraints``.
+        expected = {"decision": "decision-context@5", "response": "response-context@4"}
+        assert call.context_meta["policy_version"] == expected[call.task]
 
     # A5 unchanged: the opening question is in the pack but is no evidence.
     async with sessionmaker() as db:

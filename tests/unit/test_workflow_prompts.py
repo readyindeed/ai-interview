@@ -172,7 +172,7 @@ def test_the_decision_prompt_has_the_scenario_the_checklist_and_tagged_messages(
     assert transcript[1].content == "And the ratio?"
     assert "It shortens links." not in text_of(messages)
     # M03 A2: ``<task>@<N>`` from the manifest; the digest pins the phase's files.
-    assert (ref.prompt_id, ref.prompt_version) == ("decision", "decision@5")
+    assert (ref.prompt_id, ref.prompt_version) == ("decision", "decision@6")
     assert ref.prompt_sha256 == _sha("decision", "requirements_clarification")
 
 
@@ -362,6 +362,11 @@ def test_prompt_files_use_only_the_known_template_variables() -> None:
     # M05 D9, D10 (REA-63): active constraints (decision), the staged one (response).
     v4_decision = decision_vars | earlier | {"candidate_canvas"}
     assert found.pop("decision/decision.v5.md") == v4_decision | {"active_constraints"}
+    # M05-T07 (REA-80): the constraints ``add_constraint`` may still stage.
+    assert found.pop("decision/decision.v6.md") == v4_decision | {
+        "active_constraints",
+        "available_constraints",
+    }
     v4_response = v3_response | {"candidate_canvas"}
     assert found.pop("response/response.v5.md") == v4_response | {"new_constraint"}
     assert found.pop("summary/phase_summary.v1.md") == summary_vars

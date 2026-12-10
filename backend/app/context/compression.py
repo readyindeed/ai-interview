@@ -39,6 +39,12 @@ content. The log keys avoid the word ``token`` (``estimated_input``,
 Both carry the caller's ``log_context`` (the session, turn and attempt ids,
 REA-31), so they can be matched with the call's ``llm_calls`` row.
 
+**A reservation (M05 D15; REA-80).** ``reserved_tokens`` holds back room
+for input that is added after the pack: the tool messages of later decision
+steps. The pack must then fit ``input_budget - reserved_tokens``; the same
+compression order applies, and the record keeps the full ``input_budget`` and
+the ``reserved_tokens``. Without a reservation (``0``) nothing changes.
+
 ``fit_for_gateway`` is the whole step for one call of a session: the D8 budget
 of the session's model for the pack's task (``compute_budget``), the local
 count through the gateway (``GatewayTokenCounter``) and ``fit_pack``.
@@ -162,8 +168,11 @@ async def fit_pack(
     render: Render,
     log_context: Mapping[str, object] | None = None,
     events: Sequence[CanvasProjectionDegraded] = (),
+    reserved_tokens: int = 0,
 ) -> FittedPack:
     """``pack`` within ``budget``, compressed in the D10 order; see the module docstring.
+
+    ``reserved_tokens`` is held back from the budget for input added later (D15).
 
     Raises ``LlmError(context_budget_exceeded)`` when it cannot fit.
     ``log_context`` is added to every log line (ids only, never content).
@@ -173,6 +182,9 @@ async def fit_pack(
     ids = dict(log_context or {})
     if pack.task != budget.task:
         raise ValueError(f"a {pack.task!r} pack cannot use the {budget.task!r} budget")
+    if reserved_tokens < 0:
+        raise ValueError("reserved_tokens must not be negative")
+    limit = max(0, budget.input_budget - reserved_tokens)
 
     async def tokens_of(item: ContextItem) -> int:
         """One item's text alone, as one message of its role."""
@@ -193,7 +205,7 @@ async def fit_pack(
     current, messages, estimate = await measure(items)
 
     for step in _STEPS:
-        if estimate.tokens <= budget.input_budget:
+        if estimate.tokens <= limit:
             break
         result = step(items)
         if not result.actions:
@@ -209,13 +221,14 @@ async def fit_pack(
             tokens[marker.id] = await tokens_of(marker)
         current, messages, estimate = await measure(items)
 
-    if estimate.tokens > budget.input_budget:
+    if estimate.tokens > limit:
         logger.warning(
             "context_budget_exceeded",
             **ids,
             task=pack.task,
             policy_version=pack.policy_version,
             input_budget=budget.input_budget,
+            reserved=reserved_tokens,
             estimated_input=estimate.tokens,
         )
         raise LlmError(
@@ -234,6 +247,7 @@ async def fit_pack(
         tokenizer_fallback=estimate.tokenizer_fallback,
         items=_meta_items(pack, tokens, actions, marker),
         events=tuple(events),
+        reserved_tokens=reserved_tokens,
     )
     if actions:
         counts = list(actions.values())
@@ -273,8 +287,10 @@ async def fit_for_gateway(
     render: Render,
     log_context: Mapping[str, object] | None = None,
     events: Sequence[CanvasProjectionDegraded] = (),
+    reserved_tokens: int = 0,
 ) -> FittedPack:
-    """``pack`` fitted to the D8 budget of the session's model for its task.
+    """``pack`` fitted to the D8 budget of the session's model for its task,
+    less ``reserved_tokens`` (D15).
 
     Raises ``context_window_unknown`` when neither the model map nor the
     setting knows the window, and ``context_budget_exceeded`` as ``fit_pack``.
@@ -297,6 +313,7 @@ async def fit_for_gateway(
         render=render,
         log_context=log_context,
         events=events,
+        reserved_tokens=reserved_tokens,
     )
 
 

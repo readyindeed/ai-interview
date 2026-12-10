@@ -29,7 +29,7 @@ DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
 SINGLE = Arm(
     id="single-pass", workflow_version="baseline-single-pass@1", prompt="baseline_response@1"
 )
-DECIDE = Arm(id="decision-first", workflow_version="decision-first@4", prompt=DECISION_FIRST_PROMPT)
+DECIDE = Arm(id="decision-first", workflow_version="decision-first@5", prompt=DECISION_FIRST_PROMPT)
 DECIDE_ONLY = DECIDE.model_copy(update={"id": "decision", "component": "decision"})
 RESPOND_ONLY = DECIDE.model_copy(update={"id": "response", "component": "response"})
 

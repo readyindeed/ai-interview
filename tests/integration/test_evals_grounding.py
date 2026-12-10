@@ -49,7 +49,7 @@ DEV = REPO_ROOT / "evals/datasets/component/canvas_grounding/dev/cases.jsonl"
 EXPERIMENT = EXPERIMENTS_DIR / "m04_canvas_grounding.yaml"
 ARM = Arm(
     id="decision",
-    workflow_version="decision-first@4",
+    workflow_version="decision-first@5",
     prompt=DECISION_FIRST_PROMPT,
     component="decision",
 )

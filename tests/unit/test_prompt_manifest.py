@@ -60,7 +60,7 @@ def test_the_real_manifest_and_lock_are_valid() -> None:
     registry = load_registry(PROMPTS_DIR)
     assert registry.versions() == {
         "shared": 4,
-        "decision": 5,
+        "decision": 6,
         "response": 5,
         "baseline_response": 1,
         "summary": 1,
@@ -91,11 +91,11 @@ def test_decision_parts_are_the_m05_files_in_order() -> None:
     source = default_registry().source("decision", "deep_dive")
     assert [part.path for part in source.parts] == [
         "shared/rules.v4.md",
-        "decision/decision.v5.md",
+        "decision/decision.v6.md",
         "decision/phases/deep_dive.v1.md",
     ]
     assert source.prompt_id == "decision"
-    assert source.prompt_version == "decision@5"
+    assert source.prompt_version == "decision@6"
 
 
 @pytest.mark.parametrize("phase", INTERVIEW_PHASES)
@@ -127,19 +127,19 @@ def test_a_phase_task_needs_a_phase_and_a_plain_task_refuses_one() -> None:
 
 
 def test_a_changed_file_without_a_version_bump_is_refused(root: Path) -> None:
-    _append(root, "decision/decision.v5.md", "\nOne more rule.\n")
+    _append(root, "decision/decision.v6.md", "\nOne more rule.\n")
     with pytest.raises(
         PromptManifestError,
-        match=r"decision@5 needs a version bump: decision/decision\.v5\.md changed",
+        match=r"decision@6 needs a version bump: decision/decision\.v6\.md changed",
     ):
         write_lock(root)
 
 
 def test_a_changed_file_passes_after_the_bump(root: Path) -> None:
-    _append(root, "decision/decision.v5.md", "\nOne more rule.\n")
+    _append(root, "decision/decision.v6.md", "\nOne more rule.\n")
     _bump(root, "decision")
     write_lock(root)
-    assert load_registry(root).source("decision", "deep_dive").prompt_version == "decision@6"
+    assert load_registry(root).source("decision", "deep_dive").prompt_version == "decision@7"
 
 
 def test_a_shared_file_needs_a_bump_of_every_task_that_uses_it(root: Path) -> None:
@@ -147,7 +147,7 @@ def test_a_shared_file_needs_a_bump_of_every_task_that_uses_it(root: Path) -> No
     _bump(root, "shared")
     with pytest.raises(PromptManifestError) as raised:
         write_lock(root)
-    for task in ("decision@5", "response@5"):
+    for task in ("decision@6", "response@5"):
         assert task in str(raised.value)
     # The summary task still joins ``rules.v2.md`` (summary@1, REA-31): not affected.
     assert "summary@" not in str(raised.value)
@@ -264,6 +264,6 @@ async def test_a_valid_manifest_lets_startup_continue(root: Path, settings: Sett
     default_registry.cache_clear()
     application = create_app(settings, readiness_check=_ready, prompts_dir=root)
     async with application.router.lifespan_context(application):
-        assert application.state.prompts.versions()["decision"] == 5
+        assert application.state.prompts.versions()["decision"] == 6
         # The registry the calls use is loaded at startup, not by the first turn.
         assert default_registry.cache_info().currsize == 1

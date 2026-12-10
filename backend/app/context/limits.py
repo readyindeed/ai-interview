@@ -43,6 +43,13 @@ measurements (REA-36, ``docs/development/experiments/M03-token-calibration.md``)
   attributes (``app.interview.workflow.packing``). It is a target, not a cap:
   the labels-only projection is sent whatever its size, and the call's input
   budget decides (``context_budget_exceeded``).
+* ``TOOL_OBSERVATION_RESERVE_TOKENS`` (M05 D15, kept as decided on 2026-12-10,
+  REA-80): the first decision step of a phase with tools fits its pack into
+  the decision budget less this reserve, so the tool messages of the later
+  steps (at most 5 results of at most 4096 bytes, and the calls) have room.
+  The later steps are then checked on their real size. With the never-
+  compressed worst case above (34k fake, 31k LiteLLM) the margin is thin; that
+  case fails with ``context_budget_exceeded`` instead of cutting essentials.
 """
 
 from collections.abc import Mapping
@@ -65,3 +72,4 @@ KEEP_LAST_MESSAGES = 8
 CONDENSED_SUMMARY_CHARS = 300
 THREAD_COUNT_CHARS = 50_000
 CANVAS_TOKEN_TARGET = 2_000
+TOOL_OBSERVATION_RESERVE_TOKENS = 6_000

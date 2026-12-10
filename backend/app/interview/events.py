@@ -229,6 +229,7 @@ ERROR_MESSAGES: dict[TurnErrorCode, str] = {
     "phase_summary_failed": "The summary of the previous phase could not be made. Retry the turn.",
     "phase_summary_invalid": "The summary of the previous phase could not be read. Retry the turn.",
     "state_conflict": "The session changed while this turn ran. Retry the turn.",
+    "agent_loop_aborted": "The interviewer's decision did not finish. Retry the turn.",
 }
 if set(ERROR_MESSAGES) != set(TURN_ERROR_TABLE):  # every code has exactly one message
     raise RuntimeError("ERROR_MESSAGES and the turn error table disagree")

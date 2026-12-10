@@ -397,13 +397,13 @@ async def test_a_row_carries_versions_identity_and_correlation(
     assert row.ttft_ms is not None and row.latency_ms is not None
     assert row.latency_ms >= row.ttft_ms >= 0
 
-    assert (decision.prompt_id, decision.prompt_version) == ("decision", "decision@5")
+    assert (decision.prompt_id, decision.prompt_version) == ("decision", "decision@6")
     assert decision.prompt_sha256 == (
         default_registry().source("decision", "problem_introduction").sha256
     )
     # M03 D13 (REA-31): how each call's context was built, and the estimate
     # against the reported input tokens (null when the provider reported none).
-    for call, policy in ((decision, "decision-context@4"), (row, "response-context@4")):
+    for call, policy in ((decision, "decision-context@5"), (row, "response-context@4")):
         meta = call.context_meta
         assert meta is not None and meta["policy_version"] == policy
         expected = meta["estimated_input_tokens"] / call.input_tokens if call.input_tokens else None
@@ -418,6 +418,14 @@ async def test_a_row_carries_versions_identity_and_correlation(
         "first_chunk_timeout_s": None,
         "idle_timeout_s": None,
         "total_timeout_s": 45,
+        # M05 (REA-80): the decision is a decision step; a tool-less phase
+        # offers no tools, and the checked capabilities are recorded.
+        "tools_offered": 0,
+        "capabilities": {
+            "supports_tools": "verified",
+            "supports_parallel_flag": "verified",
+            "supports_structured_output": "verified",
+        },
     }
     assert decision.ttft_ms is None, "nothing streams: there is no first token"
     assert decision.latency_ms is not None

@@ -2,13 +2,12 @@
 
 Real PostgreSQL, the fake adapter, the real turn graph and HTTP routes.
 
-**How a constraint gets staged here.** In M05 the T07 executor stages a
-constraint when ``add_constraint`` succeeds; until then nothing in the live
-graph does. So these tests start each graph run with ``StagedEffects`` already
-in its state (``_pre_stage``, a test-only wrapper around ``TURN_GRAPH``; no
-production seam). From the commit's point of view that is exactly what the
-executor leaves behind (approved 2026-12-09). T07 tests the same paths with the
-real tool.
+**How a constraint gets staged here.** The live graph stages a constraint when
+``add_constraint`` succeeds (REA-80). These tests start each graph run with
+``StagedEffects`` already in its state (``_pre_stage``, a test-only wrapper
+around ``TURN_GRAPH``; no production seam), which is exactly what the executor
+leaves behind (approved 2026-12-09). ``test_tool_loop`` covers the same paths
+with the real tool.
 
 What D10 asks: the staged constraint is inserted into ``session_constraints`` in
 the turn's commit transaction, or not at all. A failed, cancelled or
@@ -147,8 +146,13 @@ async def test_the_response_gets_the_staged_constraint_but_never_its_interviewer
     staging_response = _texts(first.requests)
     assert OUTAGE.title in staging_response
     assert OUTAGE.candidate_text in staging_response
-    # The decision that staged it ran before the constraint was active.
-    assert OUTAGE.title not in _texts(r for r, _ in first.structured_requests)
+    # The decision that staged it ran before the constraint was active: its
+    # active constraints were none. Since REA-80 it saw OUTAGE among the
+    # constraints it could add.
+    staging_decision = _texts(r for r, _ in first.structured_requests)
+    active = staging_decision.split("## Active constraints", 1)[1].split("## Constraints you", 1)[0]
+    assert OUTAGE.title not in active and "(none)" in active
+    assert OUTAGE.title in staging_decision.split("## Constraints you can add", 1)[1]
 
     next_decision = _texts(r for r, _ in second.structured_requests)
     assert OUTAGE.title in next_decision and OUTAGE.interviewer_note in next_decision

@@ -1,0 +1,1 @@
+Tools are no longer available in this turn: the tool budget is used up. Do not call any tool. Decide now from the conversation and the tool results above, and answer with one object that matches the given schema.

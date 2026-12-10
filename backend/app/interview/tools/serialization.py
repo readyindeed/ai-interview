@@ -17,6 +17,14 @@ complete or absent. If nothing is left to trim and the result still does not
 fit, or it holds a value JSON cannot carry (NaN, infinity), the text is a
 ``tool_failed`` failure instead. Each removal re-encodes the result, which is
 cheap because every tool bounds its own output (D7-D9).
+
+**No raw ``<``, ``>`` or ``&``** (decided 2026-12-10, REA-80, after the REA-27
+review). Results can echo candidate text, such as canvas labels. The text
+writes these three characters as the JSON escapes ``\\u003c``, ``\\u003e`` and
+``\\u0026``, as the canvas projection does (M04 D11), so a label can never
+look like a tag in the model's input. They occur only inside JSON strings, so
+replacing them keeps the JSON valid and its value unchanged. The byte cap
+counts the escaped text (``encoded_size`` uses the same encoder).
 """
 
 import json
@@ -34,6 +42,8 @@ RESULT_NOT_SERIALIZABLE: Final = "result_not_serializable"
 @dataclass(frozen=True)
 class SerializedToolResult:
     text: str
+    # False when the text is a failure: the tool's own, or the serializer's.
+    ok: bool
     # UTF-8 bytes of ``text``; ``result_bytes`` and ``truncated`` feed
     # ``tool_executions.result_meta`` (D11).
     byte_count: int
@@ -59,7 +69,7 @@ def serialize_tool_result(result: ToolResult) -> SerializedToolResult:
         text = _dump(envelope)
         size = len(text.encode("utf-8"))
         if size <= MAX_TOOL_RESULT_BYTES:
-            return SerializedToolResult(text=text, byte_count=size, truncated=truncated)
+            return SerializedToolResult(text=text, ok=True, byte_count=size, truncated=truncated)
         longest = _longest_list(body)
         if longest is None:
             return _encode_failure(ToolFailure.of(ToolErrorCode.TOOL_FAILED, RESULT_TOO_LARGE))
@@ -67,13 +77,19 @@ def serialize_tool_result(result: ToolResult) -> SerializedToolResult:
         truncated = True
 
 
+_ESCAPES: Final = str.maketrans({"<": "\\u003c", ">": "\\u003e", "&": "\\u0026"})
+
+
 def _dump(value: Any) -> str:
-    return json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    text = json.dumps(value, separators=(",", ":"), ensure_ascii=False, allow_nan=False)
+    return text.translate(_ESCAPES)
 
 
 def _encode_failure(failure: ToolFailure) -> SerializedToolResult:
     text = _dump(failure.model_dump(mode="json"))
-    return SerializedToolResult(text=text, byte_count=len(text.encode("utf-8")), truncated=False)
+    return SerializedToolResult(
+        text=text, ok=False, byte_count=len(text.encode("utf-8")), truncated=False
+    )
 
 
 def encoded_size(result: ToolSuccess) -> int:

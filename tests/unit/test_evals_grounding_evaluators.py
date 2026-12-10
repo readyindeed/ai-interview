@@ -33,7 +33,7 @@ from evals.runners.grounding import GroundingRun, layout_markers, marker_layout
 
 ARM = Arm(
     id="decision",
-    workflow_version="decision-first@4",
+    workflow_version="decision-first@5",
     prompt=DECISION_FIRST_PROMPT,
     component="decision",
 )
