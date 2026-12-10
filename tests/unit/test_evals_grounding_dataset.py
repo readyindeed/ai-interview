@@ -267,7 +267,9 @@ def test_dev_and_heldout_share_no_variant() -> None:
 def test_no_committed_experiment_runs_the_heldout_set() -> None:
     for path in EXPERIMENTS_DIR.glob("*.yaml"):
         experiment = yaml.safe_load(path.read_text(encoding="utf-8"))
-        assert "heldout" not in experiment["dataset"], path.name
+        # A tools suite names several datasets (REA-92).
+        datasets = [experiment.get("dataset") or "", *experiment.get("datasets", [])]
+        assert not any("heldout" in d for d in datasets), path.name
 
 
 @pytest.mark.parametrize("path", [DEV, HELDOUT], ids=["dev", "heldout"])

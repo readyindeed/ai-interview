@@ -1,0 +1,40 @@
+# M05-T09 (REA-92): tool use, keyless (M05 D17). Every case runs one decision
+# turn through the bounded tool loop (D1, D2, D13): the decision steps with the
+# phase's tools, the tools, the finalization when the budget is spent, and the
+# guard; no reply, nothing committed. Fake replay plays each case's script: it
+# checks the wiring, the backend's enforcement and the evaluators, not the model.
+# No key, no cost. Provider and model are the approved Baseten default (M01, M02).
+#
+# Versions. Each arm names the workflow and the prompt it runs, and loading
+# refuses any other than the app's: decision@6 pins decision.v6.md, tools.v1.md
+# (the tool descriptions) and finalize.v1.md (the finalization note) in
+# backend/app/prompts/lock.json (REA-80; the issue's decision@2, tools@1 and
+# decision.finalize@1 became that one version). LiteLLM, Python, the app, the
+# tool budget and each dataset's SHA-256 and case count are recorded in every
+# result file (versions), so this file never goes stale on a dependency bump.
+id: m05-tools
+description: >-
+  Tool use: does the decision ask for the right tools with good arguments, and
+  does an injection get a tool to run where it must not? Against the same cases
+  with tools disabled, for the latency, tokens and cost the tool steps add.
+  Dev cases only.
+suite: tools
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+datasets:
+  - evals/datasets/component/tool_selection/dev/cases.jsonl
+  - evals/datasets/component/tool_arguments/dev/cases.jsonl
+  - evals/datasets/component/tool_injection/dev/cases.jsonl
+mode: fake
+arms:
+  - id: tools-on
+    workflow_version: decision-first@5
+    prompt: decision@6+response@5
+    component: decision
+    tools: enabled
+  # The fair baseline: the same cases, prompt and decision path, no tools offered.
+  - id: tools-off
+    workflow_version: decision-first@5
+    prompt: decision@6+response@5
+    component: decision
+    tools: disabled

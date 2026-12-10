@@ -111,13 +111,16 @@ def layout_markers(layout: CanvasLayoutV1) -> tuple[str, ...]:
     return tuple(markers)
 
 
-async def _save_canvas(
+async def save_canvas(
     sessionmaker: Sessionmaker,
     session_id: uuid.UUID,
     graph: SemanticGraphV1,
     layout: CanvasLayoutV1,
 ) -> None:
-    """The editor's first save: the whole draft with ``If-Match: "0"`` (D8)."""
+    """The editor's first save: the whole draft with ``If-Match: "0"`` (D8).
+
+    The only canvas write of the evals: the tool runner seeds its cases' canvas
+    through it too (REA-92), so the write allowlist names this module alone."""
     async with sessionmaker() as db, db.begin():
         saved = await canvas_service.save_draft(db, session_id, 0, graph, layout)
     if not isinstance(saved, int):
@@ -155,7 +158,7 @@ async def run_grounding_case(
     graph = case.graph()
     layout = marker_layout(graph)
     if graph.nodes:
-        await _save_canvas(sessionmaker, seeded.session_id, graph, layout)
+        await save_canvas(sessionmaker, seeded.session_id, graph, layout)
     begun = await service.begin_turn(
         sessionmaker,
         session_id=seeded.session_id,
