@@ -194,6 +194,10 @@ tests; `tests/fake_openai.py` can serve them as `Reply(body=...)`.
 
 ## Open items
 
+Status after the M05 review (REA-137, 2026-12-11): O1 was decided on REA-70 (the flag is sent only
+where the map verifies it). O2 and O3 are still open; REA-142 measures them in the paid tool eval and
+asks the developers to decide.
+
 Human decisions needed before T06 or T07:
 
 - **O1. D4 and the Baseten parallel flag.**

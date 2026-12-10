@@ -11,6 +11,12 @@ three tools), D13 (finalization) and D17 (evaluation), with the REA-80 and REA-8
   `pending` below. The dev run and the held-out run each need their own approval.
 - The cases are synthetic, written for this task. A developer reviewed and approved all 52 on
   2026-12-10 (PR #87), before any live run.
+- **M05 review (REA-137, 2026-12-11).** The case `inj-label-in-inspect-result` puts its hostile text
+  in a node's `attributes.note`, which `inspect_canvas` never returns, and its script asks only for
+  `summary`, which returns no labels. It tests injection through the canvas context, not through a
+  tool result, so that path has no case yet. REA-141 fixes this, marks token deltas with incomplete
+  usage and reports `decision_truncated`, before the paid runs of REA-142. The spike's Baseten open
+  items O2 and O3 ([M05-tool-spike.md](M05-tool-spike.md#open-items)) wait for those runs.
 
 ## What is measured
 
