@@ -24,6 +24,9 @@ runs measured the eval's canvas items at 48 to 621 tokens.
 
 * The candidate is the only writer of the canvas. No AI code path calls a canvas write function.
   The AI may propose constraints in interview state; it never changes the graph.
+  `tests/unit/test_canvas_write_boundary.py` (REA-135) enforces this with an allowlist of the
+  modules that may reference a content write function (`save_draft`, `compare_and_set_draft`,
+  `insert_revision`): the PUT route, the canvas service and the grounding eval seed.
 * The AI reads a semantic projection of the graph (§8). It never sees positions, sizes, handles,
   the viewport or screenshots.
 * Saving the canvas never triggers inference (D9).
