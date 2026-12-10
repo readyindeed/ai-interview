@@ -56,6 +56,11 @@ call with a strict JSON schema and parses the answer; see its docstring. It
 shares the attempt loop (``_attempts`` and ``_recorded``) with ``stream``, so
 retries, records and pre-call refusals follow one set of rules.
 
+**Decision steps with tools (M05 D4, D14; REA-70).** ``invoke_decision_step``
+is the structured call plus tools, in the same attempt loop; see its docstring.
+``stream`` and ``invoke_structured`` refuse a request that carries tools: the
+response model never receives tools (M05 D2).
+
 **Context fit (D16).** ``check_context_fit`` asks the adapter whether the
 request fits the model window before any call; it raises ``context_too_large``
 when it does not. Callers run it before ``stream``. It stays the last safety
@@ -74,7 +79,14 @@ import functools
 import random
 import time
 import uuid
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Iterable
+from collections.abc import (
+    AsyncGenerator,
+    AsyncIterator,
+    Awaitable,
+    Callable,
+    Iterable,
+    Sequence,
+)
 from contextlib import aclosing
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -94,9 +106,12 @@ from app.llm.contracts import (
     CapabilityStatus,
     ChatMessage,
     Correlation,
+    DecisionStep,
+    DecisionStepResult,
     FinishReason,
     LlmRequest,
     LlmStreamEvent,
+    ModelCapabilities,
     ModelConfig,
     ModelPricing,
     ModelWindow,
@@ -104,9 +119,11 @@ from app.llm.contracts import (
     ProviderChunk,
     StreamEnd,
     StructuredOutput,
+    StructuredResult,
     Task,
     TextDelta,
     TokenCount,
+    ToolDefinition,
     TraceValidationFailure,
     Usage,
     UsageReport,
@@ -315,6 +332,7 @@ class LlmGateway:
         not later when the event loop finalizes the abandoned generator.
         """
         self._check(request)
+        _check_no_tools(request)
         params = self._stream_params(request)
         run = functools.partial(self._stream_attempt, request)
         async with aclosing(self._attempts(request, params, run)) as events:
@@ -344,6 +362,7 @@ class LlmGateway:
           (the provider answered) and that code, which never quotes the output.
         """
         self._check(request)
+        _check_no_tools(request)
         self._check_structured_support(request)
         output = StructuredOutput(name=schema.__name__, json_schema=strict_json_schema(schema))
         params = self._structured_params(request)
@@ -354,6 +373,104 @@ class LlmGateway:
         if len(parsed) != 1:
             raise LlmError("the structured call gave no single answer", code="internal_error")
         return parsed[0]
+
+    async def invoke_decision_step[M: BaseModel](
+        self,
+        request: LlmRequest,
+        schema: type[M],
+        *,
+        tools: Sequence[ToolDefinition] = (),
+        parallel_tool_calls: bool = False,
+    ) -> DecisionStep[M]:
+        """One decision step (M05 D4, D14): ``schema`` and ``tools`` in the same
+        non-streamed call. Returns tool calls or a validated decision.
+
+        * **Before any call.** The session's provider, model and profile (as
+          ``invoke_structured``), task ``decision`` only. Then the model's
+          capabilities (``LlmAdapter.model_capabilities``): structured output
+          always, tools when ``tools`` is not empty. ``unsupported`` raises
+          ``model_capability_missing`` (not retryable, no record); nothing is
+          switched. ``unverified`` is allowed with one warning per step.
+        * **What is sent.** ``tools`` replaces any on the request; none means no
+          ``tools`` parameter (tool-less phases, finalization). The parallel
+          flag (``parallel_tool_calls``, false in D4) is sent with tools only
+          when the model's map verifies it (REA-70 S1): Baseten gets none.
+        * **Retries and records.** The attempt loop of ``invoke_structured``:
+          a retried step is still one step, each attempt one ``llm_calls`` row
+          whose ``params`` hold the tools offered, the flag as sent and the
+          capabilities as checked.
+        * **Reading the answer** (REA-122 order, agreed for REA-70 S2/S4): a
+          refusal is ``decision_refused``; a filter is ``content_policy``. With
+          tools offered, tool calls win: cut off (``length``) they are
+          ``decision_truncated``, a call without id or name is
+          ``decision_invalid``, otherwise the step returns them with raw
+          arguments, and any content only reaches the debug trace. Without
+          tool calls, or when no tools were offered, the content must parse
+          as ``schema`` (M02 rules: ``decision_truncated`` after ``length``,
+          else ``decision_invalid``; no repair call); calls from a step that
+          offered no tools come back as ``ignored_tool_calls``.
+        """
+        self._check(request)
+        if request.task != "decision":
+            raise LlmError(
+                "a decision step must use the decision task", code="internal_error", retryable=False
+            )
+        capabilities = self._adapter.model_capabilities(request.model)
+        self._check_step_capabilities(request, capabilities, tools=bool(tools))
+        send_parallel = bool(tools) and capabilities.supports_parallel_flag == "verified"
+        request = request.model_copy(
+            update={
+                "tools": list(tools),
+                "parallel_tool_calls": parallel_tool_calls if send_parallel else None,
+            }
+        )
+        output = StructuredOutput(name=schema.__name__, json_schema=strict_json_schema(schema))
+        params = self._structured_params(request).model_copy(
+            update={
+                "tools_offered": len(tools),
+                "parallel_tool_calls": request.parallel_tool_calls,
+                "capabilities": capabilities,
+            }
+        )
+        run = functools.partial(self._decision_step_attempt, request, output, schema)
+        async with aclosing(self._attempts(request, params, run)) as results:
+            steps = [result async for result in results]
+        if len(steps) != 1:
+            raise LlmError("the decision step gave no single answer", code="internal_error")
+        return steps[0]
+
+    def _check_step_capabilities(
+        self, request: LlmRequest, capabilities: ModelCapabilities, *, tools: bool
+    ) -> None:
+        needed = ["supports_structured_output"]
+        if tools:
+            needed += ["supports_tools", "supports_parallel_flag"]
+        unverified: list[str] = []
+        for name in needed:
+            status = getattr(capabilities, name)
+            if status == "unsupported" and name != "supports_parallel_flag":
+                # The flag is optional: an unsupported one is simply not sent.
+                logger.warning(
+                    "llm_capability_missing",
+                    capability=name,
+                    provider=request.provider,
+                    model=request.model,
+                )
+                raise LlmError(
+                    "the session's model lacks a capability the decision needs; "
+                    "start a new session with another model",
+                    code="model_capability_missing",
+                    before_call=True,
+                )
+            if status == "unverified":
+                unverified.append(name)
+        if unverified:
+            logger.warning(
+                "llm_capability_unverified",
+                capabilities=unverified,
+                provider=request.provider,
+                model=request.model,
+            )
 
     def _check_structured_support(self, request: LlmRequest) -> None:
         support = self._adapter.structured_output_support(request.model)
@@ -480,9 +597,45 @@ class LlmGateway:
     async def _structured_attempt[M: BaseModel](
         self, request: LlmRequest, output: StructuredOutput, schema: type[M], attempt: _Attempt
     ) -> AsyncGenerator[M]:
+        result = await self._timed(attempt, self._adapter.complete_structured(request, output))
+        _check_answer_end(result)
+        # A complete answer at the limit (``length``) is used: its last token closed it.
+        yield self._parse(result, schema, attempt)
+
+    async def _decision_step_attempt[M: BaseModel](
+        self, request: LlmRequest, output: StructuredOutput, schema: type[M], attempt: _Attempt
+    ) -> AsyncGenerator[DecisionStep[M]]:
+        result: DecisionStepResult = await self._timed(
+            attempt, self._adapter.complete_decision_step(request, output)
+        )
+        _check_answer_end(result)
+        if request.tools and (result.tool_calls or result.invalid_tool_calls):
+            # D4: the tool calls win; the content only went to the debug trace.
+            if result.finish_reason == "length":
+                raise LlmError(
+                    "the model's tool calls were cut off at the output limit",
+                    code="decision_truncated",
+                )
+            if result.invalid_tool_calls:
+                raise LlmError(
+                    "the model asked for a tool call without an id or a name",
+                    code="decision_invalid",
+                )
+            yield DecisionStep(llm_call_id=attempt.call_id, tool_calls=tuple(result.tool_calls))
+            return
+        decision = self._parse(result, schema, attempt)
+        yield DecisionStep(
+            llm_call_id=attempt.call_id,
+            decision=decision,
+            ignored_tool_calls=tuple(result.tool_calls),
+        )
+
+    async def _timed[R: StructuredResult](self, attempt: _Attempt, call: Awaitable[R]) -> R:
+        """One non-streamed adapter call within ``Timeouts.structured_seconds``,
+        noted on the attempt (usage, model, finish reason; the text for a tracer)."""
         try:
             async with asyncio.timeout(self._timeouts.structured_seconds):
-                result = await self._adapter.complete_structured(request, output)
+                result = await call
         except TimeoutError:
             # Not retried automatically (REA-113), as the stream timeouts.
             raise LlmError("the provider did not answer in time", code="provider_timeout") from None
@@ -492,15 +645,16 @@ class LlmGateway:
         attempt.finish_reason = result.finish_reason
         if self._tracer is not None:
             attempt.text_parts.append(result.content)
-        # REA-122: why an answer cannot be used, checked in this order. The
-        # model's output is never quoted in any of them: it may echo the conversation.
-        if result.refused:
-            raise LlmError("the model refused to answer", code="decision_refused")
-        if result.finish_reason == "content_filter":
-            # Even if what came parses: a filter stops the answer at any point.
-            raise LlmError("the provider filtered the answer", code="content_policy")
+        return result
+
+    def _parse[M: BaseModel](
+        self, result: StructuredResult, schema: type[M], attempt: _Attempt
+    ) -> M:
+        """The answer's text as ``schema``; ``decision_truncated`` after ``length``,
+        otherwise ``decision_invalid``. Never quotes the output (it may echo the
+        conversation)."""
         try:
-            parsed = schema.model_validate_json(result.content)
+            return schema.model_validate_json(result.content)
         except ValidationError as exc:
             if self._tracer is not None:
                 # Only for the redacted debug trace: the text quotes the answer.
@@ -517,8 +671,6 @@ class LlmGateway:
             raise LlmError(
                 "the model's structured answer did not match the schema", code="decision_invalid"
             ) from None
-        # A complete answer at the limit (``length``) is used: its last token closed it.
-        yield parsed
 
     async def _with_timeouts(
         self, events: AsyncIterator[AdapterStreamEvent]
@@ -666,6 +818,24 @@ def _validation_summary(exc: ValidationError) -> str:
         location = ".".join(str(part) for part in error["loc"]) or "<root>"
         lines.append(f"{location}: {error['msg']} ({error['type']})")
     return "\n".join(lines)
+
+
+def _check_answer_end(result: StructuredResult) -> None:
+    """REA-122: a refused or filtered answer cannot be used, whatever it holds.
+    Checked first, before tool calls or parsing; the output is never quoted."""
+    if result.refused:
+        raise LlmError("the model refused to answer", code="decision_refused")
+    if result.finish_reason == "content_filter":
+        # Even if what came parses: a filter stops the answer at any point.
+        raise LlmError("the provider filtered the answer", code="content_policy")
+
+
+def _check_no_tools(request: LlmRequest) -> None:
+    """Only ``invoke_decision_step`` offers tools (M05 D2: never the response model)."""
+    if request.tools or request.parallel_tool_calls is not None:
+        raise LlmError(
+            "tools are only offered in a decision step", code="internal_error", retryable=False
+        )
 
 
 def _check_stream_end(end: StreamEnd) -> None:

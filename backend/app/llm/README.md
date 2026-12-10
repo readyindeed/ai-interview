@@ -11,10 +11,10 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 
 | Module | Role | Importable outside `app.llm`? |
 |---|---|---|
-| `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord` | yes |
+| `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord`. Decision steps (M05): `ToolDefinition`, `NormalizedToolCall`, `ModelCapabilities`, `DecisionStep`; `ChatMessage` carries `tool_calls` (assistant) and `tool_call_id` (`tool`) | yes |
 | `errors.py` | `LlmError` with a D10 `code`, `retryable`, `user_action`, `transient`, `retry_after`; the code table `ERROR_TABLE`; `ProviderMismatchError`; `AdapterError` | yes |
-| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `complete_structured(request, output)` and `structured_output_support(model)` (M02 D9), `fits_context(request)` (D16 pre-check; `None` = unknown window), `count_tokens(model, messages)` and `model_window(model)` (M03 D8, D9: local token estimate and `max_input_tokens`/`max_output_tokens`) | yes |
-| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records; `stream(request)` and `invoke_structured(request, schema)` share one attempt loop. `check_context_fit(request)` raises `context_too_large` before any call (D16). `count_input_tokens(model=..., messages=...)` and `model_window(model)` serve the M03 context budget for the session's models only (local, no attempt record). `GatewayFactory` is the type the app builds a gateway per turn attempt with: `(provider, model_config, recorder, tracer)`, where `tracer` is `None` unless debug tracing was on when the attempt started (M03 D11). `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
+| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `complete_structured(request, output)` and `structured_output_support(model)` (M02 D9), `complete_decision_step(request, output)` and `model_capabilities(model)` (M05 D14), `fits_context(request)` (D16 pre-check; `None` = unknown window), `count_tokens(model, messages)` and `model_window(model)` (M03 D8, D9: local token estimate and `max_input_tokens`/`max_output_tokens`) | yes |
+| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records; `stream(request)`, `invoke_structured(request, schema)` and `invoke_decision_step(request, schema, tools=..., parallel_tool_calls=...)` (M05) share one attempt loop. `check_context_fit(request)` raises `context_too_large` before any call (D16). `count_input_tokens(model=..., messages=...)` and `model_window(model)` serve the M03 context budget for the session's models only (local, no attempt record). `GatewayFactory` is the type the app builds a gateway per turn attempt with: `(provider, model_config, recorder, tracer)`, where `tracer` is `None` unless debug tracing was on when the attempt started (M03 D11). `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
 | `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
 | `usage.py` | `estimate_cost(usage, pricing)`: the D13 cost rule (REA-74) | no, used by the gateway |
 | `structured.py` | `strict_json_schema(model)`: a Pydantic model as a strict JSON schema, `$ref` inlined (M02 D9) | no, used by the gateway |
@@ -153,6 +153,63 @@ Usage and cost are unknown, never the local count. In the one REA-36 run these 4
 billed at the full prompt price (a cents-rounded dashboard reading), so the local count would
 overstate them. A loopback guard test fails if a LiteLLM upgrade changes this.
 
+## Decision steps with tools (M05 D4, D14; REA-70)
+
+`gateway.invoke_decision_step(request, schema, tools=[...], parallel_tool_calls=False)` is the
+structured call plus tools: **one** non-streamed call carries both the tools and the strict
+`response_format` (D4). It returns a `DecisionStep`: either `tool_calls` (provider id, name, raw
+argument string) or a `decision` validated against `schema`, never both. The T07 loop calls it once
+per iteration and once more to finalize; parsing the arguments is the T07 executor's job.
+
+1. **Before any call.** The session's provider, model and profile; task `decision` only. Then
+   `adapter.model_capabilities(model)`: three statuses read from LiteLLM's local map (`true` →
+   `verified`, `false` → `unsupported`, missing → `unverified`). LiteLLM's `supports_*` helpers are
+   not used: they turn a missing value into `False`, so "unknown" would look like "unsupported".
+
+   | Capability (map key) | Checked when | `unsupported` | `unverified` |
+   |---|---|---|---|
+   | `supports_structured_output` (`supports_response_schema`) | always | `model_capability_missing` | allowed |
+   | `supports_tools` (`supports_function_calling`) | tools offered | `model_capability_missing` | allowed |
+   | `supports_parallel_flag` (`supports_parallel_function_calling`) | tools offered | flag not sent | allowed, flag not sent |
+
+   `model_capability_missing` is not retryable, writes no `llm_calls` row and logs
+   `llm_capability_missing`. Every `unverified` capability of a step goes into one
+   `llm_capability_unverified` warning. Nothing is switched: no other profile, model or provider.
+2. **What is sent.** `tools` replaces any on the request. An empty list sends no `tools` key
+   (tool-less phases, finalization). Each tool goes out as an OpenAI `function` with `strict: true`.
+   `parallel_tool_calls` is sent only with tools and only where the map **verifies** the flag
+   (REA-70, D4 read literally): `gpt-5.4-mini` gets `false`, the Baseten default model gets nothing
+   (its map has no value; REA-40). If a provider sends several calls anyway, they come back in
+   order. `tool_choice` is never sent: the model decides.
+3. **Retries and records.** The M01 attempt loop, unchanged: a retried step is still one step, each
+   attempt is one `llm_calls` row. Its `params` add `tools_offered`, `parallel_tool_calls` (as sent)
+   and `capabilities` (as checked); other calls' `params` are unchanged. Usage is as the provider
+   reported it, so it includes the tool definitions' tokens (REA-40 measured +306 and +542 input
+   tokens); unknown stays unknown. `DecisionStep.llm_call_id` names the attempt's row (T08's
+   `tool_executions.llm_call_id`).
+4. **Reading the answer.** In this order (REA-122, agreed for REA-70):
+
+   | Answer | Result |
+   |---|---|
+   | refused | `decision_refused` |
+   | `finish_reason = content_filter` | `content_policy` |
+   | tools offered, tool calls, `finish_reason = length` | `decision_truncated` (a cut-off call is never handed on) |
+   | tools offered, a tool call without id or name | `decision_invalid` |
+   | tools offered, tool calls | the calls; any content goes only to the debug trace (D4) |
+   | otherwise | the M02 parse: a decision, else `decision_truncated` after `length`, else `decision_invalid` |
+
+   A step that offered **no** tools must parse as a decision. Tool calls in it come back as
+   `ignored_tool_calls`, so T07 can record them (`tool_budget_exhausted` or
+   `tool_not_allowed_in_phase`, D3/D13). `finish_reason = tool_calls` is reported as such for a
+   decision step; other calls still map it to `other`.
+
+**Tool messages.** A later step sends the model's calls back as an assistant `ChatMessage` with
+`tool_calls`, and each result as a `tool` message with its `tool_call_id`. The adapter writes them in
+the OpenAI wire format; a plain message is still only `role` and `content`. `stream` and
+`invoke_structured` refuse a request that carries tools (D2: the response model never gets any).
+
+Raw arguments, like answer text, never reach a log line or an `llm_calls` row.
+
 ## Usage and model, as the provider reported them (D13)
 
 LiteLLM rewrites the stream: without provider usage it invents a block from a local token count, it
@@ -206,6 +263,14 @@ The fake answers for that provider id (so a normal OpenAI session runs without a
 is `fake`, and every `AttemptRecord` says `adapter = "fake"`. Scripts come from code or from the YAML
 fixtures in `tests/fixtures/llm_streams/`. In fake mode LiteLLM is never imported.
 
+**Scripted decision steps (M05 D14).** `complete_decision_step` plays the same structured list as
+`complete_structured`, so one script mixes decisions and tool steps in turn order. A `FakeStructured`
+with `tool_calls=(NormalizedToolCall(...),)` scripts a tool step (add content for a mixed answer, a
+cut-off `arguments_raw` for malformed arguments, `finish_reason="length"` for a cut-off call); an
+`LlmError` entry scripts a transient or permanent failure. `complete_structured` ignores scripted tool
+calls. `capabilities=` sets what `model_capabilities` answers (all `verified` by default). The YAML
+fixtures cannot script tool calls yet.
+
 Fake mode needs no key: `GET /api/settings/providers` reports `key_required: false`, and the UI
 enables Start without one (REA-86).
 
@@ -224,6 +289,10 @@ moves on to `requirements_clarification` with a slow answer. Turn 3: a long answ
 retry moves on to `capacity_estimation`.
 
 ## Where later milestones plug in
+
+- **M05-T07 (REA-80)** calls `invoke_decision_step` from the turn graph's `decide` and `finalize`
+  nodes and parses `NormalizedToolCall.arguments_raw` in its executor. **M05-T08** stores
+  `DecisionStep.llm_call_id` in `tool_executions`.
 
 - **M01-T06** persists `AttemptRecord`s and adds cost.
 - **M01-T10** adds the Baseten adapter on `litellm_common` (it needs

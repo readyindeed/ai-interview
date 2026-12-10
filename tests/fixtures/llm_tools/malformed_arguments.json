@@ -1,0 +1,39 @@
+{
+  "_comment": "REA-40 hand-built fixture for T06: a non-streamed chat completion in OpenAI's wire format (also Baseten's). No real response, key or interview data.",
+  "id": "chatcmpl-fixture",
+  "object": "chat.completion",
+  "created": 1,
+  "model": "fixture-model",
+  "choices": [
+    {
+      "index": 0,
+      "message": {
+        "role": "assistant",
+        "refusal": null,
+        "content": null,
+        "tool_calls": [
+          {
+            "id": "call_fixture_1",
+            "type": "function",
+            "function": {
+              "name": "estimate_capacity",
+              "arguments": "{\"daily_active_users\":50000000,\"reads_per_user_per_day\":2"
+            }
+          }
+        ]
+      },
+      "finish_reason": "tool_calls"
+    }
+  ],
+  "usage": {
+    "prompt_tokens": 812,
+    "completion_tokens": 30,
+    "total_tokens": 842,
+    "prompt_tokens_details": {
+      "cached_tokens": 0
+    },
+    "completion_tokens_details": {
+      "reasoning_tokens": 0
+    }
+  }
+}

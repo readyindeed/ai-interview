@@ -12,9 +12,11 @@ from typing import Any
 
 from app.llm.adapters.litellm_common import (
     capability_status,
+    complete_decision_step,
     complete_structured,
     count_message_tokens,
     fits_context,
+    model_capabilities,
     model_pricing,
     model_window,
     stream_completion,
@@ -24,7 +26,9 @@ from app.llm.contracts import (
     AdapterStreamEvent,
     CapabilityStatus,
     ChatMessage,
+    DecisionStepResult,
     LlmRequest,
+    ModelCapabilities,
     ModelPricing,
     ModelWindow,
     StructuredOutput,
@@ -72,6 +76,24 @@ class OpenAIAdapter:
         if request.provider != OPENAI_PROVIDER:
             raise ProviderMismatchError(expected=OPENAI_PROVIDER, actual=request.provider)
         return await complete_structured(
+            model=self.litellm_model(request.model),
+            request=request,
+            output=output,
+            api_key=self._require_key(),
+            api_base=OPENAI_API_BASE,
+            options=self.call_options(request),
+        )
+
+    def model_capabilities(self, model: str) -> ModelCapabilities:
+        return model_capabilities(self.litellm_model(model))
+
+    async def complete_decision_step(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> DecisionStepResult:
+        """The M05 decision step (D4): the strict schema plus the request's tools."""
+        if request.provider != OPENAI_PROVIDER:
+            raise ProviderMismatchError(expected=OPENAI_PROVIDER, actual=request.provider)
+        return await complete_decision_step(
             model=self.litellm_model(request.model),
             request=request,
             output=output,

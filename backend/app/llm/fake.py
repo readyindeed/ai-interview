@@ -37,6 +37,16 @@ REA-122) or an ``LlmError``. ``structured_support`` is what
 decision (``DEMO_DECISION_JSON``, synthetic) answers once a book's ``decisions``
 run out, so fake mode can run a decision-first turn without a fixture.
 
+**Decision steps with tools (M05 D14, REA-70).** ``complete_decision_step``
+plays the same structured list as ``complete_structured``, so one script can
+mix plain decisions and tool steps in the order a turn makes them. A
+``FakeStructured`` with ``tool_calls`` scripts a model asking for tools: alone
+(content ``""``, ``finish_reason="tool_calls"``), with content (a mixed
+answer), with malformed ``arguments_raw`` or an unknown tool name. Transient
+errors are ``LlmError`` entries, as for any call. ``complete_structured``
+ignores scripted tool calls: an M02 call offers no tools. ``capabilities`` is
+what ``model_capabilities`` answers, all ``verified`` by default.
+
 **Summary calls (M03 D5, REA-31).** The first turn of a new phase makes a
 structured call with task ``summary``. In book and demo mode (the running app)
 it gets ``DEMO_SUMMARY_JSON``, a valid summary without facts, and takes no
@@ -74,10 +84,13 @@ from pydantic import BaseModel, ConfigDict, Field
 from app.llm.contracts import (
     AdapterStreamEvent,
     ChatMessage,
+    DecisionStepResult,
     FinishReason,
     LlmRequest,
+    ModelCapabilities,
     ModelPricing,
     ModelWindow,
+    NormalizedToolCall,
     ProviderChunk,
     StreamEnd,
     StructuredOutput,
@@ -96,6 +109,12 @@ FAKE_PRICING_SOURCE = "fake-fixture"
 # M03 D8, D9: the fake's model window and token estimate (see the module docstring).
 FAKE_MODEL_WINDOW = ModelWindow(max_input_tokens=128_000, max_output_tokens=16_384)
 FAKE_TOKENS_PER_MESSAGE = 4
+# M05 D14: the fake's model can do everything a decision step needs.
+FAKE_CAPABILITIES = ModelCapabilities(
+    supports_tools="verified",
+    supports_parallel_flag="verified",
+    supports_structured_output="verified",
+)
 
 # The demo answer, split into deltas so the UI sees a stream. Synthetic text.
 DEMO_DELTAS = (
@@ -165,6 +184,8 @@ class FakeStructured:
     # cut-off or filtered answer; ``refused`` an OpenAI strict-mode refusal.
     finish_reason: FinishReason | None = "stop"
     refused: bool = False
+    # M05 D14: tool calls the model asks for (decision steps only).
+    tool_calls: tuple[NormalizedToolCall, ...] = ()
 
     @classmethod
     def of(cls, answer: BaseModel, *, usage: Usage | None = None) -> FakeStructured:
@@ -243,6 +264,7 @@ class FakeLlmAdapter:
         structured: Iterable[StructuredEntry] | None = None,
         structured_support: StructuredSupport = "supported",
         window: ModelWindow = FAKE_MODEL_WINDOW,
+        capabilities: ModelCapabilities = FAKE_CAPABILITIES,
     ) -> None:
         """Plays ``script`` (one entry per call, then ``AdapterError``) or ``book``
         (per session, then the demo answer). Exactly one of the two is given."""
@@ -274,6 +296,7 @@ class FakeLlmAdapter:
         self._next_structured = 0
         self._structured_support: StructuredSupport = structured_support
         self._structured_requests: list[tuple[LlmRequest, StructuredOutput]] = []
+        self._capabilities = capabilities
 
     @property
     def provider(self) -> str:
@@ -290,15 +313,44 @@ class FakeLlmAdapter:
 
     @property
     def structured_requests(self) -> tuple[tuple[LlmRequest, StructuredOutput], ...]:
-        """Every structured call received (request and schema), in order."""
+        """Every structured call and decision step received (request and schema), in order."""
         return tuple(self._structured_requests)
 
     def structured_output_support(self, model: str) -> StructuredSupport:
         return self._structured_support
 
+    def model_capabilities(self, model: str) -> ModelCapabilities:
+        return self._capabilities
+
     async def complete_structured(
         self, request: LlmRequest, output: StructuredOutput
     ) -> StructuredResult:
+        entry = await self._play_structured(request, output)
+        return StructuredResult(
+            content=entry.content,
+            usage=entry.usage,
+            model_reported=entry.model_reported,
+            finish_reason=entry.finish_reason,
+            refused=entry.refused,
+        )
+
+    async def complete_decision_step(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> DecisionStepResult:
+        entry = await self._play_structured(request, output)
+        return DecisionStepResult(
+            content=entry.content,
+            usage=entry.usage,
+            model_reported=entry.model_reported,
+            finish_reason=entry.finish_reason,
+            refused=entry.refused,
+            tool_calls=list(entry.tool_calls),
+        )
+
+    async def _play_structured(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> FakeStructured:
+        """The next structured entry: raised if it is an error, after its pause."""
         self._structured_requests.append((request.model_copy(deep=True), output))
         if request.provider != self._provider:
             raise ProviderMismatchError(expected=self._provider, actual=request.provider)
@@ -323,13 +375,7 @@ class FakeLlmAdapter:
             raise entry
         if entry.pause:
             await asyncio.sleep(entry.pause)
-        return StructuredResult(
-            content=entry.content,
-            usage=entry.usage,
-            model_reported=entry.model_reported,
-            finish_reason=entry.finish_reason,
-            refused=entry.refused,
-        )
+        return entry
 
     def fits_context(self, request: LlmRequest) -> bool | None:
         """Scripted answer to the context check; unknown (``None``) by default."""
@@ -340,8 +386,10 @@ class FakeLlmAdapter:
         return self._pricing
 
     def count_tokens(self, model: str, messages: list[ChatMessage]) -> TokenCount:
-        """A deterministic estimate without LiteLLM: ``ceil(chars / 4)`` + 4 per message."""
-        tokens = sum(-(-len(m.content) // 4) + FAKE_TOKENS_PER_MESSAGE for m in messages)
+        """A deterministic estimate without LiteLLM: ``ceil(chars / 4)`` + 4 per message.
+
+        The characters of a message's tool calls (name and raw arguments) count too."""
+        tokens = sum(-(-_fake_chars(m) // 4) + FAKE_TOKENS_PER_MESSAGE for m in messages)
         return TokenCount(tokens=tokens, estimator="fake", tokenizer_fallback=False)
 
     def model_window(self, model: str) -> ModelWindow:
@@ -375,6 +423,11 @@ class FakeLlmAdapter:
                     yield step
         finally:
             self.closed_streams += 1
+
+
+def _fake_chars(message: ChatMessage) -> int:
+    calls = sum(len(call.name) + len(call.arguments_raw) for call in message.tool_calls)
+    return len(message.content) + calls
 
 
 # --- YAML fixtures --------------------------------------------------------------

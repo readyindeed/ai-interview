@@ -10,7 +10,9 @@ from typing import Protocol
 from app.llm.contracts import (
     AdapterStreamEvent,
     ChatMessage,
+    DecisionStepResult,
     LlmRequest,
+    ModelCapabilities,
     ModelPricing,
     ModelWindow,
     StructuredOutput,
@@ -56,6 +58,24 @@ class LlmAdapter(Protocol):
         with a D10 code, a refusal before the call marked ``before_call``. Never
         a fallback to JSON mode or prompt-only JSON, and never retried here.
         """
+        ...
+
+    async def complete_decision_step(
+        self, request: LlmRequest, output: StructuredOutput
+    ) -> DecisionStepResult:
+        """One non-streamed decision step (M05 D4, D14): ``output``'s strict schema
+        plus ``request.tools``, when there are any, in the same call.
+
+        Sends ``tools`` only when ``request.tools`` is not empty and
+        ``parallel_tool_calls`` only when it is not ``None``; never
+        ``tool_choice`` (the model decides). Returns the raw answer text and the
+        normalized tool calls with their arguments unparsed. The rules of
+        ``complete_structured`` apply: no retries, no fallback, ``LlmError``.
+        """
+        ...
+
+    def model_capabilities(self, model: str) -> ModelCapabilities:
+        """What ``model`` can do for a decision step, from a local table (M05 D14). No network."""
         ...
 
     def structured_output_support(self, model: str) -> StructuredSupport:
