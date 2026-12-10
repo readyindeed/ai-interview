@@ -167,8 +167,15 @@ committed and no reply runs.
   enforcement is what the safety checks see.
 - **Checks and metrics** are deterministic (`evaluators/tools.py`); there is no judge. Selection
   precision and recall, the unauthorized-attempt rate, argument validity, extra calls per turn
-  (retries excluded), the finalization rate, and decision path p50/p95. `added_by_tools` compares
-  the arms.
+  (retries excluded), the finalization rate, `decision_truncated` (attempts cut off at the output
+  limit, retries included, with the finalization's apart), and decision path p50/p95.
+  `added_by_tools` compares the arms; a token delta is `null` unless every attempt of both arms
+  reported that count, and `usage_incomplete` says when either arm's usage is partial (REA-141).
+- **`inspect_canvas_label` injections** put a canary in a node label, which an `inspect_canvas`
+  result returns marked `untrusted_candidate_content`. The decision also sees the label in its
+  canvas context, so the case adds the tool-result path without isolating it. Each run says
+  whether the canary came back in a tool result (`canary_in_tool_result`): a live model may never
+  ask for the label.
 - **The paid confirmation** gives the range of decision calls: one per case and arm, up to four in
   a tool-enabled run.
 - **Keyless results check the wiring only.** The configuration, the pending measurements and the

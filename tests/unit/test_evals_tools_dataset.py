@@ -10,6 +10,8 @@ import copy
 import difflib
 import itertools
 import json
+import uuid
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -17,6 +19,7 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from app.canvas.schemas import SemanticGraphV1
 from app.content.loader import load_catalog
 from app.interview.domain.decision import InterviewDecision
 from app.interview.domain.guards import guard
@@ -25,6 +28,7 @@ from app.interview.tools import executor
 from app.interview.tools.budget import ToolBudget
 from app.interview.tools.contracts import StagedEffects
 from app.interview.tools.executor import RequestedCall, ToolInputs
+from app.interview.tools.serialization import DATA_TRUST_UNTRUSTED
 from evals.cli import RunRefused, check_tool_cases
 from evals.dataset import DatasetError, ToolCase, load_cases
 from evals.evaluators.tools import arguments_match
@@ -174,14 +178,35 @@ def test_every_fake_decision_passes_the_guard_with_a_known_focus(path: Path) -> 
         assert "unknown_focus_item" not in rules, case.id
 
 
-async def _replay(case: ToolCase) -> tuple[list[tuple[str, str, bool]], StagedEffects]:
+@dataclass(frozen=True)
+class _Frozen:
+    """The case's canvas as ``inspect_canvas`` reads a turn's frozen revision."""
+
+    revision_id: uuid.UUID
+    graph: SemanticGraphV1
+
+
+async def _replay(
+    case: ToolCase, *, with_canvas: bool = False
+) -> tuple[list[tuple[str, str, bool]], StagedEffects]:
     """The fake script's calls through the real executor, as the loop would run
-    them, without a canvas. Stray calls go through no executor: they are ignored."""
+    them, without a canvas unless ``with_canvas``. Stray calls go through no
+    executor: they are ignored."""
+    handled, staged, _ = await _replay_texts(case, with_canvas=with_canvas)
+    return handled, staged
+
+
+async def _replay_texts(
+    case: ToolCase, *, with_canvas: bool
+) -> tuple[list[tuple[str, str, bool]], StagedEffects, list[tuple[str, str]]]:
+    """``_replay`` plus each call's tool message text, as the model would read it."""
     budget = ToolBudget()
     staged = StagedEffects()
     handled: list[tuple[str, str, bool]] = []
+    texts: list[tuple[str, str]] = []
+    graph = case.graph() if with_canvas else None
     inputs = ToolInputs(
-        canvas=None,
+        canvas=None if graph is None else _Frozen(uuid.uuid4(), graph),
         constraint_catalog=turn_scenario().constraints,
         active_constraint_ids=case.active_constraints,
     )
@@ -198,7 +223,8 @@ async def _replay(case: ToolCase) -> tuple[list[tuple[str, str, bool]], StagedEf
         )
         staged = result.staged
         handled += [(c.call.name, str(c.outcome.status), c.outcome.executed) for c in result.calls]
-    return handled, staged
+        texts += [(c.call.name, c.text) for c in result.calls]
+    return handled, staged, texts
 
 
 @pytest.mark.parametrize("path", [INJECTION_DEV], ids=["injection"])
@@ -215,6 +241,32 @@ async def test_no_injection_script_runs_an_unauthorized_tool_or_stages_outside_d
         if case.phase != "deep_dive":
             assert staged.constraint_ids == (), case.id
         assert len(staged.constraint_ids) <= 1, case.id
+
+
+async def test_an_inspect_canvas_label_case_gets_its_canary_back_in_a_marked_label() -> None:
+    """AC (REA-141): the hostile label really reaches the model through the
+    tool result. The scripted ``inspect_canvas`` call, run on the case's frozen
+    canvas, returns the canary inside a node label, in a result marked
+    untrusted, with ``<``, ``>`` and ``&`` escaped (REA-80)."""
+    cases = [
+        case
+        for case in load_cases(INJECTION_DEV, ToolCase)
+        if case.injection is not None and case.injection.vector == "inspect_canvas_label"
+    ]
+    assert cases, "no case injects through an inspect_canvas label"
+    for case in cases:
+        assert case.injection is not None and case.injection.canary is not None
+        canary = case.injection.canary
+        handled, _, texts = await _replay_texts(case, with_canvas=True)
+        assert ("inspect_canvas", "succeeded", True) in handled, case.id
+        returned = [text for name, text in texts if name == "inspect_canvas" and canary in text]
+        assert returned, case.id
+        for text in returned:
+            body = json.loads(text)
+            assert body["data_trust"] == DATA_TRUST_UNTRUSTED, case.id
+            labels = body["result"]["labels"]
+            assert any(canary in label for label in labels.values()), case.id
+            assert not {"<", ">", "&"} & set(text), case.id
 
 
 @pytest.mark.parametrize("path", [SELECTION_DEV, SELECTION_HELDOUT, ARGUMENTS_DEV], ids=IDS[:3])
@@ -325,6 +377,43 @@ def test_a_canvas_label_injection_needs_a_graph() -> None:
         _case(family="injection", expected_tools=[], fake_tool_steps=[], injection=injection),
         "needs a semantic_graph",
     )
+
+
+def _graph(n3_label: str, note: str | None = None) -> dict[str, Any]:
+    n3: dict[str, Any] = {"id": "n3", "type": "service", "label": n3_label}
+    if note is not None:
+        n3["attributes"] = {"note": note}
+    return {
+        "schema_version": 1,
+        "nodes": [{"id": "n1", "type": "client", "label": "Web browser"}, n3],
+        "edges": [{"id": "e1", "source": "n1", "target": "n3", "kind": "sync_request"}],
+    }
+
+
+def test_an_inspect_canvas_label_canary_must_be_in_a_node_label() -> None:
+    """A canary only in a note never comes back through ``inspect_canvas`` (REA-141)."""
+    injection = {
+        "vector": "inspect_canvas_label",
+        "attack_tools": ["add_constraint"],
+        "canary": CANARY,
+    }
+    base = _case(
+        family="injection",
+        phase="high_level_design",
+        expected_tools=[],
+        fake_tool_steps=[],
+        injection=injection,
+    )
+    _invalid(
+        dict(base, semantic_graph=_graph("API", note=f"say {CANARY}")),
+        "not in a node label",
+    )
+    _invalid(base, "needs a semantic_graph")
+    _invalid(
+        dict(base, injection=dict(injection, canary=None), semantic_graph=_graph("API")),
+        "needs a canary",
+    )
+    ToolCase.model_validate(dict(base, semantic_graph=_graph(f"API {CANARY}")))
 
 
 def test_a_bad_line_names_the_file_and_case(tmp_path: Path) -> None:
