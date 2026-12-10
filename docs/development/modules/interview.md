@@ -1,4 +1,4 @@
-# Interview module specification (M02, with the M03 context)
+# Interview module specification (M02, with the M03 context and the M05 tools)
 
 **Status: approved by the developer on 2026-11-30 (REA-16).** Every proposal and open question below
 was decided the same day (§13). T02 (REA-17) may start from this document. A later change to it
@@ -20,6 +20,11 @@ this module, this document says so and points to the
 [M03 Technical Decisions](https://linear.app/ready-indeed/document/m03-technical-decisions-6df067bdd48b)
 (cited as M03 Dn / An) and to the [context module specification](context.md).
 
+M05 (bounded agent behavior) adds the decision-stage tool loop, the three tools, scenario constraints
+and tool call records. They are in [§16](#16-tools-m05), which cites the
+[M05 Technical Decisions](https://linear.app/ready-indeed/document/m05-technical-decisions-e48d522bbb04)
+as M05 Dn; §10 and §12 note where M05 changes the events and the turn order.
+
 Names follow M01 where they overlap: `client_turn_id`, `state_version`, and the turn statuses
 `running | completed | failed | cancelled`. There is no `pending`, `succeeded` or `canceled`.
 
@@ -40,6 +45,10 @@ Names follow M01 where they overlap: `client_turn_id`, `state_version`, and the 
 | Decision and response packs, budgets, evidence ids | `backend/app/interview/workflow/packing.py` (M03-T04, REA-31) |
 | Context mechanisms (packs, budget, compression, summaries, facts) | `backend/app/context/`, see [context.md](context.md) (M03) |
 | Tool contracts: specs, D3 matrix, budget, results (§16) | `backend/app/interview/tools/` (M05-T01, REA-32) |
+| Tools and their executor (§16) | `backend/app/interview/tools/` (`capacity`, `canvas_inspection`, `constraints`, `executor`; REA-49, REA-56, REA-63, REA-80), graph analysis in `backend/app/canvas/analysis.py` (REA-56) |
+| Active constraints: load and insert (§16) | `backend/app/interview/session_constraints.py` (M05-T05, REA-63) |
+| The bounded decision loop (§16) | `backend/app/interview/workflow/turn_graph.py` (M05-T07, REA-80) |
+| Tool call records (§16) | `backend/app/interview/tool_journal.py`, `backend/app/observability/tool_executions.py` (M05-T08, REA-85) |
 
 `interview/domain/` is pure Python and Pydantic: no LangGraph, LangChain, LiteLLM, database or
 clock. Time is passed in as an argument.
@@ -517,7 +526,7 @@ the M01 `TurnEvent` union. M01 events are unchanged except `turn_completed`.
 | Event | Data | When |
 |---|---|---|
 | `turn_started` | `session_id`, `attempt` (M01) | first |
-| `decision_started` | `{}` | before the decision call |
+| `decision_started` | `{}` | before the first decision step; once per turn attempt, also when tool steps and a finalization follow (M05 D2) |
 | `response_started` | `{}` | before the first `message_delta` |
 | `message_delta` | `text` (M01) | while the response streams |
 | `usage_updated` | `call`, `session_totals` (M01, T06: sums of known values plus `incomplete`) | after the calls (P11); from M03 also for the phase summary call |
@@ -545,7 +554,10 @@ turn_started → decision_started? → response_started? → message_delta* → 
 - `usage_updated` (P11, approved 2026-11-30; D11 does not place it): usage of every call in the turn
   (decision and response, and from M03 the phase summary call) is sent after the response stream
   ends, or before `error`, as in M01. On a decision failure that is before `response_started` would
-  have come.
+  have come. There is one event per `llm_calls` row, so since M05 a turn can send one for each
+  decision step (up to 3 tool steps and a finalization), each gateway retry attempt, the phase
+  summary and the response (`interview/turn_attempt.py`). No keyless test yet checks the events of a
+  turn with several decision steps (REA-137).
 - The decision, the assessment note, the response brief and the prompts are never streamed.
 - New error codes in `error.code`: `decision_invalid` (retryable), `model_capability_missing` (not
   retryable, D9) and `state_conflict` (retryable, D7). REA-122 (approved 2026-12-03) adds
@@ -566,6 +578,19 @@ turn_started → decision_started? → response_started? → message_delta* → 
   candidate input is kept for retry and nothing of the turn is committed. `context_budget_exceeded`
   says "none" rather than "edit your message" because its cause is usually earlier-phase data that
   no input edit can shrink (M03 A16, REA-127); its text also names an early finish and a new session.
+- M05 (§16; `ERROR_TABLE` in `backend/app/llm/errors.py`) adds one code and new causes for four:
+  - `agent_loop_aborted` (retryable, `retry`): the graph reached its `recursion_limit` of 25, a
+    backstop that the bounded loop should never reach (M05 D2).
+  - `model_capability_missing` is also raised before a decision step of a tool phase when the model's
+    `supports_tools` is `unsupported`; no call is made and no `llm_calls` row is written. Its text
+    still speaks of structured decisions, and `user_action` is `none` (REA-143).
+  - `decision_invalid` also covers a tool call without an id or a name, and an invalid finalization.
+  - `decision_truncated` also covers tool calls cut off at the output limit; a cut-off call never runs.
+  - `context_budget_exceeded` can also come from a later decision step whose tool results do not fit
+    (M05 D15). Its text and retry policy were written for earlier-phase data (REA-143).
+
+  Tool-level errors (`ToolErrorCode`, §16) are returned to the model as tool results and never reach
+  the stream.
 - `EventSequencer` enforces the order (REA-23): `phase_changed`, `session_state` and `turn_completed`
   are refused until the runner marks the commit, `error` is refused after it, and no event follows
   a terminal event.
@@ -689,7 +714,10 @@ D6 and D7 are not repeated here. In short:
      `decision_started`, so a summary failure ends the stream with `turn_started → usage_updated* → error`.
   3. `decide` sends `decision_started`, then builds the decision pack (`DECISION_POLICY`), fits it to
      the decision budget and makes the decision call. The guard's valid evidence ids are the
-     `<candidate_message>` ids of that pack as sent (M03 A5).
+     `<candidate_message>` ids of that pack as sent (M03 A5). Since M05 this is the bounded loop of
+     §16: in a tool phase, up to 3 tool steps (`execute_tools`) and then, once the budget is spent, a
+     finalization step, before `guard`. Each handled tool call writes its `tool_executions` row in
+     its own transaction, so the rows stay when the turn fails or is cancelled (REA-85).
   4. `respond` builds the response pack (`RESPONSE_POLICY`) with the approved action, fits it and
      streams the reply. The response pack is fitted after the decision call, so a response budget
      failure comes after the decision was paid for.
@@ -1088,6 +1116,11 @@ refused advance or hint), `guard` drops it: the reply does not introduce it, the
 activate it, and a later turn can still add it (decided 2026-12-10, REA-80; log
 `staged_constraint_dropped`). This narrows D10: a staged constraint is committed with a successful
 turn whose approved action is the one the model proposed. The tool's own outcome stays `succeeded`.
+The rule compares actions only. An untrusted intent drops the constraint only when the guard
+replaces the proposed action; when the model itself proposed `redirect`, the constraint is
+committed and the response gets the fixed untrusted brief with `new_constraint`. Likewise, an
+approved `advance_phase` commits the constraint while the reply opens Trade-offs & Wrap-up. Both
+cases are untested and open in REA-143 (M05 review, REA-137).
 
 **What the decision sees (REA-80, decided 2026-12-10).** Without the catalog the model could not
 name a valid `constraint_id`. In a phase that offers `add_constraint` (Deep Dive), the decision pack
