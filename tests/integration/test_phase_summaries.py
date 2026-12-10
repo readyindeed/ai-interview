@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.config import Settings
 from app.content.loader import CONTENT_DIR, ScenarioCatalog, load_catalog
 from app.context.summaries import PhaseSummaryRow, transcript_sha256
-from app.interview import service
+from app.interview import phase_summaries, service
 from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase
 from app.interview.models import InterviewSession, Message, PhaseTransition, Turn
 from app.interview.phase_summaries import ensure_phase_summaries
@@ -53,13 +53,22 @@ def catalog() -> ScenarioCatalog:
 
 
 @pytest.fixture(autouse=True)
-def _no_cached_loggers() -> Iterator[None]:
-    """Loggers first used here must not be cached. ``configure_logging`` turns
-    ``cache_logger_on_first_use`` on, and a logger cached now would keep its
-    processor list after another test reconfigures logging, so ``capture_logs``
-    in later tests (the gateway's own) would no longer see it."""
+def _no_cached_loggers(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A fresh ``phase_summaries`` logger, not cached while these tests run.
+
+    ``configure_logging`` turns ``cache_logger_on_first_use`` on. A logger cached
+    then keeps the processor list of that configuration. ``capture_logs`` edits
+    the current list in place, so after another ``configure_logging`` (any later
+    ``create_app``) a logger cached earlier no longer reaches it. An earlier
+    test file can cache the module logger this way (``test_turns_api`` does,
+    REA-140), so the tests that read its events get a fresh one. Caching stays
+    off here so that no logger cached in this file hides later tests' lines.
+    """
     cached = structlog.get_config()["cache_logger_on_first_use"]
     structlog.configure(cache_logger_on_first_use=False)
+    monkeypatch.setattr(
+        phase_summaries, "logger", structlog.stdlib.get_logger(phase_summaries.__name__)
+    )
     yield
     structlog.configure(cache_logger_on_first_use=cached)
 
