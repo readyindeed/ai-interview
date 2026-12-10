@@ -8,6 +8,7 @@ import io
 import json
 import uuid
 from datetime import UTC, datetime
+from decimal import Decimal
 from pathlib import Path
 from typing import Any
 
@@ -26,6 +27,7 @@ from evals.experiment import (
     ExperimentError,
     load_experiment,
 )
+from evals.runners.baseline import CallRecord
 from evals.runners.tools import ToolCallRecord, ToolExecutionRow, ToolRun
 
 FAKE = EXPERIMENTS_DIR / "m05_tools.yaml"
@@ -273,13 +275,88 @@ def test_the_result_records_versions_datasets_and_what_the_tools_add() -> None:
             "input_tokens": None,
             "output_tokens": None,
             "estimated_cost_usd": None,
+            "usage_incomplete": False,
         }
     }
+    assert result["schema_version"] == 2
     json.dumps(result)  # serializable
     out = io.StringIO()
     tool_suite.print_summary(result, out)
     assert "[tools-on] tools enabled" in out.getvalue()
     assert "[tools-on vs baseline]" in out.getvalue()
+
+
+def _llm(attempt: int = 1, **changes: Any) -> CallRecord:
+    values: dict[str, Any] = {
+        "attempt": attempt,
+        "task": "decision",
+        "status": "succeeded",
+        "error_code": None,
+        "adapter": "litellm",
+        "provider": "baseten",
+        "model_requested": "m",
+        "model_reported": "m",
+        "input_tokens": 100,
+        "output_tokens": 10,
+        "cached_input_tokens": None,
+        "reasoning_tokens": None,
+        "total_tokens": 110,
+        "estimated_cost_usd": Decimal("0.001"),
+        "pricing_source": "litellm",
+        "ttft_ms": None,
+        "latency_ms": 5.0,
+        "started_at": datetime.now(UTC),
+    }
+    values.update(changes)
+    return CallRecord(**values)
+
+
+def test_the_summary_prints_truncations_and_marks_incomplete_token_deltas() -> None:
+    """AC (REA-141): the output reports ``decision_truncated`` per arm, retries
+    included, and a token delta over incomplete usage is unknown."""
+    experiment = _experiment()
+    datasets = [(p, load_cases(p, ToolCase)) for p in experiment.dataset_paths]
+    case = datasets[0][1][0]
+    truncated = {"status": "failed", "error_code": "decision_truncated"}
+    on = _run(
+        case,
+        0,
+        offered=(("estimate_capacity",), ("estimate_capacity",)),
+        calls=(_llm(**truncated), _llm(attempt=2, output_tokens=None), _llm()),
+        canary_in_tool_result=True,
+    )
+    off = _run(case, 1, offered=((),), calls=(_llm(),))
+    now = datetime.now(UTC)
+    result = tool_suite.build_tools_result(
+        experiment=experiment,
+        adapter="litellm",
+        catalog=load_catalog(),
+        datasets=datasets,
+        cases=[case],
+        runs=[on, off],
+        started_at=now,
+        finished_at=now,
+    )
+    on_id, off_id = (arm.id for arm in experiment.arms)
+    assert result["arms"][on_id]["decision_truncated"]["attempts"] == 1
+    assert result["arms"][off_id]["decision_truncated"]["attempts"] == 0
+    added = result["added_by_tools"][on_id]
+    assert added["output_tokens"] is None
+    assert added["input_tokens"] == 200
+    assert added["usage_incomplete"] is True
+    (record,) = [c for c in result["cases"] if c["arm"] == on_id]
+    assert record["canary_in_tool_result"] is True
+    out = io.StringIO()
+    tool_suite.print_summary(result, out)
+    text = out.getvalue()
+    assert f"[{on_id}] tools enabled" in text
+    assert (
+        "decision_truncated 1 of 3 decision attempt(s) (rate 0.333), in 1 run(s), 0 failed; "
+        "0 in the finalization; label canary in a tool result in 1 of 1 run(s)"
+    ) in text
+    assert "decision_truncated 0 of 1 decision attempt(s)" in text
+    # Every attempt still reported a cost, so only the output token delta is unknown.
+    assert "input tokens +200, output tokens unknown, cost +$0.002000 (usage incomplete)" in text
 
 
 def test_the_summary_marks_every_unmeasured_metric_pending() -> None:
@@ -290,3 +367,22 @@ def test_the_summary_marks_every_unmeasured_metric_pending() -> None:
         matching = [row for row in rows if row.startswith(f"| {measure}")]
         assert matching, measure
         assert all("pending" in row for row in matching), measure
+
+
+def test_a_negative_delta_prints_with_its_own_sign() -> None:
+    """Tools can save tokens or time; ``+-29`` would be unreadable."""
+    added = {
+        "decision_path_ms_p50": -1.5,
+        "decision_path_ms_p95": 2.0,
+        "input_tokens": -29,
+        "output_tokens": 0,
+        "estimated_cost_usd": -0.001,
+        "usage_incomplete": False,
+    }
+    result = {"cases": [], "arms": {}, "added_by_tools": {"tools-on": added}, "note": None}
+    out = io.StringIO()
+    tool_suite.print_summary(result, out)
+    assert out.getvalue() == (
+        "[tools-on vs baseline] decision path p50 -1.5 ms, p95 +2.0 ms; "
+        "input tokens -29, output tokens +0, cost -$0.001000\n"
+    )

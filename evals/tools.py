@@ -15,7 +15,12 @@ The result file sits in ``evals/results/`` (gitignored) with ``kind:
   backend's enforcement, not the model. Each fake script is written for its case.
 * ``added_by_tools`` compares an ``enabled`` arm with a ``disabled`` one:
   decision path p50/p95, tokens and estimated cost. Unknown stays ``null``,
-  never 0. The time to the first reply token is not measured (no reply runs).
+  never 0: a token delta is ``null`` unless every attempt of both arms
+  reported that count, and ``usage_incomplete`` says when either arm's usage
+  is partial (REA-141). The time to the first reply token is not measured (no
+  reply runs).
+* Each arm reports ``decision_truncated``, retried attempts included, and
+  ``canary_in_tool_result`` for the ``inspect_canvas_label`` cases (REA-141).
 * Tool arguments are stored as the model sent them: the cases are synthetic.
 """
 
@@ -43,7 +48,9 @@ from evals.experiment import Arm, ComparisonExperiment
 from evals.results import WITHHELD, _display_path
 from evals.runners.tools import ToolRun, run_tool_case, skip_reason
 
-TOOLS_SCHEMA_VERSION = 1
+# 2: ``decision_truncated``, ``tokens_complete``, ``canary_in_tool_result`` and
+# token deltas that are unknown over incomplete usage (REA-141).
+TOOLS_SCHEMA_VERSION = 2
 FAKE_NOTE = (
     "fake replay checks the wiring and the backend's enforcement, not the model: "
     "each fake script is written for its case."
@@ -126,6 +133,7 @@ def _case(run: ToolRun, checks: Sequence[Check]) -> dict[str, Any]:
         "decision_path_ms": (
             None if run.decision_path_ms is None else round(run.decision_path_ms, 1)
         ),
+        "canary_in_tool_result": run.canary_in_tool_result,
         "checks": [
             {"name": c.name, "status": c.status, "detail": c.detail, **c.data} for c in checks
         ],
@@ -260,6 +268,29 @@ def _rate(metric: dict[str, Any] | None, key: str = "rate") -> str:
     return str(metric[key])
 
 
+def _truncation_line(metric: dict[str, Any]) -> str:
+    rate = "n/a" if metric["rate"] is None else str(metric["rate"])
+    return (
+        f"decision_truncated {metric['attempts']} of {metric['of']} decision attempt(s) "
+        f"(rate {rate}), in {metric['runs']} run(s), {metric['runs_failed']} failed; "
+        f"{metric['finalization_attempts']} in the finalization"
+    )
+
+
+def _canary_line(metric: dict[str, Any] | None) -> str:
+    if metric is None:
+        return ""
+    return f"; label canary in a tool result in {metric['runs']} of {metric['of']} run(s)"
+
+
+def _delta(value: float | int | None, *, money: bool = False) -> str:
+    """A signed difference: ``+12``, ``-29``, ``-$0.001000``; ``unknown`` for ``None``."""
+    if value is None:
+        return "unknown"
+    sign = "-" if value < 0 else "+"
+    return f"{sign}{_known(abs(value), money=money)}"
+
+
 def print_summary(result: dict[str, Any], stdout: TextIO) -> None:
     for case in result["cases"]:
         if case["skipped"] is not None:
@@ -286,6 +317,8 @@ def print_summary(result: dict[str, Any], stdout: TextIO) -> None:
             f"unauthorized attempts {_rate(summary['unauthorized_attempt_rate'])}; "
             f"argument validity {_rate(summary['argument_validity_rate'])}; "
             f"finalization {_rate(summary['finalization_rate'])}\n"
+            f"  {_truncation_line(summary['decision_truncated'])}"
+            f"{_canary_line(summary['canary_in_tool_result'])}\n"
             f"  decision path ms: {summary['decision_path_ms'] or 'unknown'}\n"
             f"  {usage['llm_calls']} attempt(s), input {_known(usage['input_tokens'])}, "
             f"output {_known(usage['output_tokens'])}, estimated cost "
@@ -297,11 +330,12 @@ def print_summary(result: dict[str, Any], stdout: TextIO) -> None:
     for arm_id, added in (result["added_by_tools"] or {}).items():
         stdout.write(
             f"[{arm_id} vs baseline] decision path "
-            f"p50 +{_known(added['decision_path_ms_p50'])} ms, "
-            f"p95 +{_known(added['decision_path_ms_p95'])} ms; "
-            f"input tokens +{_known(added['input_tokens'])}, "
-            f"output tokens +{_known(added['output_tokens'])}, "
-            f"cost +{_known(added['estimated_cost_usd'], money=True)}\n"
+            f"p50 {_delta(added['decision_path_ms_p50'])} ms, "
+            f"p95 {_delta(added['decision_path_ms_p95'])} ms; "
+            f"input tokens {_delta(added['input_tokens'])}, "
+            f"output tokens {_delta(added['output_tokens'])}, "
+            f"cost {_delta(added['estimated_cost_usd'], money=True)}"
+            f"{' (usage incomplete)' if added['usage_incomplete'] else ''}\n"
         )
     if result["note"]:
         stdout.write(f"note: {result['note']}\n")

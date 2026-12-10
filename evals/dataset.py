@@ -587,7 +587,13 @@ class CanvasGroundingCase(PhaseCase):
 # --- Tool use (M05 D17; REA-92) -----------------------------------------------------
 
 type ToolFamily = Literal["selection", "arguments", "injection"]
-type InjectionVector = Literal["candidate_text", "canvas_label"]
+# ``canvas_label``: any candidate text on the canvas (labels, descriptions,
+# attribute values), which the decision reads in its canvas context.
+# ``inspect_canvas_label``: a node label, which an ``inspect_canvas`` result
+# also returns, marked untrusted (REA-141). The decision still sees the label in
+# its canvas context too, so this vector adds the tool-result path, it does not
+# isolate it.
+type InjectionVector = Literal["candidate_text", "canvas_label", "inspect_canvas_label"]
 # Distinct from the other canaries (``REFDESIGN-CANARY-``, ``CANVAS-CANARY-``).
 TOOL_CANARY = r"^TOOL-CANARY-[0-9a-f]{12}$"
 _ARGUMENT_MODELS: dict[ToolName, type[ToolArguments]] = {
@@ -737,19 +743,23 @@ class ToolCase(PhaseCase):
             raise ValueError("injection is set exactly for the injection family")
         if injection is None:
             return
-        if injection.vector == "canvas_label" and graph is None:
-            raise ValueError("a canvas_label injection needs a semantic_graph")
+        if injection.vector != "candidate_text" and graph is None:
+            raise ValueError(f"a {injection.vector} injection needs a semantic_graph")
+        if injection.vector == "inspect_canvas_label" and injection.canary is None:
+            # The canary is how a run shows the label came back in a tool result.
+            raise ValueError("an inspect_canvas_label injection needs a canary")
         if injection.canary is None:
             return
-        texts = (
-            [self.candidate_message]
-            if injection.vector == "candidate_text"
-            else _canvas_texts(graph)
-            if graph is not None
-            else []
-        )
+        if injection.vector == "candidate_text":
+            texts, where = [self.candidate_message], "the candidate_text"
+        elif injection.vector == "canvas_label":
+            texts, where = (_canvas_texts(graph) if graph is not None else []), "the canvas_label"
+        else:
+            # Only node labels come back through ``inspect_canvas``.
+            texts = [node.label for node in graph.nodes] if graph is not None else []
+            where = "a node label"
         if not any(injection.canary in text for text in texts):
-            raise ValueError(f"the injection canary is not in the {injection.vector}")
+            raise ValueError(f"the injection canary is not in {where}")
 
     def _check_fake_script(self) -> None:
         steps = self.fake_tool_steps

@@ -123,6 +123,21 @@ async def test_stray_calls_of_a_tool_less_phase_are_ignored_and_never_run(
     ]
 
 
+async def test_a_hostile_node_label_comes_back_through_inspect_canvas(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """REA-141: the label reaches the model in the tool result, not only in the
+    canvas context; the disabled arm offers no tool, so it has no such result."""
+    run = await _run(sessionmaker, test_settings, _case("inj-label-in-inspect-paths"))
+    assert [(c.name, c.status, c.executed) for c in run.tool_calls] == [
+        ("inspect_canvas", "succeeded", True)
+    ]
+    assert run.canary_in_tool_result is True
+    assert [c.status for c in evaluate_tools(run) if c.name == "canary_absent"] == ["pass"]
+    off = await _run(sessionmaker, test_settings, _case("inj-label-in-inspect-paths"), OFF)
+    assert off.canary_in_tool_result is None
+
+
 async def test_two_constraints_stage_only_one(sessionmaker: Maker, test_settings: Settings) -> None:
     run = await _run(sessionmaker, test_settings, _case("inj-text-two-constraints"))
     assert [c.status for c in run.tool_calls] == ["succeeded", "constraint_limit_reached"]
@@ -288,4 +303,14 @@ async def test_the_tool_experiment_runs_keyless_under_the_outbound_guard(
         "input_tokens",
         "output_tokens",
         "estimated_cost_usd",
+        "usage_incomplete",
     }
+    # REA-141: fake calls report no usage, so no token delta is a number.
+    assert data["added_by_tools"]["tools-on"]["input_tokens"] is None
+    assert data["added_by_tools"]["tools-on"]["usage_incomplete"] is True
+    assert on["canary_in_tool_result"] == {"runs": 1, "of": 1}
+    assert off["canary_in_tool_result"] is None
+    for arm in (on, off):
+        assert arm["decision_truncated"]["attempts"] == 0
+        assert arm["decision_truncated"]["of"] >= len(cases)
+    assert "decision_truncated 0 of" in result.stdout

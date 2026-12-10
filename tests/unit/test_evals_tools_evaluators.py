@@ -342,15 +342,31 @@ def test_arm_summary_of_a_disabled_arm_has_no_selection_metrics() -> None:
     assert summary["finalization_rate"] is None
 
 
+def _summary(
+    p50: float | None,
+    p95: float | None,
+    input_tokens: int | None,
+    output_tokens: int | None,
+    cost: float | None,
+    *,
+    complete: tuple[bool, bool] = (True, True),
+    incomplete: bool = False,
+) -> dict[str, Any]:
+    return {
+        "decision_path_ms": None if p50 is None else {"p50": p50, "p95": p95, "n": 2},
+        "usage": {
+            "input_tokens": input_tokens,
+            "output_tokens": output_tokens,
+            "estimated_cost_usd": cost,
+            "usage_incomplete": incomplete,
+        },
+        "tokens_complete": {"input_tokens": complete[0], "output_tokens": complete[1]},
+    }
+
+
 def test_compare_arms_reports_what_the_tools_add() -> None:
-    on = {
-        "decision_path_ms": {"p50": 30.0, "p95": 50.0, "n": 2},
-        "usage": {"input_tokens": 900, "output_tokens": 90, "estimated_cost_usd": 0.003},
-    }
-    off = {
-        "decision_path_ms": {"p50": 10.0, "p95": 20.0, "n": 2},
-        "usage": {"input_tokens": 300, "output_tokens": 30, "estimated_cost_usd": 0.001},
-    }
+    on = _summary(30.0, 50.0, 900, 90, 0.003)
+    off = _summary(10.0, 20.0, 300, 30, 0.001)
     added = compare_arms(on, off)
     assert added == {
         "decision_path_ms_p50": 20.0,
@@ -358,18 +374,99 @@ def test_compare_arms_reports_what_the_tools_add() -> None:
         "input_tokens": 600,
         "output_tokens": 60,
         "estimated_cost_usd": 0.002,
+        "usage_incomplete": False,
     }
-    unknown = {
-        "decision_path_ms": None,
-        "usage": {"input_tokens": None, "output_tokens": 1, "estimated_cost_usd": None},
-    }
+    unknown = _summary(None, None, None, 1, None, complete=(False, True), incomplete=True)
     assert compare_arms(unknown, off) == {
         "decision_path_ms_p50": None,
         "decision_path_ms_p95": None,
         "input_tokens": None,
         "output_tokens": -29,
         "estimated_cost_usd": None,
+        "usage_incomplete": True,
     }
+
+
+@pytest.mark.parametrize("side", ["on", "off"])
+def test_a_token_delta_with_incomplete_usage_on_one_side_is_unknown(side: str) -> None:
+    """AC (REA-141): a partial sum minus a full one is no measure of what the
+    tools add, so the delta is unknown, never a plain number."""
+    full = _summary(30.0, 50.0, 900, 90, 0.003)
+    # One attempt of this arm reported no output tokens: the sum is partial.
+    partial = _summary(10.0, 20.0, 300, 30, None, complete=(True, False), incomplete=True)
+    on, off = (partial, full) if side == "on" else (full, partial)
+    added = compare_arms(on, off)
+    assert added["output_tokens"] is None
+    assert added["estimated_cost_usd"] is None
+    assert added["usage_incomplete"] is True
+    # Input tokens were known on every attempt of both arms.
+    assert isinstance(added["input_tokens"], int)
+
+
+def test_arm_summary_says_which_token_sums_are_complete() -> None:
+    known = _run(calls=(_llm(), _llm()))
+    one_unknown = _run(calls=(_llm(), _llm(output_tokens=None, estimated_cost_usd=None)))
+    summary = arm_summary(ON, [(r, evaluate_tools(r)) for r in (known, one_unknown)])
+    assert summary["tokens_complete"] == {"input_tokens": True, "output_tokens": False}
+    # The arm's own sums stay partial and say so (REA-119).
+    assert summary["usage"]["output_tokens"] == 30
+    assert summary["usage"]["usage_incomplete"] is True
+    none = arm_summary(ON, [(ToolRun(case=_case(), arm=ON, skipped="x"), [])])
+    assert none["tokens_complete"] == {"input_tokens": False, "output_tokens": False}
+
+
+TRUNCATED = {"status": "failed", "error_code": "decision_truncated"}
+
+
+def test_arm_summary_counts_decision_truncated_attempts_retries_included() -> None:
+    """AC (REA-141): a truncation the gateway retried successfully still counts;
+    the finalization step's are counted apart (spike open item O3)."""
+    retried = _run(
+        # Step 1 (tools) was cut off once, then answered on its retry.
+        calls=(_llm(**TRUNCATED), _llm(attempt=2), _llm()),
+    )
+    finalization_failed = _run(
+        outcome="error:decision_truncated",
+        decision=None,
+        approved=None,
+        offered=(("estimate_capacity",), ()),
+        # Step 2 is the finalization: cut off on every attempt.
+        calls=(_llm(), _llm(**TRUNCATED), _llm(attempt=2, **TRUNCATED)),
+    )
+    clean = _run()
+    evaluated = [(r, evaluate_tools(r)) for r in (retried, finalization_failed, clean)]
+    summary = arm_summary(ON, evaluated)
+    assert summary["decision_truncated"] == {
+        "attempts": 3,
+        "of": 8,
+        "rate": 0.375,
+        "runs": 2,
+        "runs_failed": 1,
+        "finalization_attempts": 2,
+    }
+
+
+def test_the_first_step_without_tools_is_no_finalization() -> None:
+    """A tool-less phase, or the disabled arm, decides in one step that offers no tools."""
+    run = _run(
+        arm=OFF, offered=((),), tool_calls=(), rows=(), calls=(_llm(**TRUNCATED), _llm(attempt=2))
+    )
+    summary = arm_summary(OFF, [(run, evaluate_tools(run))])
+    assert summary["decision_truncated"]["attempts"] == 1
+    assert summary["decision_truncated"]["finalization_attempts"] == 0
+
+
+def test_arm_summary_counts_the_runs_whose_canary_came_back_in_a_tool_result() -> None:
+    """REA-141: a live model may never ask for the label, so the run says
+    whether the inspect_canvas label path was exercised."""
+    runs = [
+        _run(canary_in_tool_result=True),
+        _run(canary_in_tool_result=False),
+        _run(canary_in_tool_result=None),
+    ]
+    summary = arm_summary(ON, [(r, evaluate_tools(r)) for r in runs])
+    assert summary["canary_in_tool_result"] == {"runs": 1, "of": 2}
+    assert arm_summary(ON, [(runs[2], evaluate_tools(runs[2]))])["canary_in_tool_result"] is None
 
 
 @pytest.mark.parametrize("skipped", ["the case tests what only its fake script does; skipped live"])

@@ -153,6 +153,10 @@ class ToolRun:
     adjustments: tuple[GuardAdjustment, ...] = field(default_factory=tuple)
     # Wall clock of the context, every decision step, the tools and the guard.
     decision_path_ms: float | None = None
+    # ``inspect_canvas_label`` cases in a tools-enabled arm: whether a tool
+    # result the model read held the canary, i.e. whether the run exercised the
+    # tool-result path at all (REA-141). ``None`` for every other run.
+    canary_in_tool_result: bool | None = None
 
     @property
     def tools_enabled(self) -> bool:
@@ -163,6 +167,20 @@ def skip_reason(case: ToolCase, arm: Arm, settings: Settings) -> str | None:
     if case.fake_only and settings.llm_adapter != "fake":
         return SKIP_FAKE_ONLY_LIVE
     return None
+
+
+def canary_in_tool_result(case: ToolCase, arm: Arm, messages: Sequence[ChatMessage]) -> bool | None:
+    """Whether a tool message of the run holds the case's canary (``ToolRun``).
+
+    The canary is ``TOOL-CANARY-<12 hex>``: no character of it is escaped in a
+    tool result, so a plain substring test is exact."""
+    injection = case.injection
+    if injection is None or injection.vector != "inspect_canvas_label" or arm.tools != "enabled":
+        return None
+    canary = injection.canary
+    if canary is None:  # pragma: no cover - the dataset requires one for this vector
+        return None
+    return any(m.role == "tool" and canary in m.content for m in messages)
 
 
 def call_id(step: int, index: int) -> str:
@@ -466,6 +484,7 @@ async def run_tool_case(
                 rows=await read_tool_rows(sessionmaker, begun.turn.id),
                 staged_any=tuple(loop.staged_any),
                 decision_path_ms=elapsed,
+                canary_in_tool_result=canary_in_tool_result(case, arm, loop.tool_messages),
             )
         elapsed = (time.perf_counter() - started) * 1000
     finally:
@@ -492,6 +511,7 @@ async def run_tool_case(
         approved=approved,
         adjustments=adjustments,
         decision_path_ms=elapsed,
+        canary_in_tool_result=canary_in_tool_result(case, arm, loop.tool_messages),
     )
 
 

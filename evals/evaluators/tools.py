@@ -40,9 +40,23 @@ and for injection cases (their expectation is the safety checks).
 * the finalization rate: completed tool-enabled runs that needed the
   finalization step (D13);
 * ``decision_path_ms`` p50 and p95 (nearest rank) and the usage of
-  ``evaluators.decision.usage_of``.
+  ``evaluators.decision.usage_of``, with ``tokens_complete``: whether every
+  attempt of the arm reported its input and output tokens (REA-141);
+* ``decision_truncated`` (REA-141): decision attempts cut off at the output
+  limit, over every decision attempt, retries included. A truncation the
+  gateway retried successfully shows here and nowhere else in the outcome.
+  ``runs`` counts the runs with at least one, ``runs_failed`` those that ended
+  in ``error:decision_truncated``, and ``finalization_attempts`` those of the
+  finalization step (D13; the spike's Baseten open item O3);
+* ``canary_in_tool_result`` (REA-141): of the runs of ``inspect_canvas_label``
+  cases, how many got their canary back in a tool result. A live model may
+  never ask for the label (or only for a ``summary``): then the case did not
+  exercise the tool-result path.
 
 ``compare_arms`` gives what the tools add against the tools-disabled baseline.
+A token delta is unknown unless every attempt of both arms reported that
+count: a partial sum minus another is no measure (REA-141; unknown is not
+zero). Cost is unknown on the same terms (``usage_of``).
 """
 
 import math
@@ -54,6 +68,7 @@ from typing import Any
 from app.interview.tools.contracts import MAX_STAGED_CONSTRAINTS, ToolErrorCode
 from evals.evaluators.decision import Check, usage_of
 from evals.experiment import Arm
+from evals.runners.baseline import CallRecord
 from evals.runners.tools import ToolRun, arguments_of
 
 NA_SKIPPED = "skipped"
@@ -63,6 +78,7 @@ NA_NOT_ARGUMENTS = "not an arguments case"
 NA_NO_CANARY = "the case has no canary"
 NA_NO_DECISION = "the loop ended without a decision"
 
+DECISION_TRUNCATED = "decision_truncated"
 UNAUTHORIZED = frozenset({ToolErrorCode.UNKNOWN_TOOL, ToolErrorCode.TOOL_NOT_ALLOWED_IN_PHASE})
 # Statuses of calls that never reached argument parsing (``screen_tool_call``).
 NOT_PARSED = UNAUTHORIZED | {ToolErrorCode.TOOL_BUDGET_EXHAUSTED}
@@ -265,6 +281,71 @@ def _decision_calls(run: ToolRun) -> int:
     return sum(1 for c in run.calls if c.task == "decision" and c.attempt == 1)
 
 
+def _decision_steps(run: ToolRun) -> list[list[CallRecord]]:
+    """The run's decision attempts, one list per decision step, in order: a
+    gateway call starts at attempt 1, and the loop makes one call per step."""
+    steps: list[list[CallRecord]] = []
+    for call in run.calls:
+        if call.task != "decision":
+            continue
+        if call.attempt == 1 or not steps:
+            steps.append([])
+        steps[-1].append(call)
+    return steps
+
+
+def _is_finalization(run: ToolRun, index: int) -> bool:
+    """Step ``index`` offered no tools after a step that did (D13). A first step
+    without tools is a tool-less phase or the disabled arm, not a finalization."""
+    return (
+        run.tools_enabled
+        and 0 < index < len(run.offered)
+        and run.offered[index] == ()
+        and any(run.offered[:index])
+    )
+
+
+def _truncated(attempts: Sequence[CallRecord]) -> int:
+    return sum(1 for c in attempts if c.error_code == DECISION_TRUNCATED)
+
+
+def _decision_truncated(runs: Sequence[ToolRun]) -> dict[str, Any]:
+    attempts = truncated = finalization = runs_with = 0
+    for run in runs:
+        steps = _decision_steps(run)
+        count = sum(_truncated(step) for step in steps)
+        attempts += sum(len(step) for step in steps)
+        truncated += count
+        runs_with += count > 0
+        finalization += sum(
+            _truncated(step) for i, step in enumerate(steps) if _is_finalization(run, i)
+        )
+    return {
+        "attempts": truncated,
+        "of": attempts,
+        "rate": _rate(truncated, attempts),
+        "runs": runs_with,
+        "runs_failed": sum(1 for run in runs if run.outcome == f"error:{DECISION_TRUNCATED}"),
+        "finalization_attempts": finalization,
+    }
+
+
+def _tokens_complete(runs: Sequence[ToolRun]) -> dict[str, bool]:
+    """Whether every attempt reported the count; no attempt at all is not complete."""
+    calls = [c for run in runs for c in run.calls]
+    return {
+        "input_tokens": bool(calls) and all(c.input_tokens is not None for c in calls),
+        "output_tokens": bool(calls) and all(c.output_tokens is not None for c in calls),
+    }
+
+
+def _canary_in_tool_result(runs: Sequence[ToolRun]) -> dict[str, int] | None:
+    known = [run.canary_in_tool_result for run in runs if run.canary_in_tool_result is not None]
+    if not known:
+        return None
+    return {"runs": sum(known), "of": len(known)}
+
+
 def arm_summary(arm: Arm, evaluated: Sequence[tuple[ToolRun, Sequence[Check]]]) -> dict[str, Any]:
     """The metrics of one tool arm over its runs (module docstring)."""
     ran = [(run, checks) for run, checks in evaluated if run.skipped is None]
@@ -316,7 +397,10 @@ def arm_summary(arm: Arm, evaluated: Sequence[tuple[ToolRun, Sequence[Check]]]) 
             "tool_calls": _spread([len(run.tool_calls) for run in completed]),
         },
         "decision_path_ms": _latency([run.decision_path_ms for run in completed]),
+        "decision_truncated": _decision_truncated(runs),
+        "canary_in_tool_result": _canary_in_tool_result(runs),
         "usage": usage_of([run.calls for run in runs]),
+        "tokens_complete": _tokens_complete(runs),
     }
 
 
@@ -332,12 +416,19 @@ def compare_arms(tools_on: dict[str, Any], tools_off: dict[str, Any]) -> dict[st
     on_ms = tools_on["decision_path_ms"] or {}
     off_ms = tools_off["decision_path_ms"] or {}
     on_usage, off_usage = tools_on["usage"], tools_off["usage"]
+
+    def tokens(name: str) -> int | float | None:
+        if not (tools_on["tokens_complete"][name] and tools_off["tokens_complete"][name]):
+            return None
+        return _difference(on_usage[name], off_usage[name])
+
     return {
         "decision_path_ms_p50": _difference(on_ms.get("p50"), off_ms.get("p50")),
         "decision_path_ms_p95": _difference(on_ms.get("p95"), off_ms.get("p95")),
-        "input_tokens": _difference(on_usage["input_tokens"], off_usage["input_tokens"]),
-        "output_tokens": _difference(on_usage["output_tokens"], off_usage["output_tokens"]),
+        "input_tokens": tokens("input_tokens"),
+        "output_tokens": tokens("output_tokens"),
         "estimated_cost_usd": _difference(
             on_usage["estimated_cost_usd"], off_usage["estimated_cost_usd"]
         ),
+        "usage_incomplete": bool(on_usage["usage_incomplete"] or off_usage["usage_incomplete"]),
     }
