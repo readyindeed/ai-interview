@@ -9,8 +9,8 @@ three tools), D13 (finalization) and D17 (evaluation), with the REA-80 and REA-8
   (`m05_tools.yaml`). There is no judge: D17 needs none for M05.
 - **No paid run yet.** Every quality, latency, token and cost measurement of a real model is
   `pending` below. The dev run and the held-out run each need their own approval.
-- The cases are synthetic, written for this task. They are **not yet reviewed** by a developer; that
-  review is part of this task's PR.
+- The cases are synthetic, written for this task. A developer reviewed and approved all 52 on
+  2026-12-10 (PR #87), before any live run.
 
 ## What is measured
 
@@ -211,7 +211,6 @@ None from a model yet. From building the eval:
 
 ## Open points
 
-- The cases need a developer review before admission (PR checklist).
 - A brief that contradicts a later tool result needs a judge; not covered in M05.
 - The paid dev run and the held-out run each need approval naming provider, model and dataset.
   REA-136's paid re-judge can be asked for in the same review.
