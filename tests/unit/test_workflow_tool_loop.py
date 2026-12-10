@@ -148,6 +148,41 @@ async def test_add_constraint_stages_the_constraint_for_the_commit() -> None:
     assert any(outage.candidate_text in m.content for m in response.messages)
 
 
+@pytest.mark.parametrize(
+    ("fields", "rule"),
+    [
+        # Step C rule 4: the guard turns the proposal into a redirect.
+        ({"intent": "finish_request"}, "finish_request"),
+        # Step C rule 3: an untrusted intent never keeps its action.
+        ({"intent": "off_topic"}, "untrusted_intent"),
+        # Step C rule 6: advance refused while required items are unmet.
+        ({"proposed_action": "advance_phase"}, "advance_not_allowed"),
+    ],
+)
+async def test_a_constraint_is_dropped_when_the_guard_changes_the_action(
+    fields: dict[str, Any], rule: str
+) -> None:
+    """REA-80, decided 2026-12-10: the constraint was staged for the action the
+    model proposed. When the guard changes that action, the reply must not
+    introduce it and the commit must not activate it."""
+    call = NormalizedToolCall(
+        id="c1", name="add_constraint", arguments_raw='{"constraint_id": "regional-outage"}'
+    )
+    fake = adapter(tool_step(call), FakeStructured.of(decision(**fields)))
+    h = harness(fake, "deep_dive")
+    await h.run()
+
+    assert h.outcome.decided is not None
+    assert rule in [a.rule for a in h.outcome.decided.adjustments]
+    assert h.staged_committed == [StagedEffects()]
+    outage = context(phase="deep_dive").scenario.constraint("regional-outage")
+    assert outage is not None
+    (response,) = fake.requests
+    assert not any(outage.candidate_text in m.content for m in response.messages)
+    # The tool still ran and its outcome stays as it happened.
+    assert [o.status for o in h.outcome.tool_calls] == ["succeeded"]
+
+
 # --- Bounds ---------------------------------------------------------------------------------
 
 

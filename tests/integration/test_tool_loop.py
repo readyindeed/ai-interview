@@ -175,6 +175,26 @@ async def test_the_response_call_never_receives_tools(
     assert not any(m.role == "tool" or m.tool_calls for m in response.messages)
 
 
+async def test_a_constraint_staged_for_a_changed_action_is_never_committed(
+    sessionmaker: Maker, test_settings: Settings, spies: list[ToolName]
+) -> None:
+    """REA-80, decided 2026-12-10: the guard turns a finish request into a
+    redirect, so the constraint staged with it is dropped. The next turn can
+    still add it."""
+    finish = FakeStructured.of(decision(intent="finish_request"), usage=USAGE)
+    used = adapter(tool_step(tool_call(1, "add_constraint", STAGE_OUTAGE)), finish)
+    async with serve(app_for(test_settings, Adapters([used]))) as client:
+        session_id = await _session(client, sessionmaker, "deep_dive")
+        events = parse_sse((await post_turn(client, session_id, "Let's stop here.")).text)
+
+    assert events[-1].event == "turn_completed"
+    assert spies == [ToolName.ADD_CONSTRAINT]
+    (response,) = used.requests
+    assert not any(OUTAGE.candidate_text in m.content for m in response.messages)
+    assert await constraint_rows(sessionmaker, session_id) == []
+    assert (await only_turn(sessionmaker, session_id)).status == "completed"
+
+
 # --- Unauthorized calls ----------------------------------------------------------------------
 
 

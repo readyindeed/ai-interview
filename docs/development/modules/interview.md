@@ -1082,9 +1082,12 @@ D6 codes), `iteration` 1–4, `sequence` and `turn_attempt` ≥ 1, `duration_ms`
 `llm_call_id` included. Indexes: primary keys and the unique constraint only.
 
 **Staging in the live graph (REA-80).** `execute_tools` stages the constraint when
-`add_constraint` succeeds. When the guard then changes the action (for example to `redirect`), the
-staged constraint is still committed and introduced: D10 commits it with any successful turn. This
-stays open (recorded on the REA-80 PR).
+`add_constraint` succeeds. The constraint was staged for the action the model proposed, so when the
+guard changes that action (step C: a turn limit, a move-on or finish request, an untrusted intent, a
+refused advance or hint), `guard` drops it: the reply does not introduce it, the commit does not
+activate it, and a later turn can still add it (decided 2026-12-10, REA-80; log
+`staged_constraint_dropped`). This narrows D10: a staged constraint is committed with a successful
+turn whose approved action is the one the model proposed. The tool's own outcome stays `succeeded`.
 
 **What the decision sees (REA-80, decided 2026-12-10).** Without the catalog the model could not
 name a valid `constraint_id`. In a phase that offers `add_constraint` (Deep Dive), the decision pack
@@ -1140,7 +1143,8 @@ assemble_context -> decide -> guard -> respond -> commit
   `context_budget_exceeded` when it does not fit. Their `context_meta` is the pack's record with the
   step's own `estimated_input_tokens`. Not counted locally: the tool definitions sent as `tools`.
 - **Staged effects and outcomes.** `add_constraint` updates `staged` in the graph state; `commit`
-  applies it, and a failed or cancelled attempt drops it with the run. Each call's
+  applies it, and a failed or cancelled attempt drops it with the run. `guard` drops it when it
+  changes the proposed action (above). Each call's
   `ToolCallOutcome` (status, executed, duration, result bytes, truncated) is kept in
   `TurnOutcome.tool_calls` for T08 (`tool_executions`); logs carry ids, names and codes only.
 - **Cancellation.** Stop or disconnect cancels the running node, a decision step or a tool;

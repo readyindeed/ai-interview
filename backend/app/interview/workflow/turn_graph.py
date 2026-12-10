@@ -60,7 +60,9 @@ plus the tool messages, checked whole against the budget
 **Staged effects (M05 D10; REA-63).** ``TurnState.staged`` holds what the turn
 attempt staged: the constraint ``add_constraint`` added (``execute_tools``
 sets it). ``respond`` passes it to the response pack, so the reply introduces the
-constraint; ``commit`` passes it to the commit. A run that fails or is
+constraint; ``commit`` passes it to the commit. When the guard changes the
+action the model proposed, ``guard`` drops what was staged: it was staged for
+the proposed action (REA-80, decided 2026-12-10). A run that fails or is
 cancelled simply ends, and its state, staged effects included, goes with it.
 
 **No checkpointer, temporary execution.** The graph is compiled once, without a
@@ -387,6 +389,18 @@ async def _guard(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         approved=guarded.approved,
         adjustments=list(guarded.adjustments),
     )
+    staged = state.get("staged", NOTHING_STAGED)
+    if staged.constraint_ids and guarded.approved.action != state["decision"].proposed_action:
+        # REA-80 (decided 2026-12-10): the constraint was staged for the action
+        # the model proposed. The guard replaced that action, so the reply
+        # must not introduce it and the commit must not activate it.
+        logger.info(
+            "staged_constraint_dropped",
+            **log_ids(runtime.context.correlation, runtime.context.attempt),
+            constraint_ids=list(staged.constraint_ids),
+            approved_action=guarded.approved.action,
+        )
+        return {"guarded": guarded, "staged": NOTHING_STAGED}
     return {"guarded": guarded}
 
 
