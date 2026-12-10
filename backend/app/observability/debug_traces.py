@@ -22,6 +22,10 @@ so switching it mid-turn changes nothing for that turn, only for the next.
   with the attempt's ``llm_call_id`` (from the gateway's tracer).
 * ``validation_failure``: a structured answer that failed its schema, with the
   validation error text and the raw answer.
+* ``tool_execution`` (M05, REA-85; migration ``0008_tool_execution_trace``):
+  one per requested tool call, with its raw arguments and the result text the
+  model saw (``None`` for an ignored call), linked to the decision step's
+  ``llm_call_id`` (``app.interview.tool_journal``).
 
 ``execution_id`` is a fresh id per turn attempt, used only here (decision S1 on
 REA-46): ``llm_calls.parent_execution_id`` stays unset until M05/M06 define
@@ -77,7 +81,12 @@ logger = structlog.stdlib.get_logger(__name__)
 
 type Sessionmaker = async_sessionmaker[AsyncSession]
 type TraceKind = Literal[
-    "prompt_rendered", "llm_request", "llm_response", "context_assembly", "validation_failure"
+    "prompt_rendered",
+    "llm_request",
+    "llm_response",
+    "context_assembly",
+    "validation_failure",
+    "tool_execution",
 ]
 
 # Bump when the redaction rules change, so older rows can be told apart.

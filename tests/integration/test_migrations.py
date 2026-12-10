@@ -25,6 +25,8 @@ from tests.integration.conftest import (
 from tests.integration.interview_fixtures import clear_interview_tables
 from tests.outbound_guard import GUARDED_MAIN, OutboundConnectionBlocked, guarded
 
+HEAD = "0008_tool_execution_trace"
+
 # alembic's command functions run env.py, which calls asyncio.run(). That is not
 # allowed inside a running event loop, so async tests call them in a thread.
 
@@ -45,18 +47,18 @@ async def test_upgrade_downgrade_round_trip(
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0007_agent_tools",)
+        assert await _revision(engine) == (HEAD,)
 
         caplog.clear()
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0007_agent_tools",)
+        assert await _revision(engine) == (HEAD,)
         assert "Running upgrade" not in caplog.text  # the second run is a no-op
 
         await asyncio.to_thread(command.downgrade, config, "base")
         assert await _revision(engine) == ()
 
         await asyncio.to_thread(command.upgrade, config, "head")
-        assert await _revision(engine) == ("0007_agent_tools",)
+        assert await _revision(engine) == (HEAD,)
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")
 
@@ -111,7 +113,7 @@ async def test_m01_sessions_are_upgraded_and_m01_check_is_restored(
         # (the whole downgrade, the later revisions' steps included, is one transaction).
         with pytest.raises(IntegrityError):
             await asyncio.to_thread(command.downgrade, config, "0003_llm_calls")
-        assert await _revision(engine) == ("0007_agent_tools",)
+        assert await _revision(engine) == (HEAD,)
 
         await _sql(
             engine,
@@ -618,6 +620,31 @@ async def test_0007_agent_tools_tables_and_constraints(
         await clear_interview_tables(engine)
 
 
+async def test_0008_debug_traces_accept_tool_execution(
+    engine: AsyncEngine, test_settings: Settings
+) -> None:
+    """M05 T08 (REA-85): ``tool_execution`` is a debug trace kind; the downgrade
+    deletes those rows and restores the M03 kind list."""
+    config = alembic_config(test_settings)
+    session_id = uuid.uuid4()
+    try:
+        await clear_interview_tables(engine)
+        await _sql(engine, SESSION_INSERT, id=session_id)
+        await _sql(engine, TRACE_INSERT, **_trace(session_id, kind="tool_execution"))
+        await _sql(engine, TRACE_INSERT, **_trace(session_id, kind="prompt_rendered"))
+        with pytest.raises(IntegrityError):
+            await _sql(engine, TRACE_INSERT, **_trace(session_id, kind="raw_audio"))
+
+        await asyncio.to_thread(command.downgrade, config, "0007_agent_tools")
+        kinds = await _sql(engine, "SELECT kind FROM debug_traces")
+        assert [kind for (kind,) in kinds] == ["prompt_rendered"]
+        with pytest.raises(IntegrityError):
+            await _sql(engine, TRACE_INSERT, **_trace(session_id, kind="tool_execution"))
+    finally:
+        await asyncio.to_thread(command.upgrade, config, "head")
+        await clear_interview_tables(engine)
+
+
 def _guarded_alembic(
     database_url: str, allowed: tuple[str, int], *arguments: str
 ) -> subprocess.CompletedProcess[str]:
@@ -650,7 +677,7 @@ def test_alembic_cli_reads_the_url_from_app_settings(
         result = _guarded_alembic(test_database_url, destination, *arguments)
         assert result.returncode == 0, result.stderr
         outputs.append(result.stdout + result.stderr)
-    assert "0007_agent_tools (head)" in outputs[-1]
+    assert f"{HEAD} (head)" in outputs[-1]
     password = make_url(test_database_url).password
     assert password
     assert all(password not in output for output in outputs)

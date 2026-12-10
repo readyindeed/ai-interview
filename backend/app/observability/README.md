@@ -61,6 +61,30 @@ Every provider attempt (succeeded, failed, cancelled or retried) becomes one `ll
   "cached_input": ..., "reasoning": ..., "total": ...}`: a key containing `token` would be masked
   by the redaction pattern.
 
+## Tool execution metadata (M05 D11; REA-85)
+
+Every tool call the decision model asks for becomes one `tool_executions` row (migration
+`0007_agent_tools`; mapping `ToolExecution` in `models.py`): executed, rejected (unknown, wrong
+phase, invalid arguments, duplicate, over budget) and ignored (a stray call in a step that offered
+no tools). `tool_executions.py` holds the repository; `app.interview.tool_journal` builds the record.
+
+- `record_tool_execution(sessionmaker, record)` writes the row in **its own transaction** right
+  after the call is handled, so the rows of a failed or cancelled attempt survive, then logs
+  `tool_executed` (ids, `tool_name`, `status`, `duration_ms`, `iteration`, `sequence`, `recorded`).
+- Columns: `session_id`, `turn_id`, `turn_attempt` (a retry writes the next), `llm_call_id` (the
+  decision step that asked), `iteration` (that step's number: 1-3, up to 4 for calls the
+  finalization ignored), `sequence` (1, 2, ... across the attempt), `tool_name` (at most 64
+  characters), `provider_tool_call_id`, `phase`, `status` (`succeeded` or a `ToolErrorCode`),
+  `duration_ms` (`NULL` when the tool did not run) and `result_meta`.
+- `result_meta` is `ToolResultMeta` (`schema_version` 1, `extra="forbid"`, integers only):
+  `result_bytes` (the result text the model saw; 0 for an ignored call), `truncated` and per-tool
+  counts (`fields_computed`, `missing_inputs`; `node_count`, `edge_count`, `cycles_returned`,
+  `paths_returned`, `disconnected_nodes_returned`, `components_returned`, `dependencies_returned`,
+  `labels_returned`; `constraints_staged`). Never an argument, label or result value.
+- The journal shields the write from cancellation, and a failing write logs
+  `tool_execution_record_failed` (error type only) without changing the loop or the turn. A call not
+  yet handled when the turn is cancelled gets no row: there is no `cancelled` status.
+
 ## Debug traces (M03 D11, D12; REA-46)
 
 Opt-in records of what the metadata above leaves out on purpose: rendered prompts, request payloads,
@@ -74,7 +98,10 @@ local interview content. `debug_traces.py` holds the toggle, redaction, size cap
 - **Kinds**, all with `session_id`, `turn_id` and a per-attempt `execution_id`:
   `context_assembly` and `prompt_rendered` once per call (decision, response, summary);
   `llm_request` and `llm_response` per provider attempt, with its `llm_call_id`; `validation_failure`
-  for a structured answer that failed its schema. `llm_calls.parent_execution_id` stays unset.
+  for a structured answer that failed its schema; `tool_execution` (M05, REA-85, migration
+  `0008_tool_execution_trace`) once per requested tool call, with its raw arguments and the result
+  text the model saw (`null` for an ignored call), linked by the decision step's `llm_call_id`.
+  `llm_calls.parent_execution_id` stays unset.
 - **Redaction** (`redaction_version` `1`), before anything is stored and never logged: authorization
   keys dropped and `Authorization:`/`Bearer` values in text masked; `reasoning`/`thinking` keys and
   `<think>`/`<thinking>`/`<reasoning>` blocks removed; then the log processor (`redact_value`):

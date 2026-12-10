@@ -4,6 +4,7 @@
 import no provider, framework, database or web code: only a few standard
 library modules, Pydantic, the interview domain and the M04 node ID type.
 ``capacity`` (REA-49) is a pure calculation and is held to the same rule, as is
+``result_meta`` (REA-85, counts read from a result text) and
 ``canvas_inspection`` (REA-56), which may also use the pure graph analyses of
 ``app.canvas.analysis``: it never reaches the database, so it can neither read
 the draft nor write the canvas. ``constraints`` (T05) is not scanned here.
@@ -27,6 +28,7 @@ CONTRACT_MODULES = (
     "serialization",
     "capacity",
     "canvas_inspection",
+    "result_meta",
 )
 ALLOWED_ROOTS = frozenset(
     {
