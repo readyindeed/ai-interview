@@ -90,6 +90,7 @@ from app.llm.gateway import (
     GatewayFactory,
     LlmGateway,
     ScriptBook,
+    ScriptedStep,
     create_gateway,
     load_fake_script,
 )
@@ -240,12 +241,13 @@ def gateway_factory(
     settings: Settings,
     credentials: CredentialStore,
     arm: Arm,
-    decisions: Sequence[str],
+    decisions: Sequence[str | ScriptedStep],
     *,
     summaries: Sequence[str] = (),
 ) -> GatewayFactory:
     """The app's ``create_gateway`` (fake mode: ``decisions`` and ``summaries`` in
-    order, then the synthetic reply), or a gateway on the eval-only adapter for
+    order, then the synthetic reply; a ``ScriptedStep`` is a tool-call step,
+    REA-92), or a gateway on the eval-only adapter for
     ``reasoning_effort: none``."""
     book: ScriptBook | None = None
     if settings.llm_adapter == "fake":

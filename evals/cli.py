@@ -37,6 +37,10 @@ A comparison with ``suite: canvas_grounding`` (M04 D16, REA-94) runs
 ``CanvasGroundingCase``s (``evals.grounding``): one decision call per case and
 arm, with the candidate's canvas. Its judge is ``--judge canvas_grounding@3``.
 
+A comparison with ``suite: tools`` (M05 D17, REA-92) runs ``ToolCase``s
+(``evals.tools``) from several datasets: the bounded decision loop of one turn,
+with the phase's tools or with tools disabled. It has no judge.
+
 ``python -m evals rejudge <experiment.yaml> <result.json> --judge canvas_grounding@3
 [--allow-paid]`` (REA-136) judges the decisions a grounding run stored again,
 without interviewer calls (``evals.rejudge``). It takes the same refusals and,
@@ -66,6 +70,7 @@ from app.observability.logging import configure_logging, register_settings_secre
 from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
 from evals import comparison, grounding, rejudge, retention
+from evals import tools as tool_suite
 from evals.dataset import (
     CanvasGroundingCase,
     Case,
@@ -73,6 +78,7 @@ from evals.dataset import (
     DatasetError,
     DecisionCase,
     PhaseCase,
+    ToolCase,
     load_cases,
 )
 from evals.evaluators.deterministic import evaluate
@@ -222,7 +228,7 @@ def _pacing(experiment: ComparisonExperiment, runs: int) -> str:
     return f"pacing: {pace:g} s between runs (at least {waits * pace:g} s of waiting in all)"
 
 
-def select_cases[C: DecisionCase | ContextRetentionCase | CanvasGroundingCase](
+def select_cases[C: DecisionCase | ContextRetentionCase | CanvasGroundingCase | ToolCase](
     experiment: ComparisonExperiment, cases: Sequence[C]
 ) -> list[C]:
     """The experiment's ``cases``, in their order; every case when it names none."""
@@ -248,6 +254,50 @@ def check_against_catalog(cases: Sequence[PhaseCase], catalog: ScenarioCatalog) 
             raise RunRefused(
                 f"case {case.id!r}: no checklist item {', '.join(unknown)} in {case.phase}"
             )
+
+
+def load_tool_datasets(
+    experiment: ComparisonExperiment,
+) -> list[tuple[Path, list[ToolCase]]]:
+    """Every dataset of a tools suite with its cases; a case id is unique across them."""
+    datasets = [(path, load_cases(path, ToolCase)) for path in experiment.dataset_paths]
+    seen: set[str] = set()
+    for path, cases in datasets:
+        repeated = sorted({case.id for case in cases} & seen)
+        if repeated:
+            raise RunRefused(
+                f"{path.name}: case id(s) also in another dataset: {', '.join(repeated)}"
+            )
+        seen |= {case.id for case in cases}
+    return datasets
+
+
+def check_tool_cases(cases: Sequence[ToolCase], catalog: ScenarioCatalog) -> None:
+    """``check_against_catalog``, and every active constraint is in the scenario."""
+    check_against_catalog(cases, catalog)
+    for case in cases:
+        scenario = catalog.get(case.scenario_id)
+        known = {c.id for c in scenario.meta.constraints} if scenario is not None else set()
+        unknown = sorted(set(case.active_constraints) - known)
+        if unknown:
+            raise RunRefused(
+                f"case {case.id!r}: no constraint {', '.join(unknown)} in the scenario"
+            )
+
+
+def tools_details(experiment: ComparisonExperiment, cases: Sequence[ToolCase]) -> list[str]:
+    """What a live tools run will call: arms, cases and the range of decision calls."""
+    running = tool_suite.runs_live(cases)
+    fake_only = len(cases) - running
+    skipped = f" (skipped live: {fake_only} fake-only)" if fake_only else ""
+    return [
+        f"arms: {', '.join(f'{arm.id} (tools {arm.tools})' for arm in experiment.arms)}",
+        f"cases: {running}{skipped}",
+        f"calls: {tool_suite.least_calls(experiment, cases)} to "
+        f"{tool_suite.most_calls(experiment, cases)} decision (tool steps and the "
+        "finalization; transient retries may add calls)",
+        _pacing(experiment, running * len(experiment.arms)),
+    ]
 
 
 def retention_details(
@@ -597,6 +647,56 @@ def execute_grounding(
     return EXIT_PASSED if grounding.failed_runs(result) == 0 else EXIT_FAILED
 
 
+def execute_tools(
+    experiment: ComparisonExperiment,
+    datasets: Sequence[tuple[Path, Sequence[ToolCase]]],
+    cases: Sequence[ToolCase],
+    catalog: ScenarioCatalog,
+    settings: Settings,
+    *,
+    results_dir: Path,
+    stdout: TextIO,
+    stderr: TextIO,
+) -> int:
+    """``execute_grounding`` for a tools suite: every case through every arm."""
+    configure_logging(settings, stream=stderr)
+    register_settings_secrets(settings)
+    progress = tool_suite.Progress()
+    aborted: dict[str, str | None] | None = None
+    started_at = datetime.now(UTC)
+    try:
+        asyncio.run(
+            tool_suite.run_all(
+                settings, credentials_for(settings), catalog, experiment, cases, progress
+            )
+        )
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as exc:
+        # The type only: exception text can quote the database URL or request content.
+        logger.error("eval_run_failed", error_type=type(exc).__name__, case=progress.current)
+        aborted = {"error_type": type(exc).__name__, "at_case": progress.current}
+    result = tool_suite.build_tools_result(
+        experiment=experiment,
+        adapter=settings.llm_adapter,
+        catalog=catalog,
+        datasets=datasets,
+        cases=cases,
+        runs=progress.runs,
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
+        aborted=aborted,
+    )
+    path = write_result(results_dir, result)
+    tool_suite.print_summary(result, stdout)
+    stdout.write(f"result: {path}\n")
+    if aborted is not None:
+        stderr.write(
+            f"error: the run stopped at {aborted['at_case']!r} ({aborted['error_type']}); "
+            f"the {len(progress.runs)} finished run(s) are in {path}\n"
+        )
+        return EXIT_REFUSED
+    return EXIT_PASSED if tool_suite.failed_runs(result) == 0 else EXIT_FAILED
+
+
 def _known(value: float | None, *, money: bool = False) -> str:
     if value is None:
         return "unknown"
@@ -637,6 +737,8 @@ def main(
     decision_cases: list[DecisionCase] = []
     retention_cases: list[ContextRetentionCase] = []
     grounding_cases: list[CanvasGroundingCase] = []
+    tool_datasets: list[tuple[Path, list[ToolCase]]] = []
+    tool_cases: list[ToolCase] = []
     try:
         experiment = load_experiment(args.experiment)
         if args.judge is not None:
@@ -685,6 +787,13 @@ def main(
                     raise RunRefused(
                         f"judge call budget {experiment.judge.max_calls} is below {runs} runs"
                     )
+        elif isinstance(experiment, ComparisonExperiment) and experiment.suite == "tools":
+            cases = []
+            tool_datasets = load_tool_datasets(experiment)
+            tool_cases = select_cases(
+                experiment, [case for _, held in tool_datasets for case in held]
+            )
+            check_tool_cases(tool_cases, catalog)
         elif isinstance(experiment, ComparisonExperiment):
             cases = []
             decision_cases = select_cases(
@@ -739,6 +848,8 @@ def main(
                     details = retention_details(experiment, retention_cases)
                 elif experiment.suite == "canvas_grounding":
                     details = grounding_details(experiment, grounding_cases)
+                elif experiment.suite == "tools":
+                    details = tools_details(experiment, tool_cases)
                 else:
                     details = comparison_details(experiment, decision_cases)
             if args.judge is not None and isinstance(experiment, ComparisonExperiment):
@@ -763,6 +874,17 @@ def main(
     except (ExperimentError, DatasetError, RunRefused) as exc:
         stderr.write(f"error: {exc}\n")
         return EXIT_REFUSED
+    if isinstance(experiment, ComparisonExperiment) and experiment.suite == "tools":
+        return execute_tools(
+            experiment,
+            tool_datasets,
+            tool_cases,
+            catalog,
+            settings,
+            results_dir=args.results_dir,
+            stdout=stdout,
+            stderr=stderr,
+        )
     if isinstance(experiment, ComparisonExperiment) and experiment.suite == "canvas_grounding":
         return execute_grounding(
             experiment,

@@ -14,6 +14,7 @@ from app.llm.contracts import (
     LlmRequest,
     LlmStreamEvent,
     ModelPricing,
+    NormalizedToolCall,
     PromptRef,
     ProviderChunk,
     StreamEnd,
@@ -37,7 +38,7 @@ from app.llm.fake import (
     parse_fixture,
     parse_stream_fixture,
 )
-from app.llm.gateway import load_fake_script
+from app.llm.gateway import ScriptedStep, load_fake_script
 
 FIXTURES = Path(__file__).resolve().parents[1] / "fixtures" / "llm_streams"
 
@@ -443,6 +444,29 @@ def test_load_fake_script_passes_summaries_to_the_book() -> None:
     )
     assert book.next_summary(None) == FakeStructured('{"s": 1}')
     assert book.next_decision(None) == FakeStructured('{"d": 1}')
+
+
+def test_load_fake_script_plays_tool_call_steps_in_order_with_decisions() -> None:
+    """REA-92: the tool eval scripts a model asking for tools through the public
+    loader: a ``ScriptedStep`` is a tool-call answer (``finish_reason="tool_calls"``),
+    with content a mixed one; a string a raw structured answer."""
+    call = NormalizedToolCall(id="call-1", name="estimate_capacity", arguments_raw="{}")
+    book = load_fake_script(
+        FIXTURES / "decision_eval_reply.yaml",
+        decisions=[ScriptedStep((call,)), ScriptedStep((call,), content='{"m": 1}'), '{"d": 1}'],
+    )
+    assert book.next_decision(None) == FakeStructured(
+        "", finish_reason="tool_calls", tool_calls=(call,)
+    )
+    assert book.next_decision(None) == FakeStructured(
+        '{"m": 1}', finish_reason="tool_calls", tool_calls=(call,)
+    )
+    assert book.next_decision(None) == FakeStructured('{"d": 1}')
+
+
+def test_a_scripted_step_needs_a_tool_call() -> None:
+    with pytest.raises(ValueError, match="at least one tool call"):
+        ScriptedStep(())
 
 
 async def test_the_demo_adapter_answers_a_summary_call_with_the_demo_summary() -> None:

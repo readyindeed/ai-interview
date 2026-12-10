@@ -115,6 +115,7 @@ from app.llm.contracts import (
     ModelConfig,
     ModelPricing,
     ModelWindow,
+    NormalizedToolCall,
     PromptRef,
     ProviderChunk,
     StreamEnd,
@@ -897,19 +898,42 @@ def prepare_offline_environment() -> None:
 ScriptBook = FakeScriptBook
 
 
+@dataclass(frozen=True)
+class ScriptedStep:
+    """A scripted decision step for ``load_fake_script`` (REA-92, the tool eval):
+    the model asks for ``tool_calls``. With ``content`` it is a mixed answer: a
+    step that offered no tools parses the content and ignores the calls (D3,
+    D13)."""
+
+    tool_calls: tuple[NormalizedToolCall, ...]
+    content: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.tool_calls:
+            raise ValueError("a scripted tool-call step needs at least one tool call")
+
+
+def _scripted_decision(answer: str | ScriptedStep) -> StructuredEntry:
+    if isinstance(answer, str):
+        return FakeStructured(answer)
+    return FakeStructured(answer.content, finish_reason="tool_calls", tool_calls=answer.tool_calls)
+
+
 def load_fake_script(
-    path: Path, *, decisions: Iterable[str] = (), summaries: Iterable[str] = ()
+    path: Path, *, decisions: Iterable[str | ScriptedStep] = (), summaries: Iterable[str] = ()
 ) -> ScriptBook:
     """The ``APP_FAKE_SCRIPT`` fixture as a book; raises if it is invalid.
 
-    ``decisions`` are raw structured answers played before the fixture's own
+    ``decisions`` are structured answers played before the fixture's own
     (REA-45): the eval runner gives each decision case its own answer this way,
-    without importing ``app.llm.fake``. ``summaries`` are raw answers for summary
-    calls, in order (REA-126: each retention case's fake summaries). The app
-    passes neither.
+    without importing ``app.llm.fake``. A string is a raw answer; a
+    ``ScriptedStep`` a decision step that asks for tools, with
+    ``finish_reason="tool_calls"`` (REA-92, the tool eval).
+    ``summaries`` are raw answers for summary calls, in order (REA-126: each
+    retention case's fake summaries). The app passes neither.
     """
     fixture = load_fixture(path)
-    scripted: list[StructuredEntry] = [FakeStructured(content) for content in decisions]
+    scripted = [_scripted_decision(answer) for answer in decisions]
     return FakeScriptBook(
         fixture.script,
         fixture.pricing,

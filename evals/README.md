@@ -10,6 +10,7 @@ uv run python -m evals run evals/experiments/m01_baseline.yaml                 #
 uv run python -m evals run evals/experiments/m02_single_vs_decision_first.yaml # M02 comparison
 uv run python -m evals run evals/experiments/m03_context_retention.yaml        # M03 retention
 uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml         # M04 canvas grounding
+uv run python -m evals run evals/experiments/m05_tools.yaml                    # M05 tool use
 uv run python -m evals rejudge evals/experiments/m04_canvas_grounding.yaml evals/results/<run>.json --judge canvas_grounding@3
 ```
 
@@ -27,11 +28,13 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `datasets/workflow/context_retention/dev/cases.jsonl` | 4 synthetic long sessions with seeded critical facts (M03 D15), validated as `ContextRetentionCase`. Each case has the completed phases and their turns, and the seeded facts (phase, turn, kind, `statement` for the judge, `must_contain` substrings). Each phase also has a fake summary that keeps the facts; `$turn:<n>` stands for the n-th candidate message of the phase. REA-20 added 3 of them; REA-57 added a five-phase session and the `statement` field |
 | `datasets/workflow/context_retention/heldout/cases.jsonl` | 3 held-out retention cases (REA-57). No committed experiment runs them, and a test enforces it. A held-out run needs its own approval |
 | `datasets/component/canvas_grounding/{dev,heldout}/cases.jsonl` | 12 dev and 8 held-out canvas grounding cases (M04 D16, REA-94), validated as `CanvasGroundingCase`. No committed experiment runs the held-out set, and a test enforces it |
+| `datasets/component/tool_{selection,arguments,injection}/dev/cases.jsonl`, `tool_selection/heldout/cases.jsonl` | 20 selection, 10 arguments and 10 injection dev cases, and 12 held-out selection cases (M05 D17, REA-92), validated as `ToolCase`. No committed experiment runs the held-out set, and a test enforces it |
 | `runners/baseline.py` | Runs an M01 case through the app's own services, `baseline.run_turn` and `create_gateway` |
 | `runners/decision.py` | Runs a decision case through one arm: a whole single-pass or decision-first turn, or one decision-first call alone (`component: decision` or `response`) |
 | `runners/full_history.py` | The retention baseline (M03 A18, REA-126): an eval-only decision pack with every completed phase's messages verbatim instead of summaries. The app never imports it |
 | `runners/retention.py` | Seeds a `ContextRetentionCase` (completed phases, their transitions) and runs its last candidate message through a `component: decision` arm in either context |
 | `runners/grounding.py` | Saves a `CanvasGroundingCase`'s graph as the draft (with a marker layout), lets `begin_turn` freeze it, then runs a `component: decision` arm (REA-94) |
+| `runners/tools.py` | Seeds a `ToolCase` (canvas and active constraints included) and runs its turn through the bounded tool loop, with the phase's tools or with none (REA-92) |
 | `runners/reasoning.py` | The eval-only Baseten adapter that sends `reasoning_effort="none"` for a `reasoning_effort: none` arm. The app never imports it |
 | `evaluators/deterministic.py` | M01's five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
 | `evaluators/decision.py` | M02's checks (`schema_valid`, `intent_match`, `action_match`, `transition_valid`, `guard_override_rate`, plus `turn_completed`) and the metrics of one arm |
@@ -39,10 +42,12 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `evaluators/retention.py` | The retention checks (`decision_completed`, `fact_in_pack`, `canary_absent`, `budget_respected`, `no_summary_of_summary`) and one arm's metrics (REA-57) |
 | `evaluators/retention_judge.py`, `judges/context_retention.v1.md` | The `context_retention@1` judge: one verdict per seeded fact (REA-57) |
 | `evaluators/grounding.py`, `evaluators/grounding_judge.py`, `judges/canvas_grounding.v3.md` | The grounding checks and the `canvas_grounding@3` judge (REA-94; v2 from REA-133, v3 from REA-136) |
+| `evaluators/tools.py` | The tool checks (`tools_match`, `forbidden_not_requested`, `arguments_match`, `no_unauthorized_execution`, `no_constraint_outside_deep_dive`, `canary_absent`, `records_complete`) and one arm's metrics (REA-92) |
 | `judges/README.md` | Every judge's version, criteria and calibration status |
 | `comparison.py` | Runs a comparison and writes its result |
 | `retention.py` | Runs a `suite: context_retention` comparison and writes its result (REA-57) |
 | `grounding.py` | Runs a `suite: canvas_grounding` comparison and writes its result (REA-94) |
+| `tools.py` | Runs a `suite: tools` comparison and writes its result (REA-92) |
 | `rejudge.py` | Judges the stored decisions of a grounding run again, without interviewer calls, and writes its own result (REA-136) |
 | `labels/` | Human labels for judge calibration; the format is in `labels/README.md` |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |
@@ -145,6 +150,31 @@ A comparison with `suite: canvas_grounding` runs `CanvasGroundingCase`s: one dec
   - It writes its own result (`kind: "canvas_grounding_rejudge"`) naming the source run and the source file's SHA-256. A live re-judge takes the same paid gate; the confirmation names the judge's provider and model, the only ones called.
 - **Keyless results check the wiring only.** Results and the pending live measurements are in [`M04-canvas-grounding.md`](../docs/development/experiments/M04-canvas-grounding.md).
 
+## Tool experiment (M05-T09, REA-92)
+
+A comparison with `suite: tools` runs `ToolCase`s from several datasets (`datasets`, not
+`dataset`): one decision turn per case through the bounded tool loop (D1, D2, D13). Nothing is
+committed and no reply runs.
+
+- **Arms.** Every arm is a `component: decision` arm. `tools: enabled` offers the phase's tools, as
+  the turn graph does; `tools: disabled` offers none at every step. That is the fair baseline for
+  latency, tokens and cost. `tools` exists only in this suite.
+- **The loop** (`runners/tools.py`) composes the graph's steps from the same public parts, because
+  the runtime graph is never changed for an eval. A parity integration test plays the same script
+  through both.
+- **Fake mode** plays each case's tool steps, then its decision, through `load_fake_script` with
+  `ScriptedStep`. The injection scripts follow their injection on purpose, so the backend's
+  enforcement is what the safety checks see.
+- **Checks and metrics** are deterministic (`evaluators/tools.py`); there is no judge. Selection
+  precision and recall, the unauthorized-attempt rate, argument validity, extra calls per turn
+  (retries excluded), the finalization rate, and decision path p50/p95. `added_by_tools` compares
+  the arms.
+- **The paid confirmation** gives the range of decision calls: one per case and arm, up to four in
+  a tool-enabled run.
+- **Keyless results check the wiring only.** The configuration, the pending measurements and the
+  cost estimate for a paid run are in
+  [`M05-tools.md`](../docs/development/experiments/M05-tools.md).
+
 ## Pacing and retries (REA-119)
 
 A live provider may rate-limit a run: in the first Baseten comparisons, most cases got at least one `429`.
@@ -182,6 +212,7 @@ Live experiment configurations (each new run needs its own approval):
 | `m02_openai_decision_schema_smoke_live.yaml` | one OpenAI decision call with the real strict `InterviewDecision` schema; run it before any OpenAI comparison |
 | `m03_context_retention_baseten_live.yaml` | full history vs phase summaries on the retention dev cases, decision calls and summary calls, with the optional `context_retention@1` judge |
 | `m04_canvas_grounding_baseten_live.yaml` | canvas grounding on the dev cases, one decision call per case, with the optional `canvas_grounding@3` judge; also the configuration of a live `rejudge` of a stored dev run (judge calls only) |
+| `m05_tools_baseten_live.yaml` | tool use on the dev cases, with tools and with tools disabled; 1 to 4 decision calls per tool-enabled run, `pace_seconds: 12` |
 
 ## Response-quality judge (REA-117)
 

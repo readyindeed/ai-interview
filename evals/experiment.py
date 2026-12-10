@@ -37,6 +37,15 @@ runtime turn graph is never changed for an eval.
 (``evals.grounding``): the decision call of a turn with the candidate's canvas.
 It also runs ``component: decision`` arms only.
 
+``suite: tools`` (M05 D17, REA-92) runs ``ToolCase``s (``evals.tools``): the
+decision steps of one turn with the phase's tools, through the bounded loop
+(``evals/runners/tools.py``). It runs ``component: decision`` arms only and
+reads several datasets (``datasets``, not ``dataset``): tool selection,
+arguments and injection. An arm's ``tools`` is ``enabled`` (the phase's tools,
+as the turn graph offers them) or ``disabled`` (the same steps with no tools:
+the fair baseline for latency, tokens and cost). ``disabled`` exists only in a
+tools suite: the other suites' decision arms make one call without the loop.
+
 ``pace_seconds`` (REA-119) makes a live comparison wait that long between two
 runs that call the provider (``evals.comparison.run_paced``), to stay under a
 provider's rate limit. It is eval pacing only: the gateway's retry policy (M01
@@ -82,7 +91,9 @@ type ReasoningEffort = Literal["runtime", "none"]
 # How a decision arm builds its context (M03 D15, A18; REA-126).
 type ContextStrategy = Literal["phase_summaries", "full_history"]
 # The kind of cases a comparison runs (REA-57).
-type Suite = Literal["decision", "context_retention", "canvas_grounding"]
+type Suite = Literal["decision", "context_retention", "canvas_grounding", "tools"]
+# Whether a tools-suite arm offers the phase's tools (REA-92).
+type ToolsMode = Literal["enabled", "disabled"]
 
 # The only dataset each suite's judge may run on: curated dev cases (REA-117 for
 # decisions, REA-57 for retention). A dataset of the wrong kind fails to load.
@@ -92,7 +103,7 @@ JUDGE_DATASETS: dict[str, Path] = {
     "canvas_grounding": REPO_ROOT / "evals/datasets/component/canvas_grounding/dev/cases.jsonl",
 }
 # The suites whose arms are decision calls only (M03 A18; M04 D16).
-DECISION_ONLY_SUITES = frozenset({"context_retention", "canvas_grounding"})
+DECISION_ONLY_SUITES = frozenset({"context_retention", "canvas_grounding", "tools"})
 
 
 class ExperimentError(ValueError):
@@ -150,6 +161,7 @@ class Arm(BaseModel):
     component: Component | None = None
     reasoning_effort: ReasoningEffort = "runtime"
     context: ContextStrategy = "phase_summaries"
+    tools: ToolsMode = "enabled"
 
     @model_validator(mode="after")
     def _current_versions(self) -> Self:
@@ -166,6 +178,9 @@ class Arm(BaseModel):
         if self.context == "full_history" and self.component != "decision":
             # A18: the runtime turn graph always builds the phase-summary packs.
             raise ValueError("context full_history is for a component: decision arm only")
+        if self.tools == "disabled" and self.context != "phase_summaries":
+            # The tool baseline differs from its arm in the tools only.
+            raise ValueError("tools disabled runs the phase_summaries context")
         return self
 
 
@@ -188,7 +203,9 @@ class ComparisonExperiment(BaseModel):
     suite: Suite = "decision"
     provider: str
     model: str = Field(min_length=1)
-    dataset: str = Field(min_length=1)
+    # One dataset; a tools suite names several in ``datasets`` instead (REA-92).
+    dataset: str | None = Field(default=None, min_length=1)
+    datasets: tuple[str, ...] | None = Field(default=None, min_length=1)
     mode: Mode
     arms: tuple[Arm, ...] = Field(min_length=1)
     judge: JudgeConfig | None = None
@@ -206,6 +223,16 @@ class ComparisonExperiment(BaseModel):
 
     @model_validator(mode="after")
     def _arms(self) -> Self:
+        if (self.suite == "tools") != (self.datasets is not None):
+            raise ValueError("datasets is for a tools suite, which needs it")
+        if (self.dataset is None) == (self.datasets is None):
+            raise ValueError("give exactly one of dataset, datasets")
+        if self.datasets is not None and len(set(self.datasets)) != len(self.datasets):
+            raise ValueError("datasets has a repeated path")
+        if self.suite != "tools" and any(a.tools == "disabled" for a in self.arms):
+            raise ValueError("tools disabled is for a tools suite only")
+        if self.suite == "tools" and self.judge is not None:
+            raise ValueError("a tools suite has no judge (M05 D17: deterministic checks)")
         if self.pace_seconds and self.mode != "live":
             raise ValueError("pace_seconds is for live runs: a fake run calls no provider")
         if self.suite in DECISION_ONLY_SUITES and any(a.component != "decision" for a in self.arms):
@@ -225,8 +252,22 @@ class ComparisonExperiment(BaseModel):
 
     @property
     def dataset_path(self) -> Path:
-        path = Path(self.dataset)
-        return path if path.is_absolute() else REPO_ROOT / path
+        """The one dataset of a suite other than ``tools``."""
+        if self.dataset is None:
+            raise ValueError("a tools suite has datasets, not one dataset")
+        return _resolve(self.dataset)
+
+    @property
+    def dataset_paths(self) -> tuple[Path, ...]:
+        """Every dataset the experiment reads, in order."""
+        if self.datasets is None:
+            return (self.dataset_path,)
+        return tuple(_resolve(path) for path in self.datasets)
+
+
+def _resolve(value: str) -> Path:
+    path = Path(value)
+    return path if path.is_absolute() else REPO_ROOT / path
 
 
 def load_experiment(path: Path) -> Experiment | ComparisonExperiment:
