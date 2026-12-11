@@ -1,0 +1,46 @@
+# Isolated M06-T02 spike (REA-28). Never imported by the app (M00 D1). The three
+# checkpointer packages enter the app manifest in M06-T06, not here.
+[project]
+name = "m06-checkpointer-spike"
+version = "0.0.0"
+description = "M06 LangGraph PostgreSQL checkpointer spike (throwaway)."
+requires-python = ">=3.14,<3.15"
+dependencies = [
+    # M06 D13 candidates, exact pins.
+    "langgraph-checkpoint-postgres==3.2.1",
+    "psycopg[binary]==3.3.9",
+    "psycopg-pool==3.3.3",
+    # The app's exact pins.
+    "langgraph==1.2.24",
+    "langchain-core==1.8.4",
+    # The app itself, so the candidates resolve together with everything it locks
+    # (and asyncpg and SQLAlchemy come along). No spike code imports it.
+    "ai-interview",
+]
+
+[dependency-groups]
+dev = ["pytest==9.2.0"]
+
+[tool.uv]
+required-version = ">=0.13,<0.14"
+package = false
+# Same cutoffs as the app (pyproject.toml at the repository root): the point is
+# to see whether the candidates resolve under them.
+exclude-newer = "2026-11-22T00:00:00Z"
+exclude-newer-package = { httpx = "2026-11-27T00:00:00Z", litellm = "2026-11-25T02:00:00Z" }
+
+[tool.uv.sources]
+ai-interview = { path = "../..", editable = true }
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+# langsmith registers a pytest11 plugin; LangSmith stays off (M00 D10).
+addopts = ["--strict-markers", "--strict-config", "-p", "no:langsmith_plugin"]
+
+[tool.ruff]
+extend = "../../pyproject.toml"
+src = ["."]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**" = ["S101"]
