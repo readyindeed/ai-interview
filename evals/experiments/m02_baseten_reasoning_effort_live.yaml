@@ -23,22 +23,22 @@ mode: live
 pace_seconds: 8
 arms:
   - id: decision-runtime
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: decision
     reasoning_effort: runtime
   - id: decision-none
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: decision
     reasoning_effort: none
   - id: response-runtime
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: response
     reasoning_effort: runtime
   - id: response-none
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: response
     reasoning_effort: none

@@ -55,7 +55,7 @@ DEV = [
 EXPERIMENT = EXPERIMENTS_DIR / "m05_tools.yaml"
 ON = Arm(
     id="tools-on",
-    workflow_version="decision-first@5",
+    workflow_version="decision-first@6",
     prompt=DECISION_FIRST_PROMPT,
     component="decision",
 )

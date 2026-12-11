@@ -53,6 +53,8 @@ D10: dict[str, tuple[bool, str]] = {
     "phase_summary_invalid": (True, "retry"),
     # M05 D2, D6 (REA-80): the turn graph hit its recursion limit (a bug).
     "agent_loop_aborted": (True, "retry"),
+    # REA-143: a later decision step's tool results do not fit the context.
+    "tool_context_exceeded": (True, "retry"),
 }
 
 
@@ -329,3 +331,13 @@ def test_prompt_manifest_invalid_is_a_startup_code_never_a_turn_error() -> None:
 
     assert PromptManifestError("x").code == "prompt_manifest_invalid"
     assert "prompt_manifest_invalid" not in ERROR_MESSAGES
+
+
+def test_the_m05_error_texts_name_their_causes() -> None:
+    """REA-143: the texts of the two codes that M05 paths raise."""
+    tools = ERROR_MESSAGES["tool_context_exceeded"]
+    assert "tool" in tools and "Retry the turn" in tools
+    # Also raised when the model cannot call tools (D4), not only for decisions.
+    capability = ERROR_MESSAGES["model_capability_missing"]
+    assert "structured decisions" in capability and "tool calls" in capability
+    assert "new session" in capability

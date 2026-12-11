@@ -33,6 +33,7 @@ changed status, action or brief, they are the old and new values.
 """
 
 from dataclasses import dataclass, field
+from typing import Literal
 
 from app.content.projection import TurnProjection
 from app.content.schemas import PhaseConfig
@@ -138,6 +139,34 @@ def guard(decision: InterviewDecision, state: GuardState, scenario: TurnProjecti
         response_brief=brief,
     )
     return GuardResult(approved=approved, adjustments=tuple(adjustments.items))
+
+
+type ConstraintDropReason = Literal["changed_action", "advance_phase", "untrusted_intent"]
+
+
+def staged_constraint_drop_reason(
+    decision: InterviewDecision, approved: ApprovedAction
+) -> ConstraintDropReason | None:
+    """Why a constraint staged this turn must not be introduced or committed, or None.
+
+    M05 D10 commits a staged constraint with a successful turn. A constraint is
+    staged for the turn the model proposed, so it is dropped (REA-80, REA-143):
+
+    * ``changed_action``: the guard replaced the proposed action (REA-80);
+    * ``advance_phase``: the approved action leaves the phase, so the reply would
+      open the next phase with a new Deep Dive constraint (REA-143);
+    * ``untrusted_intent``: the message was an injection or off topic, and the
+      reply gets the fixed ``UNTRUSTED_BRIEF`` (REA-143).
+
+    The first matching reason is returned.
+    """
+    if approved.action != decision.proposed_action:
+        return "changed_action"
+    if approved.action == "advance_phase":
+        return "advance_phase"
+    if decision.intent in UNTRUSTED_INTENTS:
+        return "untrusted_intent"
+    return None
 
 
 def _coverage(

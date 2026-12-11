@@ -74,8 +74,10 @@ WORKFLOW_VERSION = "baseline-single-pass@1"
 # (M03, REA-31): the lazy phase summary, and budgeted packs instead of the full
 # transcript. @4 (M05, REA-63): active constraints in the decision context, the
 # staged constraint in the response and in the commit. @5 (M05, REA-80): the
-# bounded tool loop (decide, execute_tools, finalize) before the guard.
-DECISION_FIRST_WORKFLOW_VERSION = "decision-first@5"
+# bounded tool loop (decide, execute_tools, finalize) before the guard. @6 (M05,
+# REA-143): the guard also drops a staged constraint on an approved advance or an
+# untrusted intent, so the response gets no ``new_constraint`` there.
+DECISION_FIRST_WORKFLOW_VERSION = "decision-first@6"
 # Turns stored before M02 have no ``phase_at_start``. Every such session was still
 # in its first phase (the migration's default), so that is where they belong.
 PRE_M02_PHASE = "problem_introduction"

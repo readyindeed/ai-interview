@@ -75,7 +75,7 @@ The runner puts each case into a fresh session in the case's phase, then runs it
 | Arm | What runs | Calls |
 |---|---|---|
 | `baseline-single-pass@1` | `baseline.run_turn`, the M01 baseline, unchanged | 1 |
-| `decision-first@5` | `workflow.runner.run_turn`: phase summaries when due, decision, guard, response, commit (REA-31; @4 REA-63: constraints in context and commit; @5 REA-80: the bounded tool loop in tool phases) | 2, plus one summary call on the first turn of a phase; in tool phases up to 3 more decision steps |
+| `decision-first@6` | `workflow.runner.run_turn`: phase summaries when due, decision, guard, response, commit (REA-31; @4 REA-63: constraints in context and commit; @5 REA-80: the bounded tool loop in tool phases; @6 REA-143: a staged constraint is also dropped on an approved advance or an untrusted intent) | 2, plus one summary call on the first turn of a phase; in tool phases up to 3 more decision steps |
 | `component: decision` | the decision call and the guard; nothing is committed | 1 |
 | `component: response` | the case's fake decision through the guard, then the response call; nothing is committed | 1 |
 

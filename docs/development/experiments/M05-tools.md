@@ -59,7 +59,7 @@ uv run python -m evals run evals/experiments/m05_tools_baseten_live.yaml --allow
 | `tools-on` | `enabled` | The bounded loop: decision steps with the phase's tools, the tools, the finalization once the budget is spent (D1, D13), then the guard |
 | `tools-off` | `disabled` | The same steps with no tools offered: one decision step, as in a tool-less phase |
 
-Both are `component: decision` arms of `decision-first@5` with prompt `decision@6+response@5`. No
+Both are `component: decision` arms of `decision-first@6` (`@5` before REA-143) with prompt `decision@6+response@5`. No
 reply is generated and nothing is committed, so the latency is the **decision path**: the context,
 every decision step, the tools and the guard. The time to the first reply token is not measured.
 
@@ -73,7 +73,7 @@ and compares the tool calls, statuses, iterations, the decision and the committe
 
 Alternatives considered:
 
-- **Whole turns only (`decision-first@5`).** This is the real path, and it would also measure the
+- **Whole turns only (`decision-first`).** This is the real path, and it would also measure the
   reply. But no tools-off arm is possible without a change to the graph.
 - **A tool-list seam in `TurnDeps`.** Whole turns in both arms, but a runtime workflow change made
   for an eval. Not approved.
@@ -202,7 +202,7 @@ first step without tools is a tool-less phase or the disabled arm.
 |---|---|
 | Experiments | `evals/experiments/m05_tools.yaml` (keyless), `m05_tools_baseten_live.yaml` (paid, `pace_seconds: 12`) |
 | Provider, model | `baseten` / `deepseek-ai/DeepSeek-V4.1-Flash-1017` (the approved default) |
-| Workflow, prompt | `decision-first@5`, `decision@6+response@5`. `decision@6` pins `decision.v6.md`, `tools.v1.md` and `finalize.v1.md` in `backend/app/prompts/lock.json`; the issue's `decision@2`, `tools@1` and `decision.finalize@1` became that one version (REA-80) |
+| Workflow, prompt | `decision-first@6` (the REA-142 dev run ran `@5`; `@6` changes only the constraint drop rule, REA-143), `decision@6+response@5`. `decision@6` pins `decision.v6.md`, `tools.v1.md` and `finalize.v1.md` in `backend/app/prompts/lock.json`; the issue's `decision@2`, `tools@1` and `decision.finalize@1` became that one version (REA-80) |
 | Tool budget | 3 iterations, 5 calls, 1 constraint per turn (D1, D9) |
 | Recorded per result | app, LiteLLM and Python versions; the tool budget; each arm's versions and `tools`; the scenario version and content hash; each dataset's path, SHA-256 and case count |
 

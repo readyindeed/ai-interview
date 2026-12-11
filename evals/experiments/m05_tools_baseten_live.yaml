@@ -31,13 +31,13 @@ mode: live
 pace_seconds: 12
 arms:
   - id: tools-on
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: decision
     tools: enabled
   # The fair baseline: the same cases, prompt and decision path, no tools offered.
   - id: tools-off
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: decision
     tools: disabled

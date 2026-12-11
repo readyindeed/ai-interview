@@ -69,9 +69,11 @@ plus the tool messages, checked whole against the budget
 **Staged effects (M05 D10; REA-63).** ``TurnState.staged`` holds what the turn
 attempt staged: the constraint ``add_constraint`` added (``execute_tools``
 sets it). ``respond`` passes it to the response pack, so the reply introduces the
-constraint; ``commit`` passes it to the commit. When the guard changes the
-action the model proposed, ``guard`` drops what was staged: it was staged for
-the proposed action (REA-80, decided 2026-12-10). A run that fails or is
+constraint; ``commit`` passes it to the commit. ``guard`` drops what was
+staged when the guard changes the action the model proposed (REA-80, decided
+2026-12-10), when the approved action is ``advance_phase`` or when the intent
+is untrusted (REA-143, decided 2026-12-11): it was staged for the Deep Dive turn
+the model proposed (``staged_constraint_drop_reason``). A run that fails or is
 cancelled simply ends, and its state, staged effects included, goes with it.
 
 **No checkpointer, temporary execution.** The graph is compiled once, without a
@@ -115,7 +117,7 @@ from langgraph.runtime import Runtime
 from app.context.limits import TASK_MAX_OUTPUT_TOKENS, TOOL_OBSERVATION_RESERVE_TOKENS
 from app.interview.context_policy import NOTHING_STAGED
 from app.interview.domain.decision import InterviewDecision, TurnDecisionRecord
-from app.interview.domain.guards import GuardResult, guard
+from app.interview.domain.guards import GuardResult, guard, staged_constraint_drop_reason
 from app.interview.domain.phases import Phase
 from app.interview.events import EventSequencer, TurnEvent, UsageUpdated
 from app.interview.tool_journal import ToolJournal
@@ -454,15 +456,18 @@ async def _guard(state: TurnState, runtime: Runtime[TurnDeps]) -> TurnState:
         adjustments=list(guarded.adjustments),
     )
     staged = state.get("staged", NOTHING_STAGED)
-    if staged.constraint_ids and guarded.approved.action != state["decision"].proposed_action:
-        # REA-80 (decided 2026-12-10): the constraint was staged for the action
-        # the model proposed. The guard replaced that action, so the reply
-        # must not introduce it and the commit must not activate it.
+    reason = staged_constraint_drop_reason(state["decision"], guarded.approved)
+    if staged.constraint_ids and reason is not None:
+        # REA-80, REA-143: the constraint was staged for the turn the model
+        # proposed. The guard replaced the action, or the turn leaves the phase
+        # or answers an untrusted message, so the reply must not introduce it
+        # and the commit must not activate it.
         logger.info(
             "staged_constraint_dropped",
             **log_ids(runtime.context.correlation, runtime.context.attempt),
             constraint_ids=list(staged.constraint_ids),
             approved_action=guarded.approved.action,
+            reason=reason,
         )
         return {"guarded": guarded, "staged": NOTHING_STAGED}
     return {"guarded": guarded}

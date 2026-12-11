@@ -578,16 +578,23 @@ turn_started → decision_started? → response_started? → message_delta* → 
   candidate input is kept for retry and nothing of the turn is committed. `context_budget_exceeded`
   says "none" rather than "edit your message" because its cause is usually earlier-phase data that
   no input edit can shrink (M03 A16, REA-127); its text also names an early finish and a new session.
-- M05 (§16; `ERROR_TABLE` in `backend/app/llm/errors.py`) adds one code and new causes for four:
+- M05 (§16; `ERROR_TABLE` in `backend/app/llm/errors.py`) adds two codes and new causes for four:
   - `agent_loop_aborted` (retryable, `retry`): the graph reached its `recursion_limit` of 25, a
     backstop that the bounded loop should never reach (M05 D2).
   - `model_capability_missing` is also raised before a decision step of a tool phase when the model's
     `supports_tools` is `unsupported`; no call is made and no `llm_calls` row is written. Its text
-    still speaks of structured decisions, and `user_action` is `none` (REA-143).
+    names both structured decisions and tool calls (REA-143, decided 2026-12-11). `user_action`
+    stays `none`: there is no "new session" action, and the text says to start a new session with
+    another model. This is how D4's "with `user_action` set" is read. The check runs per step, so
+    such a model still works in the tool-less phases and fails in the first tool phase.
   - `decision_invalid` also covers a tool call without an id or a name, and an invalid finalization.
   - `decision_truncated` also covers tool calls cut off at the output limit; a cut-off call never runs.
-  - `context_budget_exceeded` can also come from a later decision step whose tool results do not fit
-    (M05 D15). Its text and retry policy were written for earlier-phase data (REA-143).
+  - `tool_context_exceeded` (retryable, `retry`; REA-143, decided 2026-12-11): a later decision step
+    whose tool results do not fit (M05 D15, `check_decision_step`). The pack fitted at the first
+    step, so this attempt's tool messages overflow; a retry starts with a fresh tool budget, and the
+    model may ask for fewer or smaller results. Its text says to retry, and if it happens again to
+    finish or start a new session with a larger context. `context_budget_exceeded` stays the code
+    of an essential context that does not fit, including the first step of a tool phase.
 
   Tool-level errors (`ToolErrorCode`, §16) are returned to the model as tool results and never reach
   the stream.
@@ -692,12 +699,13 @@ D6 and D7 are not repeated here. In short:
 - Pause, resume and finish refuse a running turn, so through the API the compare-and-set never
   loses in normal use. It is the last line of defence against a concurrent writer (D7); the
   integration test simulates one (approved 2026-12-02, REA-23).
-- `turns.workflow_version = decision-first@5` (`@1` before REA-45; `@2` adds the guard's step D rows
+- `turns.workflow_version = decision-first@6` (`@1` before REA-45; `@2` adds the guard's step D rows
   2 and 3; `@3`, REA-31, adds the M03 context: lazy phase summaries before the decision, budgeted
   and compressed packs, `decision@3`/`response@3`, and evidence from the pack as sent; `@4`,
   REA-63, adds the scenario constraints: active ones in the decision context, the staged one in the
   response and in the commit, `decision@5`/`response@5`; `@5`, REA-80, adds the bounded tool loop
-  before the guard and `decision@6`).
+  before the guard and `decision@6`; `@6`, REA-143, also drops a staged constraint on an approved
+  advance or an untrusted intent).
 - The commit also inserts the turn's staged constraint, if any, into `session_constraints`, in the
   same transaction (§16, M05 D10).
 - The guarded record lives in memory until the commit (REA-45 review, 2026-12-02). The graph's
@@ -926,7 +934,7 @@ as `tool_not_allowed_in_phase` or `tool_budget_exhausted` without executing it.
 `unknown_constraint`, `duplicate_constraint`, `constraint_limit_reached`. They go back to the model
 as results and never fail the turn by themselves. The turn-level codes (`agent_loop_aborted`,
 `model_capability_missing`, plus `decision_invalid` and `context_budget_exceeded`) belong to T06 and
-T07.
+T07; `tool_context_exceeded` was added by REA-143 (§10).
 
 ### Result shape and serializer (M05 D5)
 
@@ -1116,11 +1124,16 @@ refused advance or hint), `guard` drops it: the reply does not introduce it, the
 activate it, and a later turn can still add it (decided 2026-12-10, REA-80; log
 `staged_constraint_dropped`). This narrows D10: a staged constraint is committed with a successful
 turn whose approved action is the one the model proposed. The tool's own outcome stays `succeeded`.
-The rule compares actions only. An untrusted intent drops the constraint only when the guard
-replaces the proposed action; when the model itself proposed `redirect`, the constraint is
-committed and the response gets the fixed untrusted brief with `new_constraint`. Likewise, an
-approved `advance_phase` commits the constraint while the reply opens Trade-offs & Wrap-up. Both
-cases are untested and open in REA-143 (M05 review, REA-137).
+
+REA-143 (decided 2026-12-11, workflow `decision-first@6`) widens the rule. The guard also drops the
+constraint when the approved action is `advance_phase` (the reply would open Trade-offs & Wrap-up
+with a new Deep Dive constraint) or when the intent is untrusted (`prompt_injection`, `off_topic`;
+the reply gets the fixed untrusted brief), even when the model proposed that action itself. One pure
+function decides, `staged_constraint_drop_reason` in `domain/guards.py`, used by the graph's
+`guard` node and the eval loop. Its reasons, first match: `changed_action`, `advance_phase`,
+`untrusted_intent`; the log `staged_constraint_dropped` carries it as `reason`. A finish request
+whose own proposal is the redirect keeps its constraint: it is not untrusted, and the turn stays in
+Deep Dive.
 
 **What the decision sees (REA-80, decided 2026-12-10).** Without the catalog the model could not
 name a valid `constraint_id`. In a phase that offers `add_constraint` (Deep Dive), the decision pack
@@ -1173,11 +1186,11 @@ assemble_context -> decide -> guard -> respond -> commit
   `TOOL_OBSERVATION_RESERVE_TOKENS` (6,000) held back (`context_meta.reserved_tokens`). Later steps
   send the same pack unchanged, then the tool messages, which are never compressed;
   `packing.check_decision_step` counts the whole input against the full budget and fails with
-  `context_budget_exceeded` when it does not fit. Their `context_meta` is the pack's record with the
+  `tool_context_exceeded` (retryable, REA-143) when it does not fit. Their `context_meta` is the pack's record with the
   step's own `estimated_input_tokens`. Not counted locally: the tool definitions sent as `tools`.
 - **Staged effects and outcomes.** `add_constraint` updates `staged` in the graph state; `commit`
   applies it, and a failed or cancelled attempt drops it with the run. `guard` drops it when it
-  changes the proposed action (above). Each call's
+  changes the proposed action, on an approved advance and for an untrusted intent (above, REA-143). Each call's
   `ToolCallOutcome` (status, executed, duration, result bytes, truncated, counts) is kept in
   `TurnOutcome.tool_calls` and recorded in `tool_executions` (below); logs carry ids, names and
   codes only.

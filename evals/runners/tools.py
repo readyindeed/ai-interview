@@ -20,8 +20,9 @@ decision path with **no tools**. The runtime graph takes its tools from
   (D1) and the real ``ToolJournal``, so every call gets its ``tool_executions``
   row (D11);
 * ``FINALIZE_NOTE`` for the one finalization step (D13);
-* the guard, and REA-80's rule that a staged constraint is dropped when the
-  guard changes the proposed action.
+* the guard, and its rule that a staged constraint is dropped when the guard
+  changes the proposed action, the approved action is an advance or the intent
+  is untrusted (REA-80, REA-143; ``staged_constraint_drop_reason``).
 
 A parity test (``tests/integration/test_evals_tools.py``) plays the same fake
 script through this loop and through ``workflow.runner.run_turn`` and compares
@@ -60,7 +61,7 @@ from app.context.limits import TOOL_OBSERVATION_RESERVE_TOKENS
 from app.interview import service
 from app.interview.context_policy import NOTHING_STAGED
 from app.interview.domain.decision import ApprovedAction, GuardAdjustment, InterviewDecision
-from app.interview.domain.guards import guard
+from app.interview.domain.guards import guard, staged_constraint_drop_reason
 from app.interview.domain.phases import Phase
 from app.interview.models import SessionConstraint, Turn
 from app.interview.service import BegunTurn, Sessionmaker
@@ -492,8 +493,8 @@ async def run_tool_case(
         await attempt.cancel()
     decided, approved, adjustments, finalized = result
     staged_final = loop.staged
-    if staged_final.constraint_ids and approved.action != decided.proposed_action:
-        # REA-80: staged for the proposed action; the guard replaced it.
+    if staged_final.constraint_ids and staged_constraint_drop_reason(decided, approved) is not None:
+        # REA-80, REA-143: the graph's guard rule, from the same function.
         staged_final = NOTHING_STAGED
     return ToolRun(
         case=case,

@@ -36,7 +36,7 @@ from evals.runners.tools import ToolCallRecord, ToolExecutionRow, ToolRun
 
 ON = Arm(
     id="tools-on",
-    workflow_version="decision-first@5",
+    workflow_version="decision-first@6",
     prompt=DECISION_FIRST_PROMPT,
     component="decision",
 )

@@ -15,12 +15,12 @@ dataset: evals/datasets/workflow/context_retention/dev/cases.jsonl
 mode: fake
 arms:
   - id: full-history
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: decision
     context: full_history
   - id: phase-summaries
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: decision
     context: phase_summaries

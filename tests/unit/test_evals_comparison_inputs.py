@@ -36,7 +36,7 @@ SINGLE = {
 }
 DECIDE = {
     "id": "decision-first",
-    "workflow_version": "decision-first@5",
+    "workflow_version": "decision-first@6",
     "prompt": DECISION_FIRST_PROMPT,
 }
 
@@ -142,7 +142,7 @@ def test_the_m01_experiment_still_loads_as_a_single_workflow_run() -> None:
             "baseten",
         ),
         ({"cases": []}, "cases"),
-        ({"workflow_version": "decision-first@5"}, "workflow_version"),
+        ({"workflow_version": "decision-first@6"}, "workflow_version"),
         # REA-45: the guard changed in @2, so a file still naming @1 is refused.
         ({"arms": [{**DECIDE, "workflow_version": "decision-first@1"}]}, "decision-first@1"),
         # REA-119: pacing is a fixed wait between live runs, 0 to 60 seconds.

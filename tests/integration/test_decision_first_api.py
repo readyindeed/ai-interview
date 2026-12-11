@@ -150,7 +150,7 @@ async def test_a_normal_turn_is_two_calls_two_rows_and_the_d11_event_order(
     (turn,) = await turns(sessionmaker, session_id)
     assert (turn.status, turn.workflow_version, turn.phase_at_start) == (
         "completed",
-        "decision-first@5",
+        "decision-first@6",
         "problem_introduction",
     )
     assert await messages(sessionmaker, session_id) == [
@@ -385,7 +385,7 @@ async def test_a_retried_baseline_turn_runs_and_records_decision_first(
     (turn,) = await turns(sessionmaker, session_id)
     assert (turn.status, turn.workflow_version, turn.phase_at_start) == (
         "completed",
-        "decision-first@5",
+        "decision-first@6",
         "problem_introduction",
     )
 
