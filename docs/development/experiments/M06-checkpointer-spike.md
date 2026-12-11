@@ -176,7 +176,8 @@ collisions in `loads`), -4404 and -4406 (heap overflow in `dumps`) and -4405 (us
 ## License note
 
 psycopg, psycopg-binary and psycopg-pool are **LGPL-3.0-only**; langgraph-checkpoint-postgres is MIT. They are imported
-as unmodified packages. They go into the license review in REA-134 (A17).
+as unmodified packages. They are recorded in [third-party-licenses.md](../third-party-licenses.md), and psycopg's exception in
+[license-exceptions.md](../license-exceptions.md) (REA-134, A17).
 
 ## Open decisions (need human approval)
 
