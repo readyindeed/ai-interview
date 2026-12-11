@@ -198,6 +198,13 @@ Status after the M05 review (REA-137, 2026-12-11): O1 was decided on REA-70 (the
 where the map verifies it). O2 and O3 are still open; REA-142 measures them in the paid tool eval and
 asks the developers to decide.
 
+Status after the REA-142 dev run (2026-12-10 UTC; [M05-tools.md](M05-tools.md#o2-and-o3)):
+
+- **O2:** 0 tool calls in 36 tool-phase runs, 0 of 38 with this spike. The cause is unknown. The
+  developer decided on 2026-12-11: no runtime, prompt or reasoning change for now.
+- **O3:** 3 of 82 decision attempts cut off at 1,024 output tokens, 2 of them without tools. No run
+  reached the finalization, so a cut-off there is still unmeasured. Open, with this rate.
+
 Human decisions needed before T06 or T07:
 
 - **O1. D4 and the Baseten parallel flag.**

@@ -178,8 +178,8 @@ committed and no reply runs.
   ask for the label.
 - **The paid confirmation** gives the range of decision calls: one per case and arm, up to four in
   a tool-enabled run.
-- **Keyless results check the wiring only.** The configuration, the pending measurements and the
-  cost estimate for a paid run are in
+- **Keyless results check the wiring only.** The configuration, the Baseten dev run (REA-142), the
+  pending held-out run and the cost estimate for a paid run are in
   [`M05-tools.md`](../docs/development/experiments/M05-tools.md).
 
 ## Pacing and retries (REA-119)
