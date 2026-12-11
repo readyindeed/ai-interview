@@ -105,3 +105,29 @@ def test_langchain_litellm_is_not_locked() -> None:
 def test_langsmiths_pytest_plugin_is_not_loaded(pytestconfig: pytest.Config) -> None:
     """LangSmith stays off (M00 D10): its pytest plugin never runs in our test sessions."""
     assert pytestconfig.pluginmanager.get_plugin("langsmith_plugin") is None
+
+
+# M06 D13 (REA-64): the checkpointer packages, the versions the REA-28 spike
+# resolved under the app's cutoffs. langgraph-checkpoint-postgres has an exact
+# pin; psycopg and psycopg-pool stay on the 3.3 line.
+M06_LOCKED = {
+    "langgraph-checkpoint-postgres": "3.2.1",
+    "psycopg": "3.3.9",
+    "psycopg-binary": "3.3.9",
+    "psycopg-pool": "3.3.3",
+}
+M06_REQUIREMENTS = (
+    "langgraph-checkpoint-postgres==3.2.1",
+    "psycopg[binary]>=3.3.9,<3.4",
+    "psycopg-pool>=3.3.3,<3.4",
+)
+
+
+@pytest.mark.parametrize("requirement", M06_REQUIREMENTS)
+def test_m06_checkpointer_requirements_are_declared(requirement: str) -> None:
+    assert requirement in PYPROJECT["project"]["dependencies"]
+
+
+@pytest.mark.parametrize(("package", "version"), sorted(M06_LOCKED.items()))
+def test_m06_checkpointer_packages_are_locked_once(package: str, version: str) -> None:
+    assert [p["version"] for p in _locked(package)] == [version]

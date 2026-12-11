@@ -164,8 +164,8 @@ Backend commands, run from the repository root:
 | Unit tests (no database, no network) | `uv run pytest tests/unit` |
 | Start / stop the disposable test database (`127.0.0.1:55432`, tmpfs) | `scripts/test-db.sh start` / `scripts/test-db.sh stop` |
 | Integration tests (real PostgreSQL; fail if the URL is unset) | `APP_TEST_DATABASE_URL=<url printed by start> uv run pytest tests/integration` |
-| Apply migrations (the app never migrates itself) | `APP_DATABASE_URL=<url> uv run alembic upgrade head` |
-| Run the API locally | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log` |
+| Apply migrations, then create the report checkpointer's tables (idempotent; the app does neither itself) | `APP_DATABASE_URL=<url> uv run alembic upgrade head` then `APP_DATABASE_URL=<url> uv run python -m app.reports.setup_checkpointer` |
+| Run the API locally (on a Windows host add `--loop asyncio:SelectorEventLoop`: psycopg's async mode needs it) | `APP_DATABASE_URL=<url> uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log` |
 | Migration round trip on a throwaway database (upgrade, no-op upgrade, downgrade base, upgrade, current = head) | `APP_DATABASE_URL=<url> scripts/check-migrations.sh` |
 | Check the prompt manifest and lock; after a prompt change, bump the task versions and rewrite the lock (refuses a missing bump) | `uv run python -m app.content.prompts` / `uv run python -m app.content.prompts --write-lock` |
 | Check that every spike lockfile is current (spikes depend on the app; fix with `uv lock` in the spike) | `scripts/check-spike-locks.sh` |

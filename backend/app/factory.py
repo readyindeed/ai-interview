@@ -6,7 +6,7 @@ never reads the process environment.
 
 import asyncio
 from collections.abc import AsyncIterator, Callable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -41,6 +41,11 @@ from app.persistence.database import build_engine, build_sessionmaker, safe_url
 from app.persistence.readiness import DatabaseReadiness, read_script_head
 from app.readiness import ReadinessCheck
 from app.reports import router as reports_router
+from app.reports.checkpointer import open_checkpointer
+from app.reports.events import JobEvents
+from app.reports.graph import compile_report_graph
+from app.reports.runner import ReportRunner
+from app.reports.service import interrupt_jobs
 from app.security.headers import SecurityHeadersMiddleware
 from app.security.host import HostMiddleware
 from app.security.origin import OriginMiddleware
@@ -71,6 +76,24 @@ async def _sweep_stale_turns(sessionmaker: async_sessionmaker[AsyncSession]) -> 
         logger.warning("startup_sweep_failed", error_type=type(exc).__name__)
         return
     logger.info("startup_sweep_done", failed_turns=swept)
+
+
+async def _sweep_report_jobs(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
+    """M06 D14: a report job ``pending`` or ``running`` in an earlier process has no
+    task any more. It becomes ``interrupted``; only the user resumes it.
+
+    Best effort, like the turn sweep: if it fails, such a job stays ``running`` and
+    cannot be resumed until a later startup sweeps it.
+    """
+    try:
+        async with asyncio.timeout(STARTUP_SWEEP_TIMEOUT_SECONDS):
+            swept = await interrupt_jobs(sessionmaker)
+    except Exception as exc:
+        logger.warning("report_startup_sweep_failed", error_type=type(exc).__name__)
+        return
+    for job_id in swept:
+        logger.info("report_job_interrupted", report_job_id=str(job_id), reason="startup")
+    logger.info("report_startup_sweep_done", interrupted_jobs=len(swept))
 
 
 async def _prune_debug_traces(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
@@ -143,11 +166,29 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.sessionmaker = build_sessionmaker(engine)
     await _sweep_stale_turns(app.state.sessionmaker)
     await _prune_debug_traces(app.state.sessionmaker)
+    # Before any job can start: nothing of an earlier process is still running.
+    await _sweep_report_jobs(app.state.sessionmaker)
     uses_database_readiness = app.state.readiness_check is None
     if uses_database_readiness:
         app.state.readiness_check = DatabaseReadiness(engine, read_script_head())
     try:
-        yield
+        async with AsyncExitStack() as stack:
+            # M06 D13: the checkpointer's own psycopg pool. Opening does not wait for
+            # the database. Its tables come from ``migrate``, never from here.
+            checkpointer = await stack.enter_async_context(open_checkpointer(settings))
+            runner = ReportRunner(
+                app.state.sessionmaker,
+                gateway_factory=app.state.gateway_factory,
+                graph=compile_report_graph(checkpointer),
+                events=app.state.report_events,
+            )
+            app.state.report_runner = runner
+            try:
+                yield
+            finally:
+                # Jobs first: they still write to both pools.
+                await runner.shutdown()
+                del app.state.report_runner
     finally:
         await engine.dispose()
         del app.state.engine
@@ -237,6 +278,9 @@ def create_app(
     app.state.gateway_factory = gateway_factory or default_gateway_factory(
         settings, app.state.credentials, lambda: app.state.fake_script_book
     )
+
+    # M06 A12: live events of report jobs, in this process (the runner publishes).
+    app.state.report_events = JobEvents()
 
     install_error_handlers(app)
     interview_router.install_error_handler(app)

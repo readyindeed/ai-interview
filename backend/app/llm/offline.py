@@ -43,6 +43,9 @@ OFFLINE_ENV: dict[str, str] = {
     "LANGSMITH_TRACING": "false",
     "LANGCHAIN_TRACING_V2": "false",
     "LITELLM_MODE": "PRODUCTION",
+    # Not LiteLLM's, but read the same way, when LangGraph is imported (REA-28 spike,
+    # REA-64): a checkpoint restores only the types the report state names.
+    "LANGGRAPH_STRICT_MSGPACK": "true",
 }
 
 # Never set: their presence would allow LangSmith uploads.

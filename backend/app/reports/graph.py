@@ -343,5 +343,12 @@ async def finished_criteria(graph: ReportGraph, thread_id: str) -> set[str]:
     return set(snapshot.values.get("evaluations", ()))
 
 
+async def has_checkpoint(graph: ReportGraph, thread_id: str) -> bool:
+    """Whether the thread has a checkpoint to resume from. A job that never ran has
+    none, and LangGraph would refuse to resume it (``EmptyInputError``)."""
+    snapshot = await graph.aget_state(_config(thread_id))
+    return snapshot.created_at is not None
+
+
 def _config(thread_id: str) -> RunnableConfig:
     return {"configurable": {"thread_id": thread_id}}

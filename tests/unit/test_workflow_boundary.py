@@ -1,5 +1,6 @@
 """LangChain and LangGraph stay inside ``app.interview.workflow`` and ``app.llm`` (M02 D8),
-and the two report modules that render prompts and run the graph (M06 D10, D15).
+and the report modules that render prompts, run the graph and hold its checkpointer
+(M06 D10, D13, D15).
 
 The domain rules (``app.interview.domain``) are checked more strictly by
 ``test_interview_domain_boundary``; this test covers the rest of the app, so a
@@ -23,6 +24,9 @@ ALLOWED = (
     # Two files, not the package: scoring, evidence and the service stay free of them.
     APP_ROOT / "reports" / "prompts.py",
     APP_ROOT / "reports" / "graph.py",
+    # The checkpointer's pool and its one-shot setup (M06 D13; REA-64).
+    APP_ROOT / "reports" / "checkpointer.py",
+    APP_ROOT / "reports" / "setup_checkpointer.py",
 )
 
 
