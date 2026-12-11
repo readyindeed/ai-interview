@@ -4,6 +4,10 @@
 * ``GET /report-jobs/{job_id}`` and ``GET /sessions/{id}/report-job`` return the
   job; the second is for a client that only knows the session, after a reload.
 * ``GET /sessions/{id}/report`` returns the finished report.
+* ``POST /report-jobs/{job_id}/resume`` resumes a failed or interrupted job (REA-64).
+
+A request or a resume returns 202 once its transaction has committed; the job then
+runs in its own task (``app.reports.runner``), never tied to this request.
 
 The request body is empty on purpose: the server alone decides what the evidence
 is. The job's evidence snapshot is never returned. POST is an unsafe method, so
@@ -23,6 +27,7 @@ from app.interview.service import StoredDataError
 from app.observability.llm_calls import UsageTotals, report_job_usage_totals
 from app.reports import service
 from app.reports.models import CriterionResultRow, FeedbackReport, ReportJob
+from app.reports.runner import ReportRunner
 from app.reports.schemas import (
     CriterionStatus,
     EvidenceRefs,
@@ -41,15 +46,20 @@ _STATUS: dict[ErrorCode, int] = {
     "report_not_found": 404,
     "provider_key_missing": 422,
     "model_capability_missing": 422,
+    "shutting_down": 503,
     # Everything else is 409.
 }
 
 _ERRORS: dict[int | str, dict[str, object]] = {
-    status: {"model": ErrorBody} for status in (404, 409, 422)
+    status: {"model": ErrorBody} for status in (404, 409, 422, 503)
 }
 
 
 class RequestReportBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class ResumeJobBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
@@ -76,6 +86,9 @@ class JobOut(BaseModel):
     finished_at: datetime | None
     interrupted_at: datetime | None
     usage_totals: UsageTotals
+    # After a resume, a call made before a crash can have been made, and billed,
+    # again: checkpoints do not give exactly-once billing (D14). The UI says so.
+    repeat_billing_possible: bool
 
     @classmethod
     def from_row(cls, row: ReportJob, totals: UsageTotals) -> JobOut:
@@ -100,6 +113,7 @@ class JobOut(BaseModel):
                 finished_at=row.finished_at,
                 interrupted_at=row.interrupted_at,
                 usage_totals=totals,
+                repeat_billing_possible=row.attempt > 1,
             )
         except ValidationError:
             raise StoredDataError("report_jobs failed validation") from None
@@ -177,12 +191,30 @@ async def request_report(
     session_id: uuid.UUID, body: RequestReportBody, request: Request
 ) -> JSONResponse:
     state = request.app.state
+    runner: ReportRunner = state.report_runner
+    runner.ensure_accepting()
     row = await service.request_report(
         state.sessionmaker,
         settings=state.settings,
         credentials=state.credentials,
         session_id=session_id,
     )
+    runner.start(row, resumed=False)
+    return await _job(request, row, status_code=202)
+
+
+@router.post("/report-jobs/{job_id}/resume", status_code=202, responses=_ERRORS)
+async def resume_job(job_id: uuid.UUID, body: ResumeJobBody, request: Request) -> JSONResponse:
+    state = request.app.state
+    runner: ReportRunner = state.report_runner
+    runner.ensure_accepting()
+    row = await service.resume_job(
+        state.sessionmaker,
+        settings=state.settings,
+        credentials=state.credentials,
+        job_id=job_id,
+    )
+    runner.start(row, resumed=True)
     return await _job(request, row, status_code=202)
 
 

@@ -2,12 +2,11 @@
 
 Specification of the report engine, written as it is built. This version covers the contracts and
 the scoring (REA-21, M06-T01), the report request with its frozen evidence (REA-37, M06-T03), the
-evaluation of criteria with the model (REA-47, M06-T04), and the workflow with its synthesis (REA-58,
-M06-T05).
+evaluation of criteria with the model (REA-47, M06-T04), the workflow with its synthesis (REA-58,
+M06-T05), and the job runner with the PostgreSQL checkpointer (REA-64, M06-T06).
 Decisions:
 [M06 Technical Decisions](https://linear.app/ready-indeed/document/m06-technical-decisions-a2cee76a5023)
-(D1–D12, D15; A1–A12, A14, A18, A21–A23). Not built yet: the job runner, the PostgreSQL checkpointer
-and the UI. Nothing in the app starts the workflow yet, so a requested job stays `pending`.
+(D1–D15; A1–A14, A16, A18, A20–A23). Not built yet: the progress stream and the UI (T07).
 
 ## 1. Where things are
 
@@ -26,7 +25,9 @@ and the UI. Nothing in the app starts the workflow yet, so a requested job stays
 | `backend/app/reports/graph.py` | The LangGraph workflow, `run_report()` |
 | `backend/app/reports/persistence.py` | `save_report()`: the only writer of report rows |
 | `backend/app/reports/progress.py`, `events.py` | Counting finished criteria; live events in this process |
-| `backend/app/reports/errors.py` | `ReportRunError`: the report's own failure codes |
+| `backend/app/reports/errors.py` | `ReportRunError`: the report's own failure codes; which failed jobs can be resumed |
+| `backend/app/reports/runner.py` | `ReportRunner`: the job tasks, resume, shutdown |
+| `backend/app/reports/checkpointer.py`, `setup_checkpointer.py` | The psycopg pool and saver; the one-shot `setup()` |
 | `backend/app/reports/models.py` | `report_jobs`, `feedback_reports`, `criterion_results` (migration `0009_reports`) |
 
 ## 2. The rubric
@@ -268,4 +269,88 @@ that criterion, or null if the call's row could not be recorded.
 **Progress.** Each finished or failed criterion updates `report_jobs.progress` and publishes one
 `job.progress` event (`JobEvents`, in memory, no replay). A resume starts `done` from the checkpoint
 and `failed` from 0. A progress write that fails is only logged. The terminal events `job.completed`
-and `job.failed` belong to the job runner (T06).
+and `job.failed` are published by the job runner (section 10).
+
+## 10. Running jobs
+
+```mermaid
+stateDiagram-v2
+    [*] --> pending: request
+    pending --> running: the job's task starts
+    running --> completed: save_report
+    running --> failed: an error
+    pending --> interrupted: startup sweep
+    running --> interrupted: startup sweep or shutdown
+    failed --> running: resume (retryable or fixable code)
+    interrupted --> running: resume
+```
+
+`pending → interrupted` is the startup sweep's: a job whose process died before its task started
+(approved for REA-64, 2026-12-11).
+
+**A job is an `asyncio` task of the app process** (`ReportRunner`, in `app.state.report_runner`). The
+request or resume route starts it once its transaction has committed and returns 202. The task is not
+tied to the request: closing the client, or an SSE stream, does not stop it. One process only.
+
+**Each attempt** gets a new gateway from `app.state.gateway_factory` for the session's provider and
+frozen models, the report recorder, and a new `parent_execution_id`. Its log lines carry
+`report_job_id` (bound inside the task): `report_job_started`, `report_job_resumed`,
+`report_job_completed`, `report_job_failed`, `report_job_interrupted`. Debug traces are not written
+for report calls yet.
+
+**Failure.** `running → failed` with the error's code and a fixed message by code (never exception or
+provider text), and a `job.failed` event.
+
+**Resume** (`POST /api/report-jobs/{id}/resume`, body `{}`, 202):
+
+| Check, in order | Refusal |
+|---|---|
+| The app is shutting down | 503 `shutting_down` |
+| The job exists | 404 `report_job_not_found` |
+| It is `failed` or `interrupted` | 409 `invalid_job_state` |
+| A `failed` job's code is resumable (below) | 409 `job_not_retryable` |
+| The provider key is in memory (skipped in fake mode) | 422 `provider_key_missing` |
+| Compare-and-set `failed | interrupted → running`, `attempt + 1` | 409 `invalid_job_state` |
+
+A code is resumable if `ERROR_TABLE` marks it retryable, or its user action is `configure_key` or
+`check_provider_account` (the user can fix those, A22), or it is a report code marked retryable
+(`criterion_output_invalid`, `synthesis_output_invalid`). Anything else, including an unknown code,
+is not. Of two resumes at once, exactly one gets 202.
+
+With a checkpoint for the job's thread, LangGraph continues from it: finished criteria are not asked
+again. Without one (the job was `pending` when its process died), the run starts again from the frozen
+evidence. If the prompt versions changed since the request, the resume continues with the current
+prompts and logs `report_prompt_versions_changed`; each `llm_calls` row records the version it used.
+
+**Billing.** After any resume the job view has `repeat_billing_possible: true`. Calls in flight at a
+failure or a shutdown run again, and a crash can lose finished results that were not yet checkpointed:
+checkpoints do not give exactly-once billing.
+
+**Startup** (lifespan, before any job can start): `pending | running → interrupted`. Best effort, with
+the 2 s budget of the turn sweep: if it fails, `report_startup_sweep_failed` is logged, the app starts,
+and such a job stays `running` and cannot be resumed until a later startup sweeps it. Nothing resumes
+on its own.
+
+**Shutdown:** new requests and resumes get 503 `shutting_down`; the tasks are cancelled, given 10 s, and
+their jobs marked `interrupted` under `asyncio.shield`. A job that did not get its task is left for the
+next startup sweep. Compose gives the app 20 s to stop (`stop_grace_period`).
+
+## 11. The checkpointer
+
+`AsyncPostgresSaver` on its own psycopg pool (`min_size=1`, `max_size=4`, `autocommit=True`,
+`prepare_threshold=0`, `row_factory=dict_row`), opened in the lifespan without waiting for the
+database and closed after the jobs stop. The DSN is `APP_DATABASE_URL` without `+asyncpg`; it is never
+logged. `LANGGRAPH_STRICT_MSGPACK=true` (set with the offline environment) restores only the types the
+state names.
+
+**Connections per app process:** SQLAlchemy 5 + 5 overflow, plus 4 for the checkpointer: at most 14.
+
+**Tables.** `checkpoint_migrations`, `checkpoints`, `checkpoint_blobs`, `checkpoint_writes` are created
+by `python -m app.reports.setup_checkpointer` (idempotent), which the Compose `migrate` service runs
+after `alembic upgrade head`; the integration tests' database fixture does the same. The app never
+calls `setup()`, and Alembic never touches these tables. They hold recovery state only; the report
+never depends on them.
+
+**Windows host:** psycopg's async mode refuses the default `ProactorEventLoop`. Run uvicorn with
+`--loop asyncio:SelectorEventLoop`; the integration tests and `setup_checkpointer` select it
+themselves. Docker and CI run on Linux. Not verified on Windows in REA-64.

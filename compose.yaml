@@ -44,7 +44,9 @@ services:
 
   migrate:
     build: *app-build
-    command: ["alembic", "upgrade", "head"]
+    # The migrations, then the report checkpointer's tables (M06 A16). Both are
+    # idempotent; the app never runs either.
+    command: ["sh", "-c", "alembic upgrade head && python -m app.reports.setup_checkpointer"]
     environment: *app-environment
     depends_on:
       db:
@@ -70,6 +72,9 @@ services:
         condition: service_completed_successfully
     ports:
       - "127.0.0.1:${APP_HOST_PORT:-8000}:8000"
+    # On stop, running report jobs get 10 s to end before they are marked
+    # interrupted (M06 D14); Docker's default of 10 s would kill the app first.
+    stop_grace_period: 20s
     healthcheck:
       test:
         - CMD

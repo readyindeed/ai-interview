@@ -1,6 +1,8 @@
 """Requesting a report and reading its job (M06 D7, D8, A2, A6, A22; REA-37).
 
-Real PostgreSQL, no provider key, no model call: building a gateway fails the test.
+Real PostgreSQL, no provider key. The request itself calls no model. Since REA-64 the
+job then starts in its own task; here its model never answers, so no call completes
+and the app's shutdown interrupts it (the runner is tested in ``test_report_runner``).
 """
 
 import asyncio
@@ -16,7 +18,9 @@ from sqlalchemy import func, select, text
 from app.canvas.repository import CanvasRevisionRow
 from app.config import Settings
 from app.factory import create_app
+from app.llm.contracts import ModelConfig
 from app.llm.fake import FakeStructured
+from app.llm.gateway import AttemptRecorder, AttemptTracer, LlmGateway
 from app.observability.models import LlmCall
 from app.reports import service
 from app.reports.evidence import load_evidence
@@ -37,6 +41,8 @@ from tests.integration.test_decision_first_api import Adapters, adapter
 from tests.integration.test_migrations import CRITERION_INSERT, REPORT_INSERT, _criterion, _report
 from tests.integration.test_turn_commit import MOVE_ON
 from tests.integration.test_turns_api import post_turn
+from tests.report_eval_fixtures import CRITERIA
+from tests.report_graph_fixtures import ReportModel
 
 FAKE_KEY = "sk-test-key-for-checks-only"
 
@@ -51,12 +57,27 @@ class NoGateways:
         raise AssertionError("a report request must not build an LLM gateway")
 
 
+class SilentGateways:
+    """The job's gateways: their model never answers."""
+
+    def __init__(self) -> None:
+        self.model = ReportModel(hold=tuple(CRITERIA))
+
+    def __call__(
+        self,
+        provider: str,
+        model_config: ModelConfig,
+        recorder: AttemptRecorder,
+        tracer: AttemptTracer | None,
+    ) -> LlmGateway:
+        return LlmGateway(provider, self.model, model_config=model_config, recorder=recorder)
+
+
 @pytest.fixture
 async def client(sessionmaker: Maker, test_settings: Settings) -> AsyncIterator[httpx.AsyncClient]:
-    gateways = NoGateways()
+    gateways = SilentGateways()
     async with serve(create_app(fake_mode(test_settings), gateway_factory=gateways)) as c:
         yield c
-    assert gateways.calls == 0
 
 
 async def post(client: httpx.AsyncClient, session_id: uuid.UUID) -> httpx.Response:
@@ -124,13 +145,25 @@ async def test_a_request_creates_one_pending_job(
             "estimated_cost_usd": 0.0,
             "incomplete": False,
         },
+        "repeat_billing_possible": False,
     }
     assert job["created_at"] is not None
 
-    by_id = await client.get(f"/api/report-jobs/{job['id']}")
+    # The job's task starts it; nothing else about it changes.
+    async with asyncio.timeout(10):
+        while (  # noqa: ASYNC110 -- a test polls what no event announces
+            by_id := await client.get(f"/api/report-jobs/{job['id']}")
+        ).json()["job"]["status"] == "pending":
+            await asyncio.sleep(0.01)
     by_session = await client.get(f"/api/sessions/{session_id}/report-job")
     assert (by_id.status_code, by_session.status_code) == (200, 200)
-    assert by_id.json() == by_session.json() == body
+    started = by_id.json()["job"]["started_at"]
+    assert started is not None
+    assert (
+        by_id.json()
+        == by_session.json()
+        == {"job": {**job, "status": "running", "started_at": started}}
+    )
 
     [row] = await jobs(sessionmaker)
     assert row.thread_id == f"report:{row.id}"
@@ -263,7 +296,7 @@ async def test_the_quality_model_must_support_structured_output(
         model_config={"fast": "f", "balanced": "b", "quality": "gpt-5.4-mini"},
     )
     settings = fake_mode(test_settings, llm_adapter="litellm", openai_api_key=FAKE_KEY)
-    async with serve(create_app(settings, gateway_factory=NoGateways())) as client:
+    async with serve(create_app(settings, gateway_factory=SilentGateways())) as client:
         response = await post(client, session_id)
     assert response.status_code == expected
     if expected == 422:

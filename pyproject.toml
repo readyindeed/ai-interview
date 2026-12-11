@@ -14,9 +14,14 @@ dependencies = [
     # 2026-12-02. tests/unit/test_supply_chain.py checks the pins and the lock.
     "langchain-core==1.8.4",
     "langgraph==1.2.24",
+    # M06 D13 (REA-64): the report checkpointer, as resolved by the REA-28 spike
+    # under the cutoffs below. psycopg is LGPL-3.0 (license note: REA-134).
+    "langgraph-checkpoint-postgres==3.2.1",
     # Exact pin (M00 D10, M01 D2 amendment of 2026-11-29). Never 1.107.0, 1.82.7
     # or 1.82.8. tests/unit/test_supply_chain.py checks the pin and the lock.
     "litellm==1.111.0",
+    "psycopg[binary]>=3.3.9,<3.4",
+    "psycopg-pool>=3.3.3,<3.4",
     "pydantic>=2.14.4,<3",
     "pydantic-settings>=2.16.3,<3",
     "pyyaml>=6.0.4,<7",

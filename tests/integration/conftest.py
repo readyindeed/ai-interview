@@ -5,8 +5,10 @@ prints as ``APP_TEST_DATABASE_URL``. Without it these tests fail; they never
 skip silently.
 """
 
+import asyncio
 import os
-from collections.abc import AsyncIterator, Iterator
+import sys
+from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 
 import pytest
@@ -17,6 +19,8 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.config import Settings
 from app.persistence.database import build_engine, build_sessionmaker
+from app.reports.checkpointer import event_loop_factory
+from app.reports.setup_checkpointer import setup_checkpointer
 from tests.integration.interview_fixtures import clear_interview_tables
 from tests.outbound_guard import OutboundGuard, guarded
 
@@ -27,6 +31,17 @@ PROBE_TABLE = "_test_persistence_probe"
 # Read at import time: the root conftest removes every APP_* variable before
 # each test, so the fixtures below cannot read it from the environment later.
 _TEST_DATABASE_URL = os.environ.get("APP_TEST_DATABASE_URL")
+
+
+if sys.platform == "win32":
+    # Defined on Windows only: pytest-asyncio requires a non-empty mapping from it.
+
+    def pytest_asyncio_loop_factories(
+        config: pytest.Config, item: pytest.Item
+    ) -> dict[str, Callable[[], asyncio.AbstractEventLoop]]:
+        """M06 A20: on a Windows host the tests run on a selector loop, which psycopg's
+        async mode (the report checkpointer) needs. Elsewhere the default loop."""
+        return {"selector": asyncio.SelectorEventLoop}
 
 
 @pytest.fixture(scope="session", autouse=True)
@@ -81,13 +96,15 @@ def alembic_config(settings: Settings) -> Config:
 
 @pytest.fixture(scope="session")
 def migrated_database(test_settings: Settings, test_database_url: str) -> Iterator[None]:
-    """Bring the test database to the head revision once per test session.
+    """Prepare the test database once per test session, as the Compose ``migrate``
+    service does (M06 A16): ``alembic upgrade head``, then the checkpoint tables.
 
     Session fixtures are set up before the per-test ``no_outbound`` guard, so this
     one installs the guard itself.
     """
     with guarded([database_destination(test_database_url)]):
         command.upgrade(alembic_config(test_settings), "head")
+    asyncio.run(setup_checkpointer(test_settings), loop_factory=event_loop_factory())
     yield
 
 

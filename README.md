@@ -32,7 +32,7 @@ Open `http://127.0.0.1:8000`. The status page should show "API OK" and "Database
 Compose builds the image from source and starts three services:
 
 - `db`: PostgreSQL 18, with its data in the `pgdata` volume. Its port is not published.
-- `migrate`: runs `alembic upgrade head` once, then exits.
+- `migrate`: runs `alembic upgrade head` and creates the report checkpointer's tables (`python -m app.reports.setup_checkpointer`) once, then exits.
 - `app`: starts only after `migrate` succeeds, and is published on `127.0.0.1` only.
 
 Logs: `docker compose logs -f app`. Each service keeps at most 3 log files of 10 MB.
@@ -64,6 +64,8 @@ To run the API directly on your machine instead, against a database you provide 
 uv sync --locked
 APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log
 ```
+
+On a Windows host, add `--loop asyncio:SelectorEventLoop`: the report checkpointer uses psycopg, whose async mode does not run on Windows' default event loop. Docker Compose is not affected.
 
 Settings come from `APP_*` environment variables: `APP_ENV`, `APP_DATABASE_URL`, `APP_ALLOWED_HOSTS`, `APP_ALLOWED_ORIGINS`, `APP_LOG_LEVEL`, `APP_STATIC_DIR`, and for the LLM `APP_LLM_ADAPTER`, `APP_OPENAI_MODEL`, `APP_BASETEN_MODEL`, `APP_OPENAI_API_KEY` and `APP_BASETEN_API_KEY` (see `.env.example`). Provider keys are optional here: a key entered in the app is kept only in memory and takes precedence. `APP_STATIC_DIR` points at a built `frontend/dist`; the image sets it, and in development it stays unset. Lists are JSON, for example `APP_ALLOWED_ORIGINS='["http://127.0.0.1:8000"]'`.
 
@@ -148,12 +150,13 @@ The Playwright test checks that the status page shows API and database OK and re
 
 ## Migrations
 
-The app never migrates the database itself. In Compose, the one-shot `migrate` service runs `alembic upgrade head` before `app` starts, so `docker compose up --build -d` also applies new migrations after a `git pull`.
+The app never migrates the database itself. In Compose, the one-shot `migrate` service runs `alembic upgrade head` and then creates the tables of the report workflow's checkpointer (LangGraph's own; Alembic never touches them) before `app` starts, so `docker compose up --build -d` also applies new migrations after a `git pull`.
 
-Outside Compose, run Alembic yourself. It reads the database URL from `APP_DATABASE_URL`, not from `alembic.ini`:
+Outside Compose, run both yourself. They read the database URL from `APP_DATABASE_URL`, not from `alembic.ini`, and both are safe to run again:
 
 ```bash
 APP_DATABASE_URL=<url> uv run alembic upgrade head
+APP_DATABASE_URL=<url> uv run python -m app.reports.setup_checkpointer
 APP_DATABASE_URL=<url> uv run alembic current
 ```
 

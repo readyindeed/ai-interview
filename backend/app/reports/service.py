@@ -20,11 +20,12 @@ LiteLLM, which takes seconds, and no row may stay locked that long. What it read
 
 import asyncio
 import uuid
+from collections.abc import Iterable
 from typing import Literal
 
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -34,6 +35,7 @@ from app.interview.models import InterviewSession
 from app.interview.service import StoredDataError
 from app.llm.contracts import ModelConfig, StructuredSupport
 from app.llm.gateway import structured_output_support
+from app.reports.errors import failure_message, failure_resumable
 from app.reports.evidence import build_evidence, load_scenario
 from app.reports.models import (
     ONE_OPEN_JOB_INDEX,
@@ -65,6 +67,9 @@ type ErrorCode = Literal[
     "model_capability_missing",
     "report_job_not_found",
     "report_not_found",
+    "invalid_job_state",
+    "job_not_retryable",
+    "shutting_down",
 ]
 
 _MESSAGES: dict[ErrorCode, str] = {
@@ -78,6 +83,9 @@ _MESSAGES: dict[ErrorCode, str] = {
     "model_capability_missing": "The session's model cannot produce a report.",
     "report_job_not_found": "Report job not found.",
     "report_not_found": "This session has no report yet.",
+    "invalid_job_state": "This report job cannot be resumed in its current state.",
+    "job_not_retryable": "This report job failed in a way that resuming cannot fix.",
+    "shutting_down": "The app is shutting down. Try again after it restarts.",
 }
 
 
@@ -226,6 +234,115 @@ def _is_open_job_violation(exc: IntegrityError) -> bool:
     """asyncpg's exception (the DBAPI error's cause) names the violated index."""
     cause = getattr(exc.orig, "__cause__", None)
     return getattr(cause, "constraint_name", None) == ONE_OPEN_JOB_INDEX
+
+
+# --- the job's states (D7, D14; REA-64) -------------------------------------------------------
+
+# The states a user resume starts from (D7).
+RESUMABLE_STATUSES = ("failed", "interrupted")
+# The states that need a task of this process (D14): none survives a restart.
+LIVE_STATUSES = ("pending", "running")
+
+
+async def interrupt_jobs(
+    sessionmaker: Sessionmaker, job_ids: Iterable[uuid.UUID] | None = None
+) -> list[uuid.UUID]:
+    """``pending | running -> interrupted``. Without ``job_ids``: every such job, the
+    startup sweep (D14). Returns the jobs it changed."""
+    query = (
+        update(ReportJob)
+        .where(ReportJob.status.in_(LIVE_STATUSES))
+        .values(status="interrupted", interrupted_at=func.now())
+        .returning(ReportJob.id)
+    )
+    if job_ids is not None:
+        query = query.where(ReportJob.id.in_(list(job_ids)))
+    async with sessionmaker() as db, db.begin():
+        return list((await db.execute(query)).scalars())
+
+
+async def mark_running(sessionmaker: Sessionmaker, job_id: uuid.UUID) -> bool:
+    """``pending -> running`` before the first call of a new job. False if the job
+    is no longer ``pending``."""
+    async with sessionmaker() as db, db.begin():
+        changed = await db.execute(
+            update(ReportJob)
+            .where(ReportJob.id == job_id, ReportJob.status == "pending")
+            .values(status="running", started_at=func.now())
+            .returning(ReportJob.id)
+        )
+        return changed.first() is not None
+
+
+async def mark_failed(sessionmaker: Sessionmaker, job_id: uuid.UUID, code: str) -> bool:
+    """``running -> failed`` with ``code`` and its fixed message. False if the job is
+    no longer ``running`` (a shutdown interrupted it meanwhile)."""
+    async with sessionmaker() as db, db.begin():
+        changed = await db.execute(
+            update(ReportJob)
+            .where(ReportJob.id == job_id, ReportJob.status == "running")
+            .values(
+                status="failed",
+                error_code=code,
+                error_message=failure_message(code),
+                finished_at=func.now(),
+            )
+            .returning(ReportJob.id)
+        )
+        return changed.first() is not None
+
+
+async def resume_job(
+    sessionmaker: Sessionmaker,
+    *,
+    settings: Settings,
+    credentials: CredentialStore,
+    job_id: uuid.UUID,
+) -> ReportJob:
+    """``failed | interrupted -> running`` for a user resume (D7, D8, A8, A22).
+
+    The checks read the job; the compare-and-set decides. Of two resumes at once,
+    the second waits for the first's row lock, then finds ``running``: 409.
+    """
+    async with sessionmaker() as db, db.begin():
+        job = await db.get(ReportJob, job_id)
+        if job is None:
+            raise ReportError("report_job_not_found")
+        if job.status not in RESUMABLE_STATUSES:
+            raise ReportError("invalid_job_state")
+        if job.status == "failed" and not failure_resumable(job.error_code):
+            raise ReportError("job_not_retryable")
+        if _key_missing(settings, credentials, job.provider):
+            raise ReportError("provider_key_missing")
+        changed = await db.execute(
+            update(ReportJob)
+            .where(ReportJob.id == job_id, ReportJob.status.in_(RESUMABLE_STATUSES))
+            .values(
+                status="running",
+                attempt=ReportJob.attempt + 1,
+                started_at=func.now(),
+                finished_at=None,
+                error_code=None,
+                error_message=None,
+            )
+            .returning(ReportJob.id)
+        )
+        if changed.first() is None:
+            raise ReportError("invalid_job_state")
+        resumed = await db.get(ReportJob, job_id, populate_existing=True)
+    if resumed is None:  # the update above found it
+        raise ReportError("report_job_not_found")
+    return resumed
+
+
+async def session_model_config(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> ModelConfig:
+    """The session's frozen models, for a job's gateway (the same provider and models)."""
+    async with sessionmaker() as db:
+        session = await _get_session(db, session_id)
+    try:
+        return ModelConfig.model_validate(session.model_config)
+    except ValidationError:
+        raise StoredDataError("interview_sessions.model_config failed validation") from None
 
 
 # --- reads ---------------------------------------------------------------------------------

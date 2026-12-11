@@ -439,26 +439,25 @@ async def test_the_reference_design_never_reaches_a_prompt_or_an_event(
     assert CANARY_PATTERN.search(" ".join(str(e.payload) for e in events)) is None
 
 
-async def test_no_checkpoint_tables_exist_after_a_turn(
-    sessionmaker: Maker, test_settings: Settings
-) -> None:
-    """D8: no checkpointer, so LangGraph never creates its checkpoint tables."""
+async def test_a_turn_writes_no_checkpoint(sessionmaker: Maker, test_settings: Settings) -> None:
+    """D8: the turn graph has no checkpointer. The checkpoint tables exist since M06
+    (A16: the report workflow's, created by ``migrate``), but a turn adds no row."""
+
+    async def rows() -> dict[str, int]:
+        async with sessionmaker() as db:
+            return {
+                # Fixed table names, no input.
+                table: (await db.execute(text(f"SELECT count(*) FROM {table}"))).scalar_one()  # noqa: S608
+                for table in ("checkpoints", "checkpoint_writes", "checkpoint_blobs")
+            }
+
+    before = await rows()
     adapters = Adapters([adapter(FakeStructured.of(DECISION))])
     app = create_app(fake_mode(test_settings), gateway_factory=adapters)
     async with serve(app) as client:
         session_id = await new_session(client)
         await post_turn(client, session_id, "Ready.")
-    async with sessionmaker() as db:
-        found = (
-            await db.execute(
-                text(
-                    "SELECT table_name FROM information_schema.tables "
-                    "WHERE table_schema NOT IN ('pg_catalog', 'information_schema') "
-                    "AND (table_name LIKE '%checkpoint%' OR table_name LIKE '%langgraph%')"
-                )
-            )
-        ).all()
-    assert found == []
+    assert await rows() == before
 
 
 async def test_fake_mode_without_a_fixture_runs_a_decision_first_turn(
