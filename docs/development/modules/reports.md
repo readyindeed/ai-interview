@@ -1,9 +1,11 @@
 # Module: reports
 
 Specification of the report engine, written as it is built. This version covers the contracts and
-the scoring (REA-21, M06-T01): the rubric, the result schemas and the aggregation. Decisions:
+the scoring (REA-21, M06-T01), and the report request with its frozen evidence (REA-37, M06-T03).
+Decisions:
 [M06 Technical Decisions](https://linear.app/ready-indeed/document/m06-technical-decisions-a2cee76a5023)
-(D1–D4, D10, D11; A2, A3, A8). Not built yet: tables, LLM calls, the workflow and the UI.
+(D1–D8, D10–D12; A1–A6, A8, A21, A22). Not built yet: LLM calls, the workflow, the job runner and the
+UI. A requested job stays `pending`.
 
 ## 1. Where things are
 
@@ -12,8 +14,11 @@ the scoring (REA-21, M06-T01): the rubric, the result schemas and the aggregatio
 | `content/scenarios/<id>/rubric.yaml` | The rubric of a scenario |
 | `backend/app/content/schemas.py` | `Rubric`, `RubricCriterion`. They live in `content`, which validates them at startup; `reports` imports `content`, never the other way round |
 | `backend/app/content/projection.py` | `ReportProjection`: what a report may see of the scenario |
-| `backend/app/reports/schemas.py` | `CriterionResult`, `SynthesisOutput`: what the model returns |
+| `backend/app/reports/schemas.py` | `CriterionResult`, `SynthesisOutput`: what the model returns. Below them, the JSONB models of the report tables |
 | `backend/app/reports/scoring.py` | `aggregate()`: the scores |
+| `backend/app/reports/service.py`, `router.py` | The report request and the reads |
+| `backend/app/reports/evidence.py` | Freezing the evidence; checking the references a model returns |
+| `backend/app/reports/models.py` | `report_jobs`, `feedback_reports`, `criterion_results` (migration `0009_reports`) |
 
 ## 2. The rubric
 
@@ -120,3 +125,55 @@ are not calibrated against human labels yet.
 a `text` (1–400 characters), at least one criterion ID and 0–8 evidence refs. Refs are optional: a
 topic that never came up has nothing to cite. There is no score field, so synthesis cannot change a
 score.
+
+## 6. Requesting a report
+
+Finishing an interview never requests a report. The candidate does, with
+`POST /api/sessions/{id}/report-jobs` and the body `{}`: 202 with `{job}`. No model is called.
+
+In one transaction the server locks the session row, checks the request, freezes the canvas, stores
+the evidence and inserts the job as `pending`. A refusal leaves nothing behind. The checks, in order:
+
+| Status and code | When |
+|---|---|
+| 404 `session_not_found` | No such session |
+| 409 `session_not_finished` | The interview is not completed (an early finish counts as completed) |
+| 409 `report_unsupported_snapshot` | The scenario snapshot is older than version 4 |
+| 409 `report_exists` | The session has a report; V1 makes one per session |
+| 409 `report_job_exists` | The session has a job that is not completed, a failed one included |
+| 422 `provider_key_missing` | No key for the session's provider; not checked in fake mode |
+| 422 `model_capability_missing` | LiteLLM's local map says the Quality model has no structured output; not checked in fake mode. An unknown model is allowed |
+
+Two things stop a second job: the session lock, which makes parallel requests wait for each other,
+and the partial unique index `uq_report_jobs_open`, the database's own guarantee.
+
+| Read | Result |
+|---|---|
+| `GET /api/report-jobs/{job_id}` | `{job}`, or 404 `report_job_not_found` |
+| `GET /api/sessions/{id}/report-job` | The session's `{job}`, for a client that lost the job id in a reload |
+| `GET /api/sessions/{id}/report` | `{report}`, or 404 `report_not_found`; scores are JSON strings, so no digit is lost |
+
+`usage_totals` of a job sums the known values of its calls; `incomplete: true` means some were
+unknown, so the sums are a lower bound.
+
+## 7. Frozen evidence
+
+`report_jobs.evidence_snapshot` (`evidence.v1`) lists what the report is judged on. It holds ids,
+sha256 hashes and recorded facts, never message or canvas text: the rows it points at cannot change
+any more, and a hash shows it if one did.
+
+- The messages and canvas revisions of **completed** turns. A failed or cancelled turn is not
+  evidence: what the candidate wrote there was never answered.
+- The canvas at request time.
+- Coverage, hints used, constraints introduced and how each phase ended.
+- The versions: scenario hash, rubric, reference design hash, provider, Quality model, workflow and
+  prompts (empty until M06-T04).
+
+**Aliases.** A model sees `M1..Mn` for messages (transcript order, the candidate before the
+assistant) and `R<revision_no>` for canvas revisions, because it copies short names more reliably
+than UUIDs. Revision numbers can have gaps: `R1, R3` means revision 2 belongs to a failed turn.
+
+**Checking a reference.** `validate_ref` resolves the alias within the job and, for a canvas, checks
+that the nodes and edges exist in that revision. Otherwise it raises `EvidenceRefError` with
+`unknown_alias`, `unknown_node_id`, `unknown_edge_id` or `revision_not_in_session`. A bad reference
+is never dropped or repaired, and no reference can reach another session.

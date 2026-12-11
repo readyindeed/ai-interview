@@ -1,0 +1,289 @@
+"""Report requests and reads (M06 D7, D8, A2, A6, A22; REA-37).
+
+``request_report`` creates the one job of a finished session and freezes the
+evidence it will be judged on. It makes no model call. Everything happens in
+one transaction, so a refusal or a failure leaves nothing behind:
+
+1. lock the session row (``FOR UPDATE``), then the draft (inside ``freeze``):
+   the same lock order as a turn. Parallel requests run one after the other;
+2. the checks, in the order of ``request_report``;
+3. freeze the canvas, build the evidence, insert the job.
+
+The session lock already stops a second job; the partial unique index
+``uq_report_jobs_open`` is the database's own guarantee on top of it, and its
+violation is the same ``report_job_exists``.
+
+The structured-output check runs before the transaction: its first call imports
+LiteLLM, which takes seconds, and no row may stay locked that long. What it reads
+(the session's provider and models) never changes.
+"""
+
+import asyncio
+import uuid
+from typing import Literal
+
+import structlog
+from pydantic import ValidationError
+from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.canvas import service as canvas_service
+from app.config import Settings
+from app.content.projection import ReportProjection, ScenarioSnapshot
+from app.interview.models import InterviewSession
+from app.interview.service import StoredDataError
+from app.llm.contracts import ModelConfig, StructuredSupport
+from app.llm.gateway import structured_output_support
+from app.reports.evidence import build_evidence
+from app.reports.models import (
+    ONE_OPEN_JOB_INDEX,
+    OPEN_STATUSES,
+    CriterionResultRow,
+    FeedbackReport,
+    ReportJob,
+)
+from app.reports.schemas import JobProgress
+from app.settings.credentials import CredentialStore
+
+logger = structlog.stdlib.get_logger(__name__)
+
+type Sessionmaker = async_sessionmaker[AsyncSession]
+
+# The report workflow a job runs (A22). The workflow itself arrives in T05.
+WORKFLOW_VERSION = "report@1"
+# The first scenario snapshot with a rubric a report can score (A2).
+MIN_SNAPSHOT_SCHEMA_VERSION = 4
+
+type ErrorCode = Literal[
+    "session_not_found",
+    "session_not_finished",
+    "report_unsupported_snapshot",
+    "report_exists",
+    "report_job_exists",
+    "provider_key_missing",
+    "model_capability_missing",
+    "report_job_not_found",
+    "report_not_found",
+]
+
+_MESSAGES: dict[ErrorCode, str] = {
+    "session_not_found": "Session not found.",
+    "session_not_finished": "Finish the interview before requesting a report.",
+    "report_unsupported_snapshot": "This session was created by an older version and cannot "
+    "get a report.",
+    "report_exists": "This session already has a report.",
+    "report_job_exists": "A report was already requested for this session.",
+    "provider_key_missing": "No API key is configured for this provider.",
+    "model_capability_missing": "The session's model cannot produce a report.",
+    "report_job_not_found": "Report job not found.",
+    "report_not_found": "This session has no report yet.",
+}
+
+
+class ReportError(Exception):
+    """A refusal the client can act on. The message is fixed text."""
+
+    def __init__(self, code: ErrorCode) -> None:
+        super().__init__(_MESSAGES[code])
+        self.code: ErrorCode = code
+        self.message = _MESSAGES[code]
+
+
+# --- the request ---------------------------------------------------------------------------
+
+
+async def request_report(
+    sessionmaker: Sessionmaker,
+    *,
+    settings: Settings,
+    credentials: CredentialStore,
+    session_id: uuid.UUID,
+) -> ReportJob:
+    """Creates the session's report job (``pending``) with its frozen evidence."""
+    support = await _quality_model_support(sessionmaker, settings, credentials, session_id)
+    try:
+        async with sessionmaker() as db, db.begin():
+            session = await _get_session(db, session_id, lock=True)
+            if session.status != "completed":
+                raise ReportError("session_not_finished")
+            if session.snapshot_schema_version < MIN_SNAPSHOT_SCHEMA_VERSION:
+                raise ReportError("report_unsupported_snapshot")
+            if await _find_report(db, session_id) is not None:
+                raise ReportError("report_exists")
+            if await _has_open_job(db, session_id):
+                raise ReportError("report_job_exists")
+            if _key_missing(settings, credentials, session.provider):
+                raise ReportError("provider_key_missing")
+            if support == "unsupported":
+                raise ReportError("model_capability_missing")
+
+            scenario = _scenario(session)
+            quality_model = _quality_model(session)
+            frozen = await canvas_service.freeze(db, session_id, "report_request")
+            # The report prompts arrive in T04, which records their versions here.
+            prompt_versions: dict[str, str] = {}
+            evidence = await build_evidence(
+                db,
+                session,
+                scenario=scenario,
+                report_revision_id=frozen.revision_id,
+                quality_model=quality_model,
+                workflow_version=WORKFLOW_VERSION,
+                prompt_versions=prompt_versions,
+            )
+            job_id = uuid.uuid4()
+            job = ReportJob(
+                id=job_id,
+                session_id=session_id,
+                status="pending",
+                strategy="parallel",
+                thread_id=f"report:{job_id}",
+                attempt=1,
+                provider=session.provider,
+                quality_model=quality_model,
+                workflow_version=WORKFLOW_VERSION,
+                prompt_versions=prompt_versions,
+                rubric_version=scenario.rubric_version,
+                evidence_snapshot=evidence.model_dump(mode="json"),
+                evidence_schema_version=evidence.schema_version,
+                progress=JobProgress(
+                    total=len(scenario.rubric.criteria), done=0, failed=0
+                ).model_dump(),
+            )
+            db.add(job)
+            await db.flush()
+    except IntegrityError as exc:
+        if _is_open_job_violation(exc):
+            raise ReportError("report_job_exists") from None
+        raise
+    logger.info(
+        "canvas_revision_frozen",
+        session_id=str(session_id),
+        revision_id=str(frozen.revision_id),
+        revision_no=frozen.revision_no,
+        reused=frozen.reused,
+    )
+    logger.info("report_job_created", session_id=str(session_id), job_id=str(job.id))
+    return job
+
+
+async def _quality_model_support(
+    sessionmaker: Sessionmaker,
+    settings: Settings,
+    credentials: CredentialStore,
+    session_id: uuid.UUID,
+) -> StructuredSupport | None:
+    """Whether the session's Quality model can answer with a strict JSON schema, from
+    LiteLLM's local map. ``None`` when there is nothing to check: in fake mode, or
+    without a key, which is refused anyway."""
+    async with sessionmaker() as db:
+        session = await _get_session(db, session_id)
+    if settings.llm_adapter == "fake" or _key_missing(settings, credentials, session.provider):
+        return None
+    return await asyncio.to_thread(
+        structured_output_support, settings, session.provider, _quality_model(session)
+    )
+
+
+def _key_missing(settings: Settings, credentials: CredentialStore, provider: str) -> bool:
+    return settings.llm_adapter != "fake" and credentials.key(provider) is None
+
+
+def _quality_model(session: InterviewSession) -> str:
+    try:
+        return ModelConfig.model_validate(session.model_config).model_for("quality")
+    except ValidationError:
+        raise StoredDataError("interview_sessions.model_config failed validation") from None
+
+
+def _scenario(session: InterviewSession) -> ReportProjection:
+    try:
+        return ReportProjection.from_snapshot(
+            ScenarioSnapshot.model_validate(session.scenario_snapshot)
+        )
+    except ValidationError:
+        raise StoredDataError("interview_sessions.scenario_snapshot failed validation") from None
+
+
+async def _get_session(
+    db: AsyncSession, session_id: uuid.UUID, *, lock: bool = False
+) -> InterviewSession:
+    query = select(InterviewSession).where(InterviewSession.id == session_id)
+    if lock:
+        query = query.with_for_update()
+    session = (await db.execute(query)).scalar_one_or_none()
+    if session is None:
+        raise ReportError("session_not_found")
+    return session
+
+
+async def _has_open_job(db: AsyncSession, session_id: uuid.UUID) -> bool:
+    found = await db.execute(
+        select(ReportJob.id).where(
+            ReportJob.session_id == session_id, ReportJob.status.in_(OPEN_STATUSES)
+        )
+    )
+    return found.first() is not None
+
+
+async def _find_report(db: AsyncSession, session_id: uuid.UUID) -> FeedbackReport | None:
+    query = select(FeedbackReport).where(FeedbackReport.session_id == session_id)
+    return (await db.execute(query)).scalar_one_or_none()
+
+
+def _is_open_job_violation(exc: IntegrityError) -> bool:
+    """asyncpg's exception (the DBAPI error's cause) names the violated index."""
+    cause = getattr(exc.orig, "__cause__", None)
+    return getattr(cause, "constraint_name", None) == ONE_OPEN_JOB_INDEX
+
+
+# --- reads ---------------------------------------------------------------------------------
+
+
+async def get_job(sessionmaker: Sessionmaker, job_id: uuid.UUID) -> ReportJob:
+    async with sessionmaker() as db:
+        job = await db.get(ReportJob, job_id)
+    if job is None:
+        raise ReportError("report_job_not_found")
+    return job
+
+
+async def get_session_job(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> ReportJob:
+    """The session's job (A22): how a client that only knows the session finds it.
+
+    A session has at most one: a new one needs the old one to be completed, and
+    then the report exists. Newest first all the same.
+    """
+    async with sessionmaker() as db:
+        await _get_session(db, session_id)
+        job = (
+            await db.execute(
+                select(ReportJob)
+                .where(ReportJob.session_id == session_id)
+                .order_by(ReportJob.created_at.desc())
+                .limit(1)
+            )
+        ).scalar_one_or_none()
+    if job is None:
+        raise ReportError("report_job_not_found")
+    return job
+
+
+async def get_report(
+    sessionmaker: Sessionmaker, session_id: uuid.UUID
+) -> tuple[FeedbackReport, list[CriterionResultRow]]:
+    """The session's report and its criterion results."""
+    async with sessionmaker() as db:
+        await _get_session(db, session_id)
+        report = await _find_report(db, session_id)
+        if report is None:
+            raise ReportError("report_not_found")
+        criteria = (
+            await db.execute(
+                select(CriterionResultRow)
+                .where(CriterionResultRow.report_id == report.id)
+                .order_by(CriterionResultRow.criterion_id)
+            )
+        ).scalars()
+        return report, list(criteria)

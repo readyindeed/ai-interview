@@ -28,6 +28,9 @@ class LlmCall(Base):
     id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
     session_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("interview_sessions.id"))
     turn_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("turns.id"))
+    # M06 D6 (``0009_reports``). A plain column here: the foreign key to ``report_jobs``
+    # lives in the migration, and naming it would need that table in this metadata.
+    report_job_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     parent_execution_id: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True))
     request_id: Mapped[str | None] = mapped_column(Text)
     task: Mapped[str] = mapped_column(Text)

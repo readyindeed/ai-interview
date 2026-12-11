@@ -40,6 +40,7 @@ from app.observability.middleware import RequestIdMiddleware
 from app.persistence.database import build_engine, build_sessionmaker, safe_url
 from app.persistence.readiness import DatabaseReadiness, read_script_head
 from app.readiness import ReadinessCheck
+from app.reports import router as reports_router
 from app.security.headers import SecurityHeadersMiddleware
 from app.security.host import HostMiddleware
 from app.security.origin import OriginMiddleware
@@ -239,11 +240,13 @@ def create_app(
 
     install_error_handlers(app)
     interview_router.install_error_handler(app)
+    reports_router.install_error_handler(app)
     app.include_router(health.router, prefix=API_PREFIX)
     app.include_router(scenarios.router, prefix=API_PREFIX)
     app.include_router(settings_router.router, prefix=API_PREFIX)
     app.include_router(interview_router.router, prefix=API_PREFIX)
     app.include_router(canvas_api.router, prefix=API_PREFIX)
+    app.include_router(reports_router.router, prefix=API_PREFIX)
     app.include_router(debug_router.router, prefix=API_PREFIX)
     if settings.static_dir is not None:
         install_frontend(app, settings.static_dir)

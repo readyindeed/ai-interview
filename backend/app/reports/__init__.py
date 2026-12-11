@@ -1,1 +1,2 @@
-"""Reports on finished interviews (M06). Contracts and scoring so far (REA-21)."""
+"""Reports on finished interviews (M06). So far: contracts and
+scoring (REA-21), requests and frozen evidence (REA-37)."""

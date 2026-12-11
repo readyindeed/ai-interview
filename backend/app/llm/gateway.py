@@ -121,6 +121,7 @@ from app.llm.contracts import (
     StreamEnd,
     StructuredOutput,
     StructuredResult,
+    StructuredSupport,
     Task,
     TextDelta,
     TokenCount,
@@ -1014,3 +1015,19 @@ def model_capability(settings: Settings, provider: str, model: str) -> Capabilit
         return _litellm_adapter(provider, lambda: None).capability_status(model)
     except LlmError:
         return "unverified"
+
+
+def structured_output_support(
+    settings: Settings, provider: str, model: str
+) -> StructuredSupport | None:
+    """Whether ``model`` can answer with a strict JSON schema (M06 A22), so a report
+    request can be refused before any paid call. ``None`` in fake mode.
+
+    Like ``model_capability``: LiteLLM's local map, no network, and a slow first call.
+    """
+    if provider not in SUPPORTED_PROVIDERS:
+        raise ValueError(f"unsupported provider {provider!r}")
+    if settings.llm_adapter == "fake":
+        return None
+    # No key is needed: the check never calls the provider.
+    return _litellm_adapter(provider, lambda: None).structured_output_support(model)
