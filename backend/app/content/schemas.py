@@ -2,7 +2,7 @@
 
 Every model forbids unknown fields and is frozen. Validation is strict: YAML
 already produces real ints and strings, so ``version: '1'`` is an error, not a
-silent conversion. The rubric schema is deliberately minimal; M06 refines it.
+silent conversion.
 
 REA-16 (M02) adds what the structured interview needs, specified in
 ``docs/development/modules/interview.md``:
@@ -18,6 +18,11 @@ REA-63 (M05 D9) adds an optional ``constraints:`` list to ``scenario.yaml``:
 predefined events the decision model may introduce in Deep Dive with the
 ``add_constraint`` tool. A missing key is an empty list, so the file's schema
 version stays 2.
+
+REA-21 (M06 D2, A3) gives ``rubric.yaml`` its report format: every criterion has
+a phase, an integer weight and five score anchors
+(``docs/development/modules/reports.md``). The M01 format stays as ``RubricV1``,
+only to read snapshots stored before that.
 """
 
 from typing import Annotated, Any, Literal, Self, get_args
@@ -207,17 +212,53 @@ class ScenarioMeta(ContentModel):
         return self
 
 
+MAX_SCORE = 4
+
+
+class RubricScale(ContentModel):
+    """The one score scale there is, written out in ``rubric.yaml`` for its readers."""
+
+    min: Annotated[Literal[0], BeforeValidator(exact_int)]
+    max: Annotated[Literal[4], BeforeValidator(exact_int)]
+
+
+# Strings, quoted in YAML: the snapshot is stored as JSONB, whose keys are always
+# strings, and a strict integer key would not load again.
+AnchorKey = Literal["0", "1", "2", "3", "4"]
+ANCHOR_KEYS: tuple[AnchorKey, ...] = get_args(AnchorKey)
+
+
 class RubricCriterion(ContentModel):
+    """One scored criterion. Coverage is never a criterion (M06 D5)."""
+
     id: Slug
+    phase: InterviewPhase
+    kind: Literal["performance"]
     title: NonEmptyText
     description: NonEmptyText
-    weight: Annotated[float, Field(gt=0)]
+    weight: Annotated[int, Field(ge=1, le=5)]
+    anchors: dict[AnchorKey, NonEmptyText]
+    # strict=False only lets the YAML list become a tuple; each item stays strict.
+    evidence_hints: Annotated[tuple[NonEmptyText, ...], Field(strict=False)]
+    alternatives_note: NonEmptyText
+
+    @field_validator("anchors")
+    @classmethod
+    def _every_score_has_an_anchor(cls, anchors: dict[AnchorKey, str]) -> dict[AnchorKey, str]:
+        missing = [key for key in ANCHOR_KEYS if key not in anchors]
+        if missing:
+            raise ValueError(f"missing anchors: {', '.join(missing)}")
+        return {key: anchors[key] for key in ANCHOR_KEYS}  # lowest score first
 
 
 class Rubric(ContentModel):
-    """``rubric.yaml``."""
+    """``rubric.yaml``. ``scenario_id`` must equal the scenario's id (checked by the
+    loader)."""
 
-    # strict=False only lets the YAML list become a tuple; each item stays strict.
+    schema_version: Annotated[Literal[1], BeforeValidator(exact_int)]
+    rubric_version: PositiveInt
+    scenario_id: Slug
+    scale: RubricScale
     criteria: Annotated[tuple[RubricCriterion, ...], Field(min_length=1, strict=False)]
 
     @field_validator("criteria")
@@ -225,6 +266,19 @@ class Rubric(ContentModel):
     def _unique_ids(cls, criteria: tuple[RubricCriterion, ...]) -> tuple[RubricCriterion, ...]:
         _require_unique_ids([c.id for c in criteria])
         return criteria
+
+
+class RubricCriterionV1(ContentModel):
+    id: Slug
+    title: NonEmptyText
+    description: NonEmptyText
+    weight: Annotated[float, Field(gt=0)]
+
+
+class RubricV1(ContentModel):
+    """The M01 rubric, in snapshots of version 2 and 3 only. Nothing scores it."""
+
+    criteria: Annotated[tuple[RubricCriterionV1, ...], Field(min_length=1, strict=False)]
 
 
 class Hint(ContentModel):

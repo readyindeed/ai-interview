@@ -1,5 +1,6 @@
 """Snapshot and projections (M01 Technical Decisions D3, REA-25)."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -14,7 +15,8 @@ from app.content.projection import (
     ScenarioSnapshot,
     TurnProjection,
 )
-from tests.content_fixtures import SCENARIO_ID, copy_content, scenario_folder
+from app.content.schemas import Rubric, RubricV1
+from tests.content_fixtures import RUBRIC_V1, SCENARIO_ID, copy_content, scenario_folder
 
 
 @pytest.fixture
@@ -24,8 +26,9 @@ def scenario() -> Scenario:
 
 def test_snapshot_holds_every_file(scenario: Scenario) -> None:
     snapshot = ScenarioSnapshot.from_scenario(scenario)
-    # 2 since REA-16 (phases and hint phases), 3 since REA-63 (constraints).
-    assert snapshot.snapshot_schema_version == SNAPSHOT_SCHEMA_VERSION == 3
+    # 2 since REA-16 (phases and hint phases), 3 since REA-63 (constraints),
+    # 4 since REA-21 (anchored rubric).
+    assert snapshot.snapshot_schema_version == SNAPSHOT_SCHEMA_VERSION == 4
     assert snapshot.scenario.constraints == scenario.meta.constraints != ()
     assert snapshot.scenario == scenario.meta
     assert snapshot.content_hash == scenario.content_hash
@@ -40,7 +43,40 @@ def test_snapshot_round_trips_through_json(scenario: Scenario) -> None:
     """T04 stores the snapshot as JSONB and validates it again on read."""
     snapshot = ScenarioSnapshot.from_scenario(scenario)
     data = snapshot.model_dump(mode="json")
-    assert ScenarioSnapshot.model_validate(data) == snapshot
+    restored = ScenarioSnapshot.model_validate(json.loads(json.dumps(data)))
+    assert restored == snapshot
+    assert isinstance(restored.rubric, Rubric)
+    for criterion, original in zip(restored.rubric.criteria, scenario.rubric.criteria, strict=True):
+        assert criterion.anchors == original.anchors
+        assert list(criterion.anchors) == ["0", "1", "2", "3", "4"]
+
+
+@pytest.mark.parametrize("version", [2, 3])
+def test_an_older_snapshot_keeps_the_m01_rubric(scenario: Scenario, version: int) -> None:
+    """M06 A2, A3: stored v2 and v3 snapshots still load, and are never converted."""
+    data = ScenarioSnapshot.from_scenario(scenario).model_dump(mode="json")
+    stored = {**data, "snapshot_schema_version": version, "rubric": RUBRIC_V1}
+    old = ScenarioSnapshot.model_validate(json.loads(json.dumps(stored)))
+    assert isinstance(old.rubric, RubricV1)
+    assert old.model_dump(mode="json") == stored
+    with pytest.raises(ValueError, match="snapshot version 4"):
+        ReportProjection.from_snapshot(old)
+
+
+def test_the_rubric_must_match_the_snapshot_version(scenario: Scenario) -> None:
+    data = ScenarioSnapshot.from_scenario(scenario).model_dump(mode="json")
+    with pytest.raises(ValidationError, match="rubric does not match"):
+        ScenarioSnapshot.model_validate({**data, "rubric": RUBRIC_V1})
+    with pytest.raises(ValidationError, match="rubric does not match"):
+        ScenarioSnapshot.model_validate({**data, "snapshot_schema_version": 3})
+
+
+def test_the_snapshot_does_not_share_its_anchors(scenario: Scenario) -> None:
+    """Anchors are a dict, the one mutable value inside the frozen models."""
+    snapshot = ScenarioSnapshot.from_scenario(scenario)
+    assert isinstance(snapshot.rubric, Rubric)
+    snapshot.rubric.criteria[0].anchors["0"] = "mutated"
+    assert scenario.rubric.criteria[0].anchors["0"] != "mutated"
 
 
 def test_snapshot_rejects_unknown_fields_and_versions(scenario: Scenario) -> None:
@@ -54,7 +90,7 @@ def test_snapshot_rejects_unknown_fields_and_versions(scenario: Scenario) -> Non
         ScenarioSnapshot.model_validate({**data, "problem_markdown": "  "})
     # Version 1 (M01, before REA-16) is no longer a valid snapshot: such sessions
     # are refused new turns with session_outdated (tested in the integration suite).
-    for version in (1, 4, True, 3.0, "3"):
+    for version in (1, 5, True, 4.0, "4"):
         with pytest.raises(ValidationError):
             ScenarioSnapshot.model_validate({**data, "snapshot_schema_version": version})
 
@@ -65,11 +101,13 @@ def test_a_version_2_snapshot_still_reads_with_no_constraints(scenario: Scenario
     an empty catalog; its sessions keep taking turns."""
     data = ScenarioSnapshot.from_scenario(scenario).model_dump(mode="json")
     del data["scenario"]["constraints"]
-    old = ScenarioSnapshot.model_validate({**data, "snapshot_schema_version": 2})
+    old = ScenarioSnapshot.model_validate(
+        {**data, "snapshot_schema_version": 2, "rubric": RUBRIC_V1}
+    )
     assert old.snapshot_schema_version == 2
     assert old.scenario.constraints == ()
     assert TurnProjection.from_snapshot(old).constraints == ()
-    assert frozenset({2, 3}) == SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS
+    assert frozenset({2, 3, 4}) == SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS
 
 
 def test_the_turn_projection_carries_the_constraint_catalog(scenario: Scenario) -> None:
@@ -88,7 +126,7 @@ def test_snapshot_is_unchanged_after_a_content_edit(tmp_path: Path) -> None:
     problem.write_text(problem.read_text(encoding="utf-8") + "\nA new line.\n", encoding="utf-8")
     rubric = folder / "rubric.yaml"
     rubric.write_text(
-        rubric.read_text(encoding="utf-8").replace("weight: 1", "weight: 3", 1), encoding="utf-8"
+        rubric.read_text(encoding="utf-8").replace("weight: 2", "weight: 3", 1), encoding="utf-8"
     )
     edited = load_scenario(folder)
 
@@ -148,5 +186,23 @@ def test_interview_projection_cannot_be_built_from_a_snapshot_dict(scenario: Sce
 
 def test_report_projection_carries_rubric_and_reference_design(scenario: Scenario) -> None:
     report = ReportProjection.from_snapshot(ScenarioSnapshot.from_scenario(scenario))
+    assert set(ReportProjection.model_fields) == {
+        "scenario_id",
+        "scenario_version",
+        "rubric",
+        "rubric_version",
+        "knowledge_markdown",
+        "reference_design_markdown",
+    }
     assert report.rubric == scenario.rubric
+    assert report.rubric_version == scenario.rubric.rubric_version
+    assert report.knowledge_markdown == scenario.knowledge_markdown
     assert report.reference_design_markdown == scenario.reference_design_markdown
+
+
+def test_only_the_report_projection_carries_the_reference_design(scenario: Scenario) -> None:
+    snapshot = ScenarioSnapshot.from_scenario(scenario)
+    for projection in (InterviewProjection, TurnProjection):
+        assert scenario.reference_canary not in projection.from_snapshot(snapshot).model_dump_json()
+    report = ReportProjection.from_snapshot(snapshot)
+    assert scenario.reference_canary in report.model_dump_json()

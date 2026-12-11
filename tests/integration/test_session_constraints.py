@@ -34,6 +34,7 @@ from app.llm.contracts import TextDelta
 from app.llm.errors import AdapterError
 from app.llm.fake import FakePause, FakeStream, FakeStructured
 from tests.conftest import serve
+from tests.content_fixtures import RUBRIC_V1
 from tests.integration.test_decision_first_api import USAGE, Adapters, adapter
 from tests.integration.test_turn_commit import (
     app_for,
@@ -307,6 +308,36 @@ async def test_two_concurrent_commits_cannot_both_activate_the_constraint(
     assert await roles(sessionmaker, session_id) == ["candidate", "assistant"]
 
 
+# --- Sessions created before REA-21 ---------------------------------------------
+
+
+async def test_a_version_3_session_keeps_taking_turns(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """M06 A2: a snapshot with the M01 rubric still loads, and is not rewritten."""
+    used = adapter(FakeStructured.of(ASK, usage=USAGE))
+    async with serve(app_for(test_settings, Adapters([used]))) as client:
+        session_id = await _deep_dive_session(client, sessionmaker)
+        async with sessionmaker() as db, db.begin():
+            row = await db.get(InterviewSession, session_id)
+            assert row is not None
+            old = {**row.scenario_snapshot, "snapshot_schema_version": 3, "rubric": RUBRIC_V1}
+            await db.execute(
+                update(InterviewSession)
+                .where(InterviewSession.id == session_id)
+                .values(scenario_snapshot=old, snapshot_schema_version=3)
+            )
+        events = parse_sse((await post_turn(client, session_id, "A cache.")).text)
+        state = await client.get(f"/api/sessions/{session_id}/state")
+
+    assert events[-1].event == "turn_completed"
+    assert state.status_code == 200
+    async with sessionmaker() as db:
+        row = await db.get(InterviewSession, session_id)
+        assert row is not None
+        assert row.scenario_snapshot == old
+
+
 # --- Sessions created before REA-63 ------------------------------------------------------------
 
 
@@ -321,7 +352,7 @@ async def test_a_version_2_session_takes_turns_with_no_constraints(
         async with sessionmaker() as db, db.begin():
             row = await db.get(InterviewSession, session_id)
             assert row is not None
-            old = {**row.scenario_snapshot, "snapshot_schema_version": 2}
+            old = {**row.scenario_snapshot, "snapshot_schema_version": 2, "rubric": RUBRIC_V1}
             old["scenario"] = {k: v for k, v in old["scenario"].items() if k != "constraints"}
             await db.execute(
                 update(InterviewSession)
