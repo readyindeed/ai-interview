@@ -1,19 +1,36 @@
-"""What a model returns for a report (M06 D3, D10; REA-21).
+"""The JSON contracts of a report (M06 D3, D5, D6, D10; REA-21, REA-37).
 
-Both models are structured-output contracts: ``llm.structured.strict_json_schema``
-turns them into the provider's JSON schema, so no field has a default. An
-optional value is required and nullable. ``docs/development/modules/reports.md``
-explains the statuses.
+**What a model returns.** ``CriterionResult`` and ``SynthesisOutput`` are
+structured-output contracts: ``llm.structured.strict_json_schema`` turns them into
+the provider's JSON schema, so no field has a default. An optional value is
+required and nullable. ``docs/development/modules/reports.md`` explains the statuses.
 
-The models check what one answer can show on its own. Whether a criterion ID is
+They check what one answer can show on its own. Whether a criterion ID is
 in the rubric, an alias belongs to the job, or a node exists in a revision needs
 the job's data: the report workflow checks that (M06 A8, T04), so aliases and
 IDs are plain text here.
+
+**What is stored.** The models at the end validate the JSONB columns of the report
+tables on write and read.
 """
 
+import uuid
+from decimal import Decimal
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    RootModel,
+    StringConstraints,
+    model_validator,
+)
+
+from app.content.schemas import ContentHash, InterviewPhase
+from app.interview.domain.decision import CoverageStatus, ExitReason
+from app.interview.domain.phases import Phase
+from app.interview.domain.state import CompletionKind
 
 MAX_RATIONALE_CHARS = 600
 MAX_EVIDENCE_REFS = 8
@@ -95,3 +112,122 @@ class SynthesisOutput(_Output):
     strengths: SynthesisItems
     weaknesses: SynthesisItems
     recommendations: SynthesisItems
+
+
+# --- stored JSONB (REA-37) -----------------------------------------------------------------
+
+EVIDENCE_SCHEMA_VERSION: Literal["evidence.v1"] = "evidence.v1"
+
+
+class _Stored(BaseModel):
+    # Not strict: JSON holds UUIDs and decimals as strings.
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class EvidenceTurn(_Stored):
+    """A completed turn. ``canvas_revision_id`` is the canvas the turn was judged on."""
+
+    turn_id: uuid.UUID
+    seq: int
+    phase: InterviewPhase
+    canvas_revision_id: uuid.UUID | None
+
+
+class EvidenceMessage(_Stored):
+    alias: str
+    message_id: uuid.UUID
+    turn_id: uuid.UUID
+    role: Literal["candidate", "assistant"]
+    phase: InterviewPhase
+    sha256: ContentHash
+
+
+class EvidenceRevision(_Stored):
+    alias: str
+    revision_id: uuid.UUID
+    revision_no: int
+
+
+class EvidenceConstraint(_Stored):
+    """A scenario constraint that was introduced, and the turn that did it."""
+
+    constraint_id: str
+    turn_id: uuid.UUID
+    phase: InterviewPhase
+
+
+class PhaseExit(_Stored):
+    from_phase: InterviewPhase
+    to_phase: Phase
+    exit_reason: ExitReason
+    unmet_item_ids: tuple[str, ...]
+
+
+type Coverage = dict[InterviewPhase, dict[str, CoverageStatus]]
+
+
+class EvidenceSnapshot(_Stored):
+    """``report_jobs.evidence_snapshot``: what a report is judged on (D5, A22).
+
+    Ids, hashes and recorded facts; never message or canvas text. The aliases of
+    ``messages`` and ``canvas_revisions`` are the job's alias map.
+    """
+
+    schema_version: Literal["evidence.v1"] = EVIDENCE_SCHEMA_VERSION
+    session_id: uuid.UUID
+    completion_kind: CompletionKind
+    turns: tuple[EvidenceTurn, ...]
+    messages: tuple[EvidenceMessage, ...]
+    canvas_revisions: tuple[EvidenceRevision, ...]
+    # The canvas as it was when the report was requested.
+    report_revision_id: uuid.UUID
+    coverage: Coverage
+    hints_used: dict[InterviewPhase, int]
+    constraints: tuple[EvidenceConstraint, ...]
+    phase_transitions: tuple[PhaseExit, ...]
+    scenario_content_hash: ContentHash
+    rubric_version: int
+    reference_design_sha256: ContentHash
+    provider: str
+    quality_model: str
+    workflow_version: str
+    prompt_versions: dict[str, str]
+
+    @model_validator(mode="after")
+    def _is_consistent(self) -> Self:
+        if [m.alias for m in self.messages] != [f"M{n}" for n in range(1, len(self.messages) + 1)]:
+            raise ValueError("message aliases must be M1..Mn in order")
+        if any(r.alias != f"R{r.revision_no}" for r in self.canvas_revisions):
+            raise ValueError("a revision alias must be R<revision_no>")
+        used = {t.canvas_revision_id for t in self.turns if t.canvas_revision_id is not None}
+        if {r.revision_id for r in self.canvas_revisions} != used | {self.report_revision_id}:
+            raise ValueError("canvas_revisions must list exactly the revisions in use")
+        return self
+
+
+class JobProgress(_Stored):
+    """``report_jobs.progress``: rubric criteria, not the synthesis step."""
+
+    total: Annotated[int, Field(ge=0)]
+    done: Annotated[int, Field(ge=0)]
+    failed: Annotated[int, Field(ge=0)]
+
+
+class PhaseScore(_Stored):
+    """``scoring.Score`` as stored."""
+
+    score: Decimal | None
+    reason: Literal["insufficient_evidence", "no_criteria"] | None
+    evaluated_weight_ratio: Decimal | None
+
+
+class PhaseScores(RootModel[dict[InterviewPhase, PhaseScore]]):
+    """``feedback_reports.phase_scores``."""
+
+
+class ReportCoverage(_Stored):
+    """``feedback_reports.coverage``: which topics came up and how each phase ended.
+    Never part of a score."""
+
+    coverage: Coverage
+    phase_transitions: tuple[PhaseExit, ...]

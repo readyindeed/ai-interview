@@ -6,6 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncEngine
 from app.config import Settings
 
 INTERVIEW_TABLES = (
+    "criterion_results",
+    "feedback_reports",
+    "report_jobs",
     "tool_executions",
     "session_constraints",
     "canvas_revisions",

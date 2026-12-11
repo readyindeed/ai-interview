@@ -9,7 +9,12 @@ from pydantic import SecretStr
 
 from app.config import Settings
 from app.llm.contracts import ModelConfig
-from app.llm.gateway import LlmGateway, create_gateway, model_capability
+from app.llm.gateway import (
+    LlmGateway,
+    create_gateway,
+    model_capability,
+    structured_output_support,
+)
 from app.observability.logging import known_secrets
 from app.settings.credentials import PROVIDERS, CredentialStore
 from tests.conftest import SENTINEL_DATABASE_URL
@@ -152,3 +157,22 @@ def test_model_capability_of_baseten_models(no_outbound: OutboundGuard) -> None:
     default = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
     assert model_capability(_settings("litellm"), "baseten", default) == "verified"
     assert model_capability(_settings("litellm"), "baseten", "some-model") == "unverified"
+
+
+# --- structured_output_support (M06 A22, REA-37) ---------------------------------------
+
+
+def test_structured_output_support_reads_the_local_model_map(no_outbound: OutboundGuard) -> None:
+    litellm = _settings("litellm")
+    assert structured_output_support(litellm, "openai", "gpt-5.4-mini") == "supported"
+    assert structured_output_support(litellm, "openai", "not-a-real-model") == "unknown"
+    assert structured_output_support(litellm, "baseten", "some-model") == "unknown"
+
+
+def test_structured_output_support_is_not_checked_in_fake_mode() -> None:
+    assert structured_output_support(_settings("fake"), "openai", "gpt-5.4-mini") is None
+
+
+def test_structured_output_support_refuses_another_provider() -> None:
+    with pytest.raises(ValueError, match="unsupported provider"):
+        structured_output_support(_settings("fake"), "other", "m")

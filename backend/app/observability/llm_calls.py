@@ -32,7 +32,7 @@ from typing import Any
 
 import structlog
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import func, or_, select
+from sqlalchemy import ColumnElement, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.llm.contracts import AttemptRecord
@@ -44,7 +44,8 @@ type Sessionmaker = async_sessionmaker[AsyncSession]
 
 
 class UsageTotals(BaseModel):
-    """A session's usage so far: sums of known values, and whether any were unknown."""
+    """What a session or a report job used so far: sums of known values, and whether
+    any were unknown."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
@@ -156,6 +157,15 @@ async def record_llm_call(sessionmaker: Sessionmaker, record: AttemptRecord) -> 
 
 
 async def session_usage_totals(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> UsageTotals:
+    return await _usage_totals(sessionmaker, LlmCall.session_id == session_id)
+
+
+async def report_job_usage_totals(sessionmaker: Sessionmaker, job_id: uuid.UUID) -> UsageTotals:
+    """The usage of one report job's calls, every attempt included (M06 D8)."""
+    return await _usage_totals(sessionmaker, LlmCall.report_job_id == job_id)
+
+
+async def _usage_totals(sessionmaker: Sessionmaker, calls: ColumnElement[bool]) -> UsageTotals:
     unknown = or_(
         LlmCall.input_tokens.is_(None),
         LlmCall.output_tokens.is_(None),
@@ -168,7 +178,7 @@ async def session_usage_totals(sessionmaker: Sessionmaker, session_id: uuid.UUID
         func.coalesce(func.sum(LlmCall.cached_input_tokens), 0),
         func.coalesce(func.sum(LlmCall.estimated_cost_usd), 0),
         func.coalesce(func.bool_or(unknown), False),
-    ).where(LlmCall.session_id == session_id)
+    ).where(calls)
     async with sessionmaker() as db:
         input_tokens, output_tokens, cached, cost, incomplete = (await db.execute(query)).one()
     return UsageTotals(

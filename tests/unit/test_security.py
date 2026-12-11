@@ -475,6 +475,7 @@ APPROVED_MUTATIONS = {
     ("PUT", "/api/settings/debug-tracing"),  # M03 D12, REA-46
     ("DELETE", "/api/debug-traces"),  # M03 D12, REA-46
     ("PUT", "/api/sessions/{session_id}/canvas"),  # M04 D8, REA-41
+    ("POST", "/api/sessions/{session_id}/report-jobs"),  # M06 D8, REA-37
 }
 
 

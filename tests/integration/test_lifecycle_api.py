@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
-from sqlalchemy import func, select, text, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.config import Settings
@@ -19,6 +19,7 @@ from app.factory import create_app
 from app.interview import lifecycle, service
 from app.interview.models import InterviewSession, PhaseTransition, Turn
 from app.observability.models import LlmCall
+from app.reports.models import CriterionResultRow, FeedbackReport, ReportJob
 from tests.conftest import serve
 from tests.content_fixtures import SCENARIO_ID
 from tests.integration.interview_fixtures import fake_mode
@@ -321,14 +322,12 @@ async def _in_requirements(sessionmaker: Maker, session_id: uuid.UUID) -> None:
         )
 
 
-async def _report_tables(sessionmaker: Maker) -> list[str]:
+async def _report_records(sessionmaker: Maker) -> list[int]:
     async with sessionmaker() as db:
-        rows = await db.execute(
-            text(
-                "SELECT table_name FROM information_schema.tables WHERE table_name LIKE '%report%'"
-            )
-        )
-        return [name for (name,) in rows]
+        return [
+            (await db.execute(select(func.count()).select_from(table))).scalar_one()
+            for table in (ReportJob, FeedbackReport, CriterionResultRow)
+        ]
 
 
 @pytest.mark.parametrize("pause_first", [False, True], ids=["active", "paused"])
@@ -392,7 +391,7 @@ async def test_early_finish(
 
     # D2: ending an interview makes no LLM call and creates no report record.
     assert llm_calls == 0
-    assert await _report_tables(sessionmaker) == []
+    assert await _report_records(sessionmaker) == [0, 0, 0]
 
 
 @pytest.mark.parametrize("confirm", [False, "true", 1, None])

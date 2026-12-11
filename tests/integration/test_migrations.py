@@ -25,7 +25,7 @@ from tests.integration.conftest import (
 from tests.integration.interview_fixtures import clear_interview_tables
 from tests.outbound_guard import GUARDED_MAIN, OutboundConnectionBlocked, guarded
 
-HEAD = "0008_tool_execution_trace"
+HEAD = "0009_reports"
 
 # alembic's command functions run env.py, which calls asyncio.run(). That is not
 # allowed inside a running event loop, so async tests call them in a thread.
@@ -174,8 +174,8 @@ def _trace(session_id: uuid.UUID, **overrides: Any) -> dict[str, Any]:
     values: dict[str, Any] = {
         "id": uuid.uuid4(),
         "session_id": session_id,
-        # A report job id is a plain uuid until M06: no table to point at yet.
-        "report_job_id": uuid.uuid4(),
+        # A foreign key since 0009_reports: a trace names a real job or none.
+        "report_job_id": None,
         "llm_call_id": None,
         "execution_id": uuid.uuid4(),
         "kind": "prompt_rendered",
@@ -640,6 +640,189 @@ async def test_0008_debug_traces_accept_tool_execution(
         assert [kind for (kind,) in kinds] == ["prompt_rendered"]
         with pytest.raises(IntegrityError):
             await _sql(engine, TRACE_INSERT, **_trace(session_id, kind="tool_execution"))
+    finally:
+        await asyncio.to_thread(command.upgrade, config, "head")
+        await clear_interview_tables(engine)
+
+
+JOB_INSERT = (
+    "INSERT INTO report_jobs (id, session_id, status, strategy, thread_id, attempt, provider,"
+    " quality_model, workflow_version, prompt_versions, rubric_version, evidence_snapshot,"
+    " evidence_schema_version, progress)"
+    " VALUES (:id, :session_id, :status, :strategy, :thread_id, :attempt, 'openai', 'm',"
+    " 'report@1', '{}', 1, '{}', 'evidence.v1', '{}')"
+)
+REPORT_INSERT = (
+    "INSERT INTO feedback_reports (id, job_id, session_id, overall_score, overall_reason,"
+    " evaluated_weight_ratio, phase_scores, synthesis, coverage, schema_version, app_version)"
+    " VALUES (:id, :job_id, :session_id, :score, :reason, :ratio, '{}', '{}', '{}',"
+    " 'report.v1', '0')"
+)
+CRITERION_INSERT = (
+    "INSERT INTO criterion_results (id, report_id, criterion_id, phase, status, score, weight,"
+    " rationale, evidence_refs, llm_call_id)"
+    " VALUES (:id, :report_id, :criterion_id, :phase, :status, :score, :weight, 'r', '[]',"
+    " :llm_call_id)"
+)
+
+
+def _job(session_id: uuid.UUID, **overrides: Any) -> dict[str, Any]:
+    job_id = uuid.uuid4()
+    values: dict[str, Any] = {
+        "id": job_id,
+        "session_id": session_id,
+        "status": "pending",
+        "strategy": "parallel",
+        "thread_id": f"report:{job_id}",
+        "attempt": 1,
+    }
+    return {**values, **overrides}
+
+
+def _report(job_id: uuid.UUID, session_id: uuid.UUID, **overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "job_id": job_id,
+        "session_id": session_id,
+        "score": 55.56,
+        "reason": None,
+        "ratio": 0.6429,
+    }
+    return {**values, **overrides}
+
+
+def _criterion(report_id: uuid.UUID, **overrides: Any) -> dict[str, Any]:
+    values: dict[str, Any] = {
+        "id": uuid.uuid4(),
+        "report_id": report_id,
+        "criterion_id": "capacity",
+        "phase": "capacity_estimation",
+        "status": "scored",
+        "score": 3,
+        "weight": 2,
+        "llm_call_id": None,
+    }
+    return {**values, **overrides}
+
+
+async def test_0009_reports_tables_and_constraints(
+    engine: AsyncEngine, test_settings: Settings
+) -> None:
+    """M06 D6, D7, A1 (REA-37)."""
+    config = alembic_config(test_settings)
+    first, second, third = uuid.uuid4(), uuid.uuid4(), uuid.uuid4()
+    call_id = uuid.uuid4()
+    try:
+        await clear_interview_tables(engine)
+        for session_id in (first, second, third):
+            await _sql(engine, SESSION_INSERT, id=session_id)
+        await _sql(engine, LLM_CALL_INSERT, id=call_id, sha=SHA, meta=None)
+
+        # --- report_jobs: one open job per session (D7) -----------------------------------
+        for status in ("pending", "running", "interrupted", "failed"):
+            await _sql(engine, JOB_INSERT, **_job(first, status=status))
+            with pytest.raises(IntegrityError, match="uq_report_jobs_open"):
+                await _sql(engine, JOB_INSERT, **_job(first))
+            await _sql(engine, "DELETE FROM report_jobs")
+        job = _job(first, status="completed")
+        await _sql(engine, JOB_INSERT, **job)
+        await _sql(engine, JOB_INSERT, **_job(first))  # a completed job is not open
+        other_job = _job(second)
+        await _sql(engine, JOB_INSERT, **other_job)  # another session has its own
+        for params in (
+            _job(third, status="discarded"),
+            _job(third, strategy="other"),
+            _job(third, attempt=0),
+            _job(uuid.uuid4()),
+        ):
+            with pytest.raises(IntegrityError):
+                await _sql(engine, JOB_INSERT, **params)
+
+        # --- feedback_reports -------------------------------------------------------------
+        for params in (
+            _report(job["id"], first, score=None),  # no score needs a reason
+            _report(job["id"], first, reason="insufficient_evidence"),  # a score has none
+            _report(job["id"], first, score=None, reason="because"),
+            _report(job["id"], first, score=100.5),
+            _report(job["id"], first, score=-1),
+            _report(job["id"], first, ratio=1.5),
+            _report(uuid.uuid4(), first),
+            _report(job["id"], uuid.uuid4()),
+        ):
+            with pytest.raises(IntegrityError):
+                await _sql(engine, REPORT_INSERT, **params)
+        report = _report(job["id"], first)
+        await _sql(engine, REPORT_INSERT, **report)
+        for params in (_report(other_job["id"], first), _report(job["id"], second)):
+            with pytest.raises(IntegrityError):  # UNIQUE session_id, UNIQUE job_id
+                await _sql(engine, REPORT_INSERT, **params)
+        await _sql(
+            engine,
+            REPORT_INSERT,
+            **_report(other_job["id"], second, score=None, reason="insufficient_evidence"),
+        )
+
+        # --- criterion_results ------------------------------------------------------------
+        await _sql(engine, CRITERION_INSERT, **_criterion(report["id"], llm_call_id=call_id))
+        for index, status in enumerate(("not_addressed", "insufficient_evidence")):
+            await _sql(
+                engine,
+                CRITERION_INSERT,
+                **_criterion(report["id"], criterion_id=f"c{index}", status=status, score=None),
+            )
+        refused: list[dict[str, Any]] = [
+            {},  # UNIQUE(report_id, criterion_id)
+            {"criterion_id": "x", "score": None},
+            {"criterion_id": "x", "score": 5},
+            {"criterion_id": "x", "score": -1},
+            {"criterion_id": "x", "status": "not_addressed"},
+            {"criterion_id": "x", "status": "insufficient_evidence"},
+            {"criterion_id": "x", "status": "other", "score": None},
+            {"criterion_id": "x", "phase": "completed"},
+            {"criterion_id": "x", "weight": 0},
+            {"criterion_id": "x", "weight": 6},
+            {"criterion_id": "x", "llm_call_id": uuid.uuid4()},
+            {"criterion_id": "x", "report_id": uuid.uuid4()},
+        ]
+        for overrides in refused:
+            with pytest.raises(IntegrityError):
+                await _sql(engine, CRITERION_INSERT, **{**_criterion(report["id"]), **overrides})
+
+        # --- the new foreign keys ---------------------------------------------------------
+        await _sql(engine, TRACE_INSERT, **_trace(first))
+        for statement in (
+            "UPDATE llm_calls SET report_job_id = :id",
+            "UPDATE debug_traces SET report_job_id = :id",
+        ):
+            with pytest.raises(IntegrityError):
+                await _sql(engine, statement, id=uuid.uuid4())
+            await _sql(engine, statement, id=job["id"])
+
+        # Deleting a session removes its jobs, report, results and traces (A22).
+        await _sql(engine, "UPDATE llm_calls SET report_job_id = NULL")
+        await _sql(engine, "DELETE FROM interview_sessions WHERE id = :id", id=first)
+        [counts] = await _sql(
+            engine,
+            "SELECT (SELECT count(*) FROM report_jobs), (SELECT count(*) FROM feedback_reports),"
+            " (SELECT count(*) FROM criterion_results), (SELECT count(*) FROM debug_traces)",
+        )
+        assert tuple(counts) == (1, 1, 0, 0)  # only the second session's job and report
+
+        # Downgrade with data, then upgrade again: a job id left on a trace would
+        # point at nothing and stop the second upgrade.
+        await _sql(engine, TRACE_INSERT, **_trace(second, report_job_id=other_job["id"]))
+        await asyncio.to_thread(command.downgrade, config, "0008_tool_execution_trace")
+        [(tables, columns)] = await _sql(
+            engine,
+            "SELECT (SELECT count(*) FROM pg_tables WHERE tablename IN"
+            " ('report_jobs', 'feedback_reports', 'criterion_results')),"
+            " (SELECT count(*) FROM information_schema.columns"
+            " WHERE table_name = 'llm_calls' AND column_name = 'report_job_id')",
+        )
+        assert (tables, columns) == (0, 0)
+        await asyncio.to_thread(command.upgrade, config, "head")
+        assert await _revision(engine) == (HEAD,)
+        assert len(await _sql(engine, "SELECT 1 FROM debug_traces")) == 1
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")
         await clear_interview_tables(engine)
