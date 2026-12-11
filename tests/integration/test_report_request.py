@@ -108,6 +108,7 @@ async def test_a_request_creates_one_pending_job(
         "prompt_versions": {
             "report_criterion_eval": "report_criterion_eval@1",
             "report_single_pass_eval": "report_single_pass_eval@1",
+            "report_synthesis": "report_synthesis@1",
         },
         "rubric_version": 1,
         "progress": {"total": 6, "done": 0, "failed": 0},

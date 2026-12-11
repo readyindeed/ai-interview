@@ -66,6 +66,7 @@ def test_the_real_manifest_and_lock_are_valid() -> None:
         "summary": 1,
         "report_criterion_eval": 1,
         "report_single_pass_eval": 1,
+        "report_synthesis": 1,
     }
 
 

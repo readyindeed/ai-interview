@@ -1,5 +1,5 @@
 """LangChain and LangGraph stay inside ``app.interview.workflow`` and ``app.llm`` (M02 D8),
-and the report module that renders prompts (M06 D15).
+and the two report modules that render prompts and run the graph (M06 D10, D15).
 
 The domain rules (``app.interview.domain``) are checked more strictly by
 ``test_interview_domain_boundary``; this test covers the rest of the app, so a
@@ -20,8 +20,9 @@ FRAMEWORK_ROOTS = ("langchain", "langchain_core", "langgraph", "langsmith")
 ALLOWED = (
     APP_ROOT / "interview" / "workflow",
     APP_ROOT / "llm",
-    # One file, not the package: scoring, evidence and the service stay free of them.
+    # Two files, not the package: scoring, evidence and the service stay free of them.
     APP_ROOT / "reports" / "prompts.py",
+    APP_ROOT / "reports" / "graph.py",
 )
 
 

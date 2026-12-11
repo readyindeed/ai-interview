@@ -1,6 +1,6 @@
-"""The report evaluation prompts (M06 D15, A9, A10; REA-47).
+"""The report prompts (M06 D15, A9, A10; REA-47, REA-58).
 
-**Three messages**, in an order chosen for prompt caching:
+**Evaluation: three messages**, in an order chosen for prompt caching:
 
 1. ``system``: the rules, the scenario and what happened in the interview;
 2. ``user``: the evidence, which is the transcript and the canvases;
@@ -9,6 +9,11 @@
 The first two are the same for every criterion of a job, so a provider can reuse
 them. Both tasks start with the same file, so the single-pass baseline differs
 from the parallel run only in how many criteria one call judges.
+
+**Synthesis: two messages.** ``system`` holds the rules, the interview facts and the
+scores; ``user`` the criterion results. Not the transcript: synthesis turns the
+results into feedback and does not judge again. A rationale is model output
+about candidate text, so it is untrusted too.
 
 **Untrusted text** is in the ``user`` message only: candidate and interviewer
 messages are escaped, and ``canvas.projection`` already made canvas text safe. It
@@ -19,20 +24,25 @@ import itertools
 from collections.abc import Sequence
 from typing import Literal
 
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import BaseMessage, HumanMessage
 from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
 
 from app.canvas.projection import render_canvas_context
-from app.content.prompts import default_registry
+from app.content.prompts import PromptSource, default_registry
 from app.content.schemas import INTERVIEW_PHASES, InterviewPhase, RubricCriterion
 from app.context.untrusted import candidate_message, escape_untrusted_text
 from app.interview.context_policy import PHASE_TITLES
 from app.interview.domain.phases import Phase
 from app.llm.contracts import ChatMessage, PromptRef, Role
 from app.reports.evidence import CanvasEvidence, ReportInput, TranscriptMessage
+from app.reports.schemas import CriterionResult, EvidenceRef, MessageRef, PhaseScore, StoredScores
 
-type ReportTask = Literal["report_criterion_eval", "report_single_pass_eval"]
-REPORT_TASKS: tuple[ReportTask, ...] = ("report_criterion_eval", "report_single_pass_eval")
+type ReportTask = Literal["report_criterion_eval", "report_single_pass_eval", "report_synthesis"]
+REPORT_TASKS: tuple[ReportTask, ...] = (
+    "report_criterion_eval",
+    "report_single_pass_eval",
+    "report_synthesis",
+)
 
 _ROLES: dict[str, Role] = {"system": "system", "human": "user"}
 
@@ -75,12 +85,38 @@ def _prompt(
         evidence=[HumanMessage(content=render_evidence(given))],
         **what_to_judge,
     )
-    ref = PromptRef(
+    return _chat_messages(messages), _prompt_ref(source)
+
+
+def synthesis_prompt(
+    given: ReportInput, results: Sequence[CriterionResult], scores: StoredScores
+) -> tuple[list[ChatMessage], PromptRef]:
+    """The feedback prompt: every result and score as facts, and no transcript."""
+    source = default_registry().source("report_synthesis")
+    [rules] = (part.text for part in source.parts)
+    template = ChatPromptTemplate.from_messages(
+        [("system", rules), MessagesPlaceholder("results")], template_format="f-string"
+    )
+    messages = template.format_messages(
+        scenario_title=given.scenario.title,
+        problem=given.scenario.problem_markdown.strip(),
+        interview_facts=render_interview_facts(given),
+        scores=render_scores(scores),
+        results=[HumanMessage(content=render_results(given, results))],
+    )
+    return _chat_messages(messages), _prompt_ref(source)
+
+
+def _chat_messages(messages: Sequence[BaseMessage]) -> list[ChatMessage]:
+    return [ChatMessage(role=_ROLES[m.type], content=str(m.content)) for m in messages]
+
+
+def _prompt_ref(source: PromptSource) -> PromptRef:
+    return PromptRef(
         prompt_id=source.prompt_id,
         prompt_version=source.prompt_version,
         prompt_sha256=source.sha256,
     )
-    return [ChatMessage(role=_ROLES[m.type], content=str(m.content)) for m in messages], ref
 
 
 def _title(phase: InterviewPhase) -> str:
@@ -202,3 +238,51 @@ def render_canvas(canvas: CanvasEvidence) -> str:
     revision = canvas.revision
     projection = render_canvas_context(revision.semantic_graph, revision.revision_no, "full")
     return f"{canvas.alias}, the canvas {' and '.join(when)}:\n{projection.content}"
+
+
+# --- the results (for synthesis) --------------------------------------------------------------
+
+
+def render_scores(scores: StoredScores) -> str:
+    return "\n".join(
+        [
+            f"- Overall: {_score(scores.overall)}",
+            *(f"- {_title(p)}: {_score(scores.phases[p])}" for p in INTERVIEW_PHASES),
+        ]
+    )
+
+
+def _score(score: PhaseScore) -> str:
+    if score.score is not None:
+        return str(score.score)
+    return f"no score ({(score.reason or 'unknown').replace('_', ' ')})"
+
+
+def render_results(given: ReportInput, results: Sequence[CriterionResult]) -> str:
+    """Every result in rubric order, next to what its criterion judges."""
+    by_id = {r.criterion_id: r for r in results}
+    lines = ["<criterion_results>"]
+    for criterion in given.scenario.rubric.criteria:
+        result = by_id[criterion.id]
+        score = "none" if result.score is None else f"{result.score} of 4"
+        refs = "; ".join(_ref(ref) for ref in result.evidence_refs) or "none"
+        lines += [
+            f'<criterion id="{criterion.id}">',
+            f"{criterion.title} ({_title(criterion.phase)}): {criterion.description}",
+            f"Status: {result.status}. Score: {score}.",
+            f"<rationale>{escape_untrusted_text(result.rationale)}</rationale>",
+            f"Evidence: {refs}",
+            "</criterion>",
+        ]
+    return "\n".join([*lines, "</criterion_results>"])
+
+
+def _ref(ref: EvidenceRef) -> str:
+    if isinstance(ref, MessageRef):
+        return ref.alias
+    parts = [
+        f"{name} {', '.join(ids)}"
+        for name, ids in (("nodes", ref.node_ids), ("edges", ref.edge_ids))
+        if ids
+    ]
+    return f"{ref.alias} ({'; '.join(parts)})" if parts else ref.alias

@@ -308,6 +308,15 @@ class DecisionStepResult(StructuredResult):
 
 
 @dataclass(frozen=True)
+class StructuredAnswer[M: BaseModel]:
+    """A structured call's parsed answer and the ``llm_calls`` row of the attempt that
+    gave it (M06 D6). The recorder is best effort, so that row can be missing."""
+
+    llm_call_id: UUID
+    answer: M
+
+
+@dataclass(frozen=True)
 class DecisionStep[M: BaseModel]:
     """One decision step as the gateway hands it on (M05 D4, D14).
 

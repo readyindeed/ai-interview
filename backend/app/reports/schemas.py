@@ -125,6 +125,8 @@ class SynthesisOutput(_Output):
 # --- stored JSONB (REA-37) -----------------------------------------------------------------
 
 EVIDENCE_SCHEMA_VERSION: Literal["evidence.v1"] = "evidence.v1"
+# Of ``feedback_reports`` and its JSONB columns.
+REPORT_SCHEMA_VERSION = "report.v1"
 
 
 class _Stored(BaseModel):
@@ -227,6 +229,20 @@ class PhaseScore(_Stored):
     score: Decimal | None
     reason: Literal["insufficient_evidence", "no_criteria"] | None
     evaluated_weight_ratio: Decimal | None
+
+
+class StoredScores(_Stored):
+    """``scoring.ReportScores`` as JSON: what the workflow keeps in its state."""
+
+    overall: PhaseScore
+    phases: dict[InterviewPhase, PhaseScore]
+
+
+class CriterionEvaluation(_Stored):
+    """A validated criterion result and the ``llm_calls`` row of the call that gave it."""
+
+    result: CriterionResult
+    llm_call_id: uuid.UUID
 
 
 class PhaseScores(RootModel[dict[InterviewPhase, PhaseScore]]):

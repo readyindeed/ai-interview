@@ -119,6 +119,7 @@ from app.llm.contracts import (
     PromptRef,
     ProviderChunk,
     StreamEnd,
+    StructuredAnswer,
     StructuredOutput,
     StructuredResult,
     StructuredSupport,
@@ -363,6 +364,12 @@ class LlmGateway:
           call and no automatic retry. The attempt is recorded with its usage
           (the provider answered) and that code, which never quotes the output.
         """
+        return (await self.invoke_structured_call(request, schema)).answer
+
+    async def invoke_structured_call[M: BaseModel](
+        self, request: LlmRequest, schema: type[M]
+    ) -> StructuredAnswer[M]:
+        """``invoke_structured``, with the id of the call that answered (M06 D6)."""
         self._check(request)
         _check_no_tools(request)
         self._check_structured_support(request)
@@ -598,11 +605,13 @@ class LlmGateway:
 
     async def _structured_attempt[M: BaseModel](
         self, request: LlmRequest, output: StructuredOutput, schema: type[M], attempt: _Attempt
-    ) -> AsyncGenerator[M]:
+    ) -> AsyncGenerator[StructuredAnswer[M]]:
         result = await self._timed(attempt, self._adapter.complete_structured(request, output))
         _check_answer_end(result)
         # A complete answer at the limit (``length``) is used: its last token closed it.
-        yield self._parse(result, schema, attempt)
+        yield StructuredAnswer(
+            llm_call_id=attempt.call_id, answer=self._parse(result, schema, attempt)
+        )
 
     async def _decision_step_attempt[M: BaseModel](
         self, request: LlmRequest, output: StructuredOutput, schema: type[M], attempt: _Attempt

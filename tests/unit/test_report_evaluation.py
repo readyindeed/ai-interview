@@ -93,14 +93,19 @@ class Harness:
         self.records.append(record)
 
     async def criterion(self, given: ReportInput | None = None) -> Any:
-        return await evaluate_criterion(
+        evaluation = await evaluate_criterion(
             self.gateway, given or report_input(), CRITERION, correlation=CORRELATION
         )
+        # M06 D6 (REA-58): each result names the call that gave it.
+        assert evaluation.llm_call_id == self.records[-1].call_id
+        return evaluation.result
 
     async def single_pass(self, given: ReportInput | None = None) -> Any:
-        return await evaluate_single_pass(
+        evaluations = await evaluate_single_pass(
             self.gateway, given or report_input(), correlation=CORRELATION
         )
+        assert {e.llm_call_id for e in evaluations} == {self.records[-1].call_id}
+        return [e.result for e in evaluations]
 
     @property
     def calls(self) -> int:

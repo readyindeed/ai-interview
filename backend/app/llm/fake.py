@@ -55,6 +55,11 @@ for. A book given ``summaries`` (the retention eval, REA-126; the app gives
 none) plays them for summary calls first, per session, in order. A strict
 ``structured`` script (tests) plays it in order, like any call.
 
+**Responder (M06 A14, REA-58).** For tests only: parallel structured calls have no
+fixed order, so an ordered list cannot be matched to them. ``responder`` gets
+each structured request and returns its entry, or ``None`` to leave the call to
+the script or book.
+
 **Fake script per session (REA-86, approved 2026-11-30).** ``APP_FAKE_SCRIPT``
 names a fixture for the running app in fake mode. ``FakeScriptBook`` plays it
 for every session from that session's first call, and the demo answer once it
@@ -71,7 +76,7 @@ unless the test gives another (``ModelWindow()`` for an unknown one).
 
 import asyncio
 import json
-from collections.abc import AsyncGenerator, Iterable
+from collections.abc import AsyncGenerator, Callable, Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from pathlib import Path
@@ -194,6 +199,8 @@ class FakeStructured:
 
 
 type StructuredEntry = FakeStructured | LlmError
+# M06 A14: picks a structured call's entry from its request; ``None`` means "not mine".
+type Responder = Callable[[LlmRequest], StructuredEntry | None]
 
 
 def demo_script() -> list[ScriptEntry]:
@@ -265,6 +272,7 @@ class FakeLlmAdapter:
         structured_support: StructuredSupport = "supported",
         window: ModelWindow = FAKE_MODEL_WINDOW,
         capabilities: ModelCapabilities = FAKE_CAPABILITIES,
+        responder: Responder | None = None,
     ) -> None:
         """Plays ``script`` (one entry per call, then ``AdapterError``) or ``book``
         (per session, then the demo answer). Exactly one of the two is given."""
@@ -297,6 +305,7 @@ class FakeLlmAdapter:
         self._structured_support: StructuredSupport = structured_support
         self._structured_requests: list[tuple[LlmRequest, StructuredOutput]] = []
         self._capabilities = capabilities
+        self._responder = responder
 
     @property
     def provider(self) -> str:
@@ -354,8 +363,11 @@ class FakeLlmAdapter:
         self._structured_requests.append((request.model_copy(deep=True), output))
         if request.provider != self._provider:
             raise ProviderMismatchError(expected=self._provider, actual=request.provider)
+        answered = self._responder(request) if self._responder is not None else None
         entry: StructuredEntry
-        if request.task == "summary" and self._book is not None:
+        if answered is not None:
+            entry = answered
+        elif request.task == "summary" and self._book is not None:
             entry = self._book.next_summary(request.correlation.session_id)
         elif request.task == "summary" and self._structured_demo:
             entry = FakeStructured(DEMO_SUMMARY_JSON)
