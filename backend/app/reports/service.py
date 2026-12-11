@@ -50,7 +50,7 @@ logger = structlog.stdlib.get_logger(__name__)
 
 type Sessionmaker = async_sessionmaker[AsyncSession]
 
-# The report workflow a job runs (A22). The workflow itself arrives in T05.
+# The report workflow a job runs (A22): ``app.reports.graph``.
 WORKFLOW_VERSION = "report@1"
 # The first scenario snapshot with a rubric a report can score (A2).
 MIN_SNAPSHOT_SCHEMA_VERSION = 4

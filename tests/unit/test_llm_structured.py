@@ -414,3 +414,17 @@ async def test_a_stream_only_script_answers_structured_calls_with_the_demo_decis
     first = await gateway.invoke_structured(decision_request(gateway), InterviewDecision)
     second = await gateway.invoke_structured(decision_request(gateway), InterviewDecision)
     assert first == second == InterviewDecision.model_validate_json(DEMO_DECISION_JSON)
+
+
+# --- The id of the call that answered (M06 D6, REA-58) ----------------------------------
+
+
+async def test_the_answer_names_the_call_that_gave_it() -> None:
+    """After a retried attempt, the id is the successful attempt's, not the first one's."""
+    records: list[AttemptRecord] = []
+    busy = AdapterError("busy", code="provider_unavailable", transient=True)
+    gateway = make_gateway(fake(busy, FakeStructured.of(VALID)), records=records)
+    got = await gateway.invoke_structured_call(decision_request(gateway), Answer)
+    assert got.answer == VALID
+    assert [r.status for r in records] == ["failed", "succeeded"]
+    assert got.llm_call_id == records[1].call_id

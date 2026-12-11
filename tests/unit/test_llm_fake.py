@@ -482,3 +482,37 @@ async def test_a_strict_structured_script_plays_a_summary_call_in_order() -> Non
     adapter = FakeLlmAdapter("openai", script=[], structured=[FakeStructured("{}")])
     result = await adapter.complete_structured(_summary_request(None), output)
     assert result.content == "{}"
+
+
+# --- The responder hook (M06 A14, REA-58) ---------------------------------------
+
+
+def _ask(text: str) -> LlmRequest:
+    return _request().model_copy(update={"messages": [ChatMessage(role="user", content=text)]})
+
+
+SCHEMA = StructuredOutput(name="Answer", json_schema={})
+
+
+async def test_a_responder_picks_the_answer_from_the_request_whatever_the_order() -> None:
+    answers = {"a": FakeStructured("for a"), "b": FakeStructured("for b")}
+    adapter = FakeLlmAdapter(
+        "openai", script=[], structured=[], responder=lambda r: answers[r.messages[0].content]
+    )
+    contents = [(await adapter.complete_structured(_ask(q), SCHEMA)).content for q in "ba"]
+    assert contents == ["for b", "for a"]
+    assert [r.messages[0].content for r, _ in adapter.structured_requests] == ["b", "a"]
+
+
+async def test_a_responder_can_fail_a_call_or_leave_it_to_the_script() -> None:
+    error = AdapterError("busy", code="provider_unavailable", transient=True)
+    adapter = FakeLlmAdapter(
+        "openai",
+        script=[],
+        structured=[FakeStructured("scripted")],
+        responder=lambda r: error if r.messages[0].content == "fail" else None,
+    )
+    with pytest.raises(LlmError) as raised:
+        await adapter.complete_structured(_ask("fail"), SCHEMA)
+    assert raised.value is error
+    assert (await adapter.complete_structured(_ask("other"), SCHEMA)).content == "scripted"

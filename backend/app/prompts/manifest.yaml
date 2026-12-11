@@ -66,3 +66,9 @@ tasks:
     parts:
       - report_criterion_eval/criterion_eval.v1.md
       - report_single_pass_eval/single_pass_eval.v1.md
+  # M06 D15 (REA-58): the qualitative feedback, from the validated results.
+  report_synthesis:
+    version: 1
+    directory: report_synthesis
+    parts:
+      - report_synthesis/synthesis.v1.md

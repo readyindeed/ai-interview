@@ -380,6 +380,13 @@ def test_prompt_files_use_only_the_known_template_variables() -> None:
     }
     assert found.pop("report_criterion_eval/criterion.v1.md") == {"criterion"}
     assert found.pop("report_single_pass_eval/single_pass_eval.v1.md") == {"criteria"}
+    # M06-T05 (REA-58)
+    assert found.pop("report_synthesis/synthesis.v1.md") == {
+        "scenario_title",
+        "problem",
+        "interview_facts",
+        "scores",
+    }
     assert all(variables == set() for variables in found.values()), found
 
 

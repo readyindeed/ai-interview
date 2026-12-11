@@ -90,6 +90,11 @@
       "task": "report_single_pass_eval",
       "task_version": 1
     },
+    "report_synthesis/synthesis.v1.md": {
+      "sha256": "0341dd35d267c58cc22bde26578eb78ceefbc130a56e4d6faa742c098802cc7e",
+      "task": "report_synthesis",
+      "task_version": 1
+    },
     "response/phases/capacity_estimation.v1.md": {
       "sha256": "dd0628571710e403676e5b08872648e8d7a9ca656690afadd3dcdbe1e1671326",
       "task": "response",
@@ -187,6 +192,10 @@
     },
     "report_single_pass_eval": {
       "parts_sha256": "8e3266517c2837972eff18d6cfa2970daf83d3f2aea5ab423d05f04a15944663",
+      "version": 1
+    },
+    "report_synthesis": {
+      "parts_sha256": "b407dcbd53bb96ece5f1f6559dd5380af3ebf2e3b24955ff5904b2e5ce2bbd9f",
       "version": 1
     },
     "response": {

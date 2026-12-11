@@ -1,12 +1,13 @@
 # Module: reports
 
 Specification of the report engine, written as it is built. This version covers the contracts and
-the scoring (REA-21, M06-T01), the report request with its frozen evidence (REA-37, M06-T03), and the
-evaluation of criteria with the model (REA-47, M06-T04).
+the scoring (REA-21, M06-T01), the report request with its frozen evidence (REA-37, M06-T03), the
+evaluation of criteria with the model (REA-47, M06-T04), and the workflow with its synthesis (REA-58,
+M06-T05).
 Decisions:
 [M06 Technical Decisions](https://linear.app/ready-indeed/document/m06-technical-decisions-a2cee76a5023)
-(D1–D8, D10–D12, D15; A1–A11, A21, A22). Not built yet: the workflow, synthesis, the job runner and
-the UI. Nothing in the app calls the evaluator yet, so a requested job stays `pending`.
+(D1–D12, D15; A1–A12, A14, A18, A21–A23). Not built yet: the job runner, the PostgreSQL checkpointer
+and the UI. Nothing in the app starts the workflow yet, so a requested job stays `pending`.
 
 ## 1. Where things are
 
@@ -21,6 +22,10 @@ the UI. Nothing in the app calls the evaluator yet, so a requested job stays `pe
 | `backend/app/reports/evidence.py` | Freezing the evidence, loading it, checking the references a model returns |
 | `backend/app/reports/prompts.py`, `backend/app/prompts/report_*` | The evaluation prompts |
 | `backend/app/reports/evaluation.py` | `evaluate_criterion()`, `evaluate_single_pass()`: the model calls |
+| `backend/app/reports/synthesis.py` | `synthesize()`: the feedback |
+| `backend/app/reports/graph.py` | The LangGraph workflow, `run_report()` |
+| `backend/app/reports/persistence.py` | `save_report()`: the only writer of report rows |
+| `backend/app/reports/progress.py`, `events.py` | Counting finished criteria; live events in this process |
 | `backend/app/reports/errors.py` | `ReportRunError`: the report's own failure codes |
 | `backend/app/reports/models.py` | `report_jobs`, `feedback_reports`, `criterion_results` (migration `0009_reports`) |
 
@@ -130,6 +135,12 @@ a `text` (1–400 characters), at least one criterion ID and 0–8 evidence refs
 topic that never came up has nothing to cite. There is no score field, so synthesis cannot change a
 score.
 
+`synthesize` makes one call. The model sees the problem, how the interview went, the criterion results
+and the scores as facts. It does not see the transcript, so it may cite only what the results cite.
+An alias it was not shown would be a guess, even if the job has it. An unknown criterion or such a
+reference fails the call with `synthesis_output_invalid` (retryable). Rationales are escaped like
+candidate text, because they are written about it.
+
 ## 6. Requesting a report
 
 Finishing an interview never requests a report. The candidate does, with
@@ -223,3 +234,38 @@ It sees no weights, no other criterion's result and no aggregate score.
 Each attempt is an `llm_calls` row with `session_id`, `report_job_id` and `parent_execution_id`. So a
 session's usage totals include its report. An answer that fails the report's own checks is a
 `succeeded` row: the call worked.
+
+## 9. The workflow
+
+```mermaid
+flowchart LR
+    P[prepare] -->|one Send per criterion| E[evaluate_criterion]
+    P -->|single_pass| S1[evaluate_single_pass]
+    E & S1 --> V[validate] --> A[aggregate] --> S[synthesize] --> W[persist]
+```
+
+`run_report(graph, deps, thread_id=…)` runs one attempt and returns the report id;
+`resume=True` continues from the checkpoint. `job_deps` builds `deps` from a job row.
+
+- **Three calls at once.** All criterion tasks start together and wait for a semaphore inside the node.
+  LangGraph's own `max_concurrency` would also delay the checkpoint writes, so a crash could lose
+  finished, paid results.
+- **A node checks the model's answer before it returns.** What a node returns is stored as finished.
+  If `validate` found the bad answer, a resume would not ask again and the job would fail forever. So
+  `validate` only checks that every criterion has exactly one result.
+- **The state holds no interview text**, only ids, results and scores. A node that needs the evidence
+  loads it, and that hashes it again before every call.
+- **One failure ends the run.** Finished results stay in the checkpoint. Calls in flight are cancelled,
+  run again on resume, and may be billed twice.
+- **Errors carry fixed text.** LangGraph stores an error's `repr` in the checkpoint, so anything but
+  `LlmError` and `ReportRunError` becomes `internal_error`.
+
+**Saving.** `save_report` writes the report, its criterion results and `status = completed` in one
+transaction, and only if the job is `running`; otherwise it raises `invalid_job_state`. If the job
+already has its report, that one is kept. `criterion_results.llm_call_id` is the successful call of
+that criterion, or null if the call's row could not be recorded.
+
+**Progress.** Each finished or failed criterion updates `report_jobs.progress` and publishes one
+`job.progress` event (`JobEvents`, in memory, no replay). A resume starts `done` from the checkpoint
+and `failed` from 0. A progress write that fails is only logged. The terminal events `job.completed`
+and `job.failed` belong to the job runner (T06).

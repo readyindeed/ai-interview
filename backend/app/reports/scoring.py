@@ -22,7 +22,7 @@ from app.content.schemas import (
     Rubric,
     RubricCriterion,
 )
-from app.reports.schemas import CriterionResult
+from app.reports.schemas import CriterionResult, PhaseScore, StoredScores
 
 MIN_EVALUATED_WEIGHT_RATIO = Decimal("0.5")
 _SCORE_STEP = Decimal("0.01")
@@ -61,6 +61,22 @@ def aggregate(rubric: Rubric, results: Sequence[CriterionResult]) -> ReportScore
             phase: _score([c for c in rubric.criteria if c.phase == phase], by_id)
             for phase in INTERVIEW_PHASES
         },
+    )
+
+
+def stored_scores(scores: ReportScores) -> StoredScores:
+    """The same scores in their stored form."""
+    return StoredScores(
+        overall=_stored(scores.overall),
+        phases={phase: _stored(score) for phase, score in scores.phases.items()},
+    )
+
+
+def _stored(score: Score) -> PhaseScore:
+    return PhaseScore(
+        score=score.score,
+        reason=score.reason,
+        evaluated_weight_ratio=score.evaluated_weight_ratio,
     )
 
 
