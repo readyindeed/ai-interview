@@ -183,6 +183,39 @@ async def test_a_constraint_is_dropped_when_the_guard_changes_the_action(
     assert [o.status for o in h.outcome.tool_calls] == ["succeeded"]
 
 
+@pytest.mark.parametrize(
+    "fields",
+    [
+        # Step C rule 2: the candidate asked to move on, and the model proposed the advance.
+        {"intent": "move_on_request", "proposed_action": "advance_phase"},
+        # Step C rule 3: an untrusted intent whose own proposal is the redirect.
+        {"intent": "prompt_injection", "proposed_action": "redirect"},
+        {"intent": "off_topic", "proposed_action": "redirect"},
+    ],
+)
+async def test_a_constraint_is_dropped_on_an_approved_advance_or_an_untrusted_intent(
+    fields: dict[str, Any],
+) -> None:
+    """REA-143: the guard keeps the proposed action, but the turn leaves Deep Dive
+    or answers an untrusted message. The reply must not introduce the
+    constraint and the commit must not activate it."""
+    call = NormalizedToolCall(
+        id="c1", name="add_constraint", arguments_raw='{"constraint_id": "regional-outage"}'
+    )
+    fake = adapter(tool_step(call), FakeStructured.of(decision(**fields)))
+    h = harness(fake, "deep_dive")
+    await h.run()
+
+    assert h.outcome.decided is not None
+    assert h.outcome.decided.approved.action == fields["proposed_action"]
+    assert h.staged_committed == [StagedEffects()]
+    outage = context(phase="deep_dive").scenario.constraint("regional-outage")
+    assert outage is not None
+    (response,) = fake.requests
+    assert not any(outage.candidate_text in m.content for m in response.messages)
+    assert [o.status for o in h.outcome.tool_calls] == ["succeeded"]
+
+
 # --- Bounds ---------------------------------------------------------------------------------
 
 
@@ -329,11 +362,14 @@ async def test_the_first_step_of_a_tool_phase_reserves_room_for_tool_messages(ph
     assert [t.name for t in request.tools] == [t.name for t in tool_definitions(Phase(phase))]
 
 
-async def test_a_later_step_that_does_not_fit_fails_with_context_budget_exceeded(
+async def test_a_later_step_that_does_not_fit_fails_with_tool_context_exceeded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The later steps are checked on their real size: the pack and the tool
-    messages. Here no room is reserved, so the first tool result overflows."""
+    messages. Here no room is reserved, so the first tool result overflows.
+
+    REA-143: not ``context_budget_exceeded``, whose cause is earlier-phase data
+    and which cannot be retried; a retry starts with a fresh tool budget."""
     monkeypatch.setattr(turn_graph, "TOOL_OBSERVATION_RESERVE_TOKENS", 0)
     probe = adapter(FakeStructured.of(decision()))
     await harness(probe, "capacity_estimation").run()
@@ -348,7 +384,8 @@ async def test_a_later_step_that_does_not_fit_fails_with_context_budget_exceeded
     h = harness(fake, "capacity_estimation")
     with pytest.raises(LlmError) as raised:
         await h.run()
-    assert raised.value.code == "context_budget_exceeded"
+    assert raised.value.code == "tool_context_exceeded"
+    assert raised.value.retryable and raised.value.user_action == "retry"
     assert len(steps(fake)) == 1 and h.committed == []
 
 

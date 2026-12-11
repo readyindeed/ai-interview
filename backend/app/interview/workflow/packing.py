@@ -50,8 +50,8 @@ step fits its pack into the budget less ``TOOL_OBSERVATION_RESERVE_TOKENS``
 (``prepare_decision(reserved_tokens=...)``). Every later step sends the same
 pack followed by the tool messages, which are current-turn messages and never
 compressed; ``check_decision_step`` counts that whole input against the full
-budget and fails with ``context_budget_exceeded`` when it does not fit. Its
-``context_meta`` is the pack's record with the step's own estimate.
+budget and fails with ``tool_context_exceeded`` (retryable, REA-143) when it does
+not fit. Its ``context_meta`` is the pack's record with the step's own estimate.
 
 **No session lock is held here.** The summary call and the budget step run
 between Tx1 and the commit, outside any transaction.
@@ -285,7 +285,9 @@ async def check_decision_step(
     ``messages`` are the prepared pack's messages and everything the loop added
     after them. They are counted against the full decision budget (no
     reservation now: the room it held is what these messages use). Over it:
-    ``context_budget_exceeded``; nothing is compressed or cut at this point.
+    ``tool_context_exceeded`` (REA-143); nothing is compressed or cut at this
+    point. The pack fitted at the first step, so the tool messages of this
+    attempt are what overflow, and a retry starts with a fresh tool budget.
     """
     model = gateway.model_for("decision")
     budget = compute_budget(
@@ -298,7 +300,7 @@ async def check_decision_step(
     if estimate.tokens > budget.input_budget:
         # Numbers only; no key contains "token" (the M00 redaction masks it).
         logger.warning(
-            "context_budget_exceeded",
+            "tool_context_exceeded",
             **log_context,
             task="decision",
             step="tool_loop",
@@ -306,8 +308,8 @@ async def check_decision_step(
             estimated_input=estimate.tokens,
         )
         raise LlmError(
-            "the decision step's input does not fit the model's input budget",
-            code="context_budget_exceeded",
+            "the decision step's tool results do not fit the model's input budget",
+            code="tool_context_exceeded",
         )
     return {**prepared.context_meta, "estimated_input_tokens": estimate.tokens}
 

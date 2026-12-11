@@ -44,7 +44,7 @@ DECISION_DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
 EXPERIMENT = EXPERIMENTS_DIR / "m03_context_retention.yaml"
 SUMMARIES = Arm(
     id="phase-summaries",
-    workflow_version="decision-first@5",
+    workflow_version="decision-first@6",
     prompt=DECISION_FIRST_PROMPT,
     component="decision",
 )

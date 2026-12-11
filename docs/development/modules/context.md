@@ -209,7 +209,8 @@ Every summary pack item is P0. A summary pack is therefore sent whole or fails.
   digest covers the joined, stripped template the call used, before variables are filled, so it
   differs per phase (approved for REA-18).
 * The eval judge's prompt (`evals/judges/`) stays outside this root.
-* The workflow version is `decision-first@5` (REA-80: the bounded tool loop).
+* The workflow version is `decision-first@6` (REA-80: the bounded tool loop; REA-143: the wider
+  drop rule for a staged constraint).
 * **Tool reservation (M05 D15, REA-80).** `fit_pack(..., reserved_tokens=N)` fits the pack into
   `input_budget - N`, with the same compression order, and records `reserved_tokens` in
   `context_meta` (left out when 0, so calls without tools keep the M03 shape). The first decision

@@ -16,7 +16,7 @@ mode: live
 pace_seconds: 8
 arms:
   - id: decision
-    workflow_version: decision-first@5
+    workflow_version: decision-first@6
     prompt: decision@6+response@5
     component: decision
 # Opt in with --judge canvas_grounding@3; a fake judge checks the contract only.

@@ -54,7 +54,7 @@ ALL = list(TARGETS)
 IDS = [p.parent.parent.name + "/" + p.parent.name for p in ALL]
 ARM = Arm(
     id="tools-on",
-    workflow_version="decision-first@5",
+    workflow_version="decision-first@6",
     prompt=DECISION_FIRST_PROMPT,
     component="decision",
 )

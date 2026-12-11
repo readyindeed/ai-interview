@@ -215,8 +215,9 @@ ERROR_MESSAGES: dict[TurnErrorCode, str] = {
     "stream_interrupted": "The answer was interrupted. Retry the turn.",
     "internal_error": "Something went wrong on our side. Retry the turn.",
     "decision_invalid": "The interviewer's decision could not be read. Retry the turn.",
-    "model_capability_missing": "This session's model cannot make structured decisions. "
-    "Start a new session with another model.",
+    "model_capability_missing": "This session's model cannot do what the interviewer needs "
+    "in this phase (structured decisions or tool calls). Start a new session with another "
+    "model.",
     "decision_truncated": "The interviewer's decision was cut off at the output limit. "
     "Retry the turn.",
     "decision_refused": "The interviewer model declined to respond to this message.",
@@ -230,6 +231,9 @@ ERROR_MESSAGES: dict[TurnErrorCode, str] = {
     "phase_summary_invalid": "The summary of the previous phase could not be read. Retry the turn.",
     "state_conflict": "The session changed while this turn ran. Retry the turn.",
     "agent_loop_aborted": "The interviewer's decision did not finish. Retry the turn.",
+    "tool_context_exceeded": "The interviewer's tool results did not fit this model's context. "
+    "Retry the turn; if it happens again, finish the interview or start a new session with a "
+    "model that has a larger context.",
 }
 if set(ERROR_MESSAGES) != set(TURN_ERROR_TABLE):  # every code has exactly one message
     raise RuntimeError("ERROR_MESSAGES and the turn error table disagree")

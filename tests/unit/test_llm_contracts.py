@@ -128,7 +128,9 @@ def test_every_d10_code_has_retryable_and_user_action() -> None:
     assert ERROR_TABLE["phase_summary_failed"] == (True, "retry")
     assert ERROR_TABLE["phase_summary_invalid"] == (True, "retry")
     assert ERROR_TABLE["agent_loop_aborted"] == (True, "retry")
-    assert len(ERROR_TABLE) == 23
+    # REA-143: tool results of a later decision step do not fit; a retry starts afresh.
+    assert ERROR_TABLE["tool_context_exceeded"] == (True, "retry")
+    assert len(ERROR_TABLE) == 24
 
 
 def test_error_takes_retryable_and_user_action_from_the_table() -> None:

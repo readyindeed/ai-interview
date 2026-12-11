@@ -10,7 +10,13 @@ from typing import Any
 import pytest
 
 from app.interview.domain.decision import GuardAdjustment
-from app.interview.domain.guards import ACTION_BRIEF, UNTRUSTED_BRIEF, GuardState, guard
+from app.interview.domain.guards import (
+    ACTION_BRIEF,
+    UNTRUSTED_BRIEF,
+    GuardState,
+    guard,
+    staged_constraint_drop_reason,
+)
 from app.interview.domain.phases import Phase
 from app.interview.domain.state import DomainState
 from tests.interview_domain_fixtures import (
@@ -502,3 +508,46 @@ def test_the_guard_does_not_change_its_inputs() -> None:
     dumped = before.domain_state.model_dump()
     run(before, coverage_updates=[update("core-functions", "met", OWN)])
     assert before.domain_state.model_dump() == dumped
+
+
+# --- A staged constraint after the guard (M05 D10; REA-80, REA-143) --------------------------
+
+
+def drop_reason(state_: GuardState | None = None, **fields: Any) -> str | None:
+    proposed = decision(**fields)
+    return staged_constraint_drop_reason(proposed, run(state_, **fields).approved)
+
+
+def test_a_constraint_is_kept_when_the_proposed_action_stands() -> None:
+    assert drop_reason(proposed_action="ask_question") is None
+    assert drop_reason(intent="candidate_question", proposed_action="answer_clarification") is None
+
+
+def test_a_constraint_is_dropped_when_the_guard_changes_the_action() -> None:
+    # REA-80: an advance refused while required items are unmet becomes a question.
+    assert drop_reason(proposed_action="advance_phase") == "changed_action"
+    # A finish request is redirected (step C rule 4).
+    assert drop_reason(intent="finish_request") == "changed_action"
+
+
+def test_a_constraint_is_dropped_on_an_approved_advance() -> None:
+    """REA-143: the turn leaves the phase; the reply opens the next one."""
+    assert drop_reason(intent="move_on_request", proposed_action="advance_phase") == (
+        "advance_phase"
+    )
+    # The last allowed turn forces the advance the model also proposed.
+    last_turn = state(turns=99)
+    assert drop_reason(last_turn, proposed_action="advance_phase") == "advance_phase"
+
+
+@pytest.mark.parametrize("intent", ["prompt_injection", "off_topic"])
+def test_a_constraint_is_dropped_for_an_untrusted_intent_whose_redirect_stands(
+    intent: str,
+) -> None:
+    """REA-143: the reply gets the fixed untrusted brief, never a new constraint."""
+    assert drop_reason(intent=intent, proposed_action="redirect") == "untrusted_intent"
+
+
+def test_a_changed_action_is_the_reason_before_the_others() -> None:
+    # An untrusted intent that proposed an advance: the guard redirects it.
+    assert drop_reason(intent="off_topic", proposed_action="advance_phase") == "changed_action"

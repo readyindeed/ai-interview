@@ -29,7 +29,7 @@ from evals.experiment import DECISION_FIRST_PROMPT, REPO_ROOT, Arm
 from evals.runners.decision import DecisionRun
 
 DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
-DECIDE = Arm(id="decision-first", workflow_version="decision-first@5", prompt=DECISION_FIRST_PROMPT)
+DECIDE = Arm(id="decision-first", workflow_version="decision-first@6", prompt=DECISION_FIRST_PROMPT)
 SINGLE = Arm(
     id="single-pass", workflow_version="baseline-single-pass@1", prompt="baseline_response@1"
 )

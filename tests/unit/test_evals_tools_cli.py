@@ -109,7 +109,7 @@ def test_the_keyless_experiment_compares_tools_with_a_tools_disabled_baseline() 
     # The arms differ in the tools only.
     assert on.model_dump(exclude={"id", "tools"}) == off.model_dump(exclude={"id", "tools"})
     assert on.component == "decision"
-    assert (on.workflow_version, on.prompt) == ("decision-first@5", DECISION_FIRST_PROMPT)
+    assert (on.workflow_version, on.prompt) == ("decision-first@6", DECISION_FIRST_PROMPT)
     assert DECISION_FIRST_PROMPT.startswith("decision@6+")
     assert experiment.judge is None
 
