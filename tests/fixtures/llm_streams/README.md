@@ -38,6 +38,23 @@ decisions:
   - error: {code: provider_unavailable, transient: true}
 ```
 
+Report calls (M06, REA-73) run in parallel, so they are never taken from
+`decisions`. A criterion call is answered by the id its prompt names, the same
+answer each time; the synthesis by its own entry. Each entry takes the same
+fields as a decision. Unscripted, a criterion gets `insufficient_evidence` and the
+synthesis empty lists:
+
+```yaml
+reports:
+  criteria:
+    requirements:
+      json: {criterion_id: requirements, rationale: "...", status: scored, score: 2,
+             evidence_refs: [{kind: message, alias: M1}]}
+    capacity: {error: {code: provider_timeout}}
+  synthesis:
+    json: {strengths: [], weaknesses: [], recommendations: []}
+```
+
 A stream step `end: {finish_reason: length}` (or `content_filter`) scripts a reply
 the provider ended early: the gateway fails it with `response_truncated` (or
 `content_policy`) instead of passing the `StreamEnd` on (REA-122).

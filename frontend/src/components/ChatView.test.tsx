@@ -1305,21 +1305,42 @@ describe('ChatView', () => {
     )
   })
 
-  it('has a disabled report button that sends no request', async () => {
+  it('offers the report request in the completed view, and sends it only on a click', async () => {
+    // REA-73 replaces the M02 placeholder: finishing still requests nothing (D2).
     sessionState = {
       ...stateView({ status: 'completed' }),
       completion_kind: 'early_finish',
       current_phase: 'completed',
     }
-    renderChat()
+    postAnswers.push(
+      jsonResponse({ job: { id: 'j1', status: 'pending' } }, 202),
+    )
+    const onOpenReport = vi.fn()
+    render(
+      <ChatView
+        sessionId={SESSION}
+        onConfigureKey={() => undefined}
+        onOpenReport={onOpenReport}
+        pollDelayMs={5}
+      />,
+    )
     const report = await screen.findByRole<HTMLButtonElement>('button', {
-      name: /report/i,
+      name: 'Request report',
     })
-    expect(report.disabled).toBe(true)
-    expect(report.textContent).toMatch(/available later/i)
-    const calls = fetchMock.mock.calls.length
+    await waitFor(() => {
+      expect(report.disabled).toBe(false)
+    })
+    expect(posts).toEqual([])
     fireEvent.click(report)
-    expect(fetchMock.mock.calls.length).toBe(calls)
+    await waitFor(() => {
+      expect(onOpenReport).toHaveBeenCalledTimes(1)
+    })
+    expect(posts.map((p) => p.url)).toEqual([
+      `/api/sessions/${SESSION}/report-jobs`,
+    ])
+    expect(
+      (posts[0].init?.headers as Record<string, string>)['X-App-Request'],
+    ).toBe('1')
   })
 
   it('shows a gentle notice past the soft target and keeps input open', async () => {

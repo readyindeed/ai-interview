@@ -356,6 +356,22 @@ async def get_job(sessionmaker: Sessionmaker, job_id: uuid.UUID) -> ReportJob:
     return job
 
 
+async def get_job_and_report_id(
+    sessionmaker: Sessionmaker, job_id: uuid.UUID
+) -> tuple[ReportJob, uuid.UUID | None]:
+    """The job and, once it is completed, its report's id: a progress snapshot (D9)."""
+    async with sessionmaker() as db:
+        job = await db.get(ReportJob, job_id)
+        if job is None:
+            raise ReportError("report_job_not_found")
+        report_id = (
+            await db.execute(select(FeedbackReport.id).where(FeedbackReport.job_id == job_id))
+        ).scalar_one_or_none()
+    if job.status == "completed" and report_id is None:
+        raise StoredDataError("a completed report job has no report")
+    return job, report_id
+
+
 async def get_session_job(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> ReportJob:
     """The session's job (A22): how a client that only knows the session finds it.
 
@@ -394,3 +410,18 @@ async def get_report(
             )
         ).scalars()
         return report, list(criteria)
+
+
+async def list_reports(
+    sessionmaker: Sessionmaker, scenario_id: str
+) -> list[tuple[FeedbackReport, InterviewSession]]:
+    """The reports of a scenario's sessions, newest first (D8). SQL only: history is
+    shown to the user and never given to a model (D15)."""
+    async with sessionmaker() as db:
+        rows = await db.execute(
+            select(FeedbackReport, InterviewSession)
+            .join(InterviewSession, InterviewSession.id == FeedbackReport.session_id)
+            .where(InterviewSession.scenario_id == scenario_id)
+            .order_by(FeedbackReport.created_at.desc(), FeedbackReport.id.desc())
+        )
+        return [(report, session) for report, session in rows]

@@ -9,23 +9,31 @@ import { useCanvasAutosave } from './canvas/useCanvasAutosave'
 import ChatView from './components/ChatView'
 import DebugTracingSettings from './components/DebugTracingSettings'
 import ProviderSettings from './components/ProviderSettings'
+import ReportHistory from './reports/ReportHistory'
+import ReportPage from './reports/ReportPage'
 import ScenarioPicker from './components/ScenarioPicker'
 import ServiceStatus from './components/ServiceStatus'
 import StartSession from './components/StartSession'
 
 // No router (M00 D4): the current view is plain React state. "setup" picks the
-// scenario and provider; "chat" runs one session.
-type View = { kind: 'setup' } | { kind: 'chat'; sessionId: string }
+// scenario and provider; "chat" runs one session; "report" shows its report
+// (M06 A12).
+type View =
+  | { kind: 'setup' }
+  | { kind: 'chat'; sessionId: string }
+  | { kind: 'report'; sessionId: string }
 
-// The running session's id is also kept in the URL hash, so reloading the page
-// returns to the same chat. Only a well-formed UUID is accepted.
+// The open session's id is also kept in the URL hash, so reloading the page
+// returns to the same view: `#/session/<id>` for the chat and
+// `#/session/<id>/report` for its report. Only a well-formed UUID is accepted.
 const SESSION_HASH =
-  /^#\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/
+  /^#\/session\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})(\/report)?$/
 
 function viewFromHash(): View {
   const match = SESSION_HASH.exec(window.location.hash)
-  return match === null
-    ? { kind: 'setup' }
+  if (match === null) return { kind: 'setup' }
+  return match[2] === '/report'
+    ? { kind: 'report', sessionId: match[1] }
     : { kind: 'chat', sessionId: match[1] }
 }
 
@@ -72,6 +80,29 @@ export default function App() {
     loadProviders()
   }, [loadProviders])
 
+  const openChat = (sessionId: string) => {
+    setHash(`#/session/${sessionId}`)
+    setView({ kind: 'chat', sessionId })
+  }
+  const openReport = (sessionId: string) => {
+    setHash(`#/session/${sessionId}/report`)
+    setSessionStatus(null)
+    setView({ kind: 'report', sessionId })
+  }
+  const newInterview = (
+    <button
+      type="button"
+      className="link"
+      onClick={() => {
+        setHash('')
+        setSessionStatus(null)
+        setView({ kind: 'setup' })
+      }}
+    >
+      New interview
+    </button>
+  )
+
   const settings = (
     <>
       {providersError !== null && <p role="alert">{providersError}</p>}
@@ -93,28 +124,30 @@ export default function App() {
           <StartSession
             scenarioId={scenarioId}
             providers={providers}
-            onStarted={(sessionId) => {
-              setHash(`#/session/${sessionId}`)
-              setView({ kind: 'chat', sessionId })
-            }}
+            onStarted={openChat}
           />
+          <ReportHistory scenarioId={scenarioId} onOpen={openReport} />
           {/* Setup view only: the chat view's settings appear for a missing
               key, and debug tracing is chosen before an interview (REA-50). */}
           <DebugTracingSettings />
         </div>
-      ) : (
+      ) : view.kind === 'report' ? (
         <>
+          {newInterview}{' '}
           <button
             type="button"
             className="link"
             onClick={() => {
-              setHash('')
-              setSessionStatus(null)
-              setView({ kind: 'setup' })
+              openChat(view.sessionId)
             }}
           >
-            New interview
+            Back to interview
           </button>
+          <ReportPage key={view.sessionId} sessionId={view.sessionId} />
+        </>
+      ) : (
+        <>
+          {newInterview}
           {showSettings && settings}
           {/* Chat and canvas side by side (stacked on narrow screens). */}
           <div className="workspace">
@@ -127,6 +160,9 @@ export default function App() {
               flushCanvas={canvas.flush}
               canvasBlockReason={canvas.blockReason}
               onCanvasOutOfSync={canvas.markOutOfSync}
+              onOpenReport={() => {
+                openReport(view.sessionId)
+              }}
             />
             <CanvasPanel autosave={canvas} readOnly={!canvasEditable} />
           </div>

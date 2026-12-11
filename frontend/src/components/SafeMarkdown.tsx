@@ -42,19 +42,32 @@ function SafeLink({ href, title, children }: ComponentProps<'a'> & ExtraProps) {
 // plain HTML elements. No syntax highlighting (D13).
 const components: Components = { a: SafeLink }
 
+/**
+ * A Markdown quote (`> ...`) rendered as its plain contents. Report text is
+ * model output: a model "quoting" the candidate must not look like a quotation,
+ * which the report shows only for stored messages (M06 D8, REA-73).
+ */
+function PlainQuote({ children }: ComponentProps<'blockquote'> & ExtraProps) {
+  return <>{children}</>
+}
+
+const plainQuoteComponents: Components = { a: SafeLink, blockquote: PlainQuote }
+
 interface Props {
   /** Markdown text. Never HTML: raw HTML in it is dropped. */
   children: string
+  /** Render `> quotes` as plain text (report rationales and synthesis). */
+  plainQuotes?: boolean
 }
 
-export default function SafeMarkdown({ children }: Props) {
+export default function SafeMarkdown({ children, plainQuotes = false }: Props) {
   return (
     <Markdown
       skipHtml
       remarkPlugins={[remarkGfm]}
       rehypePlugins={[[rehypeSanitize, sanitizeSchema]]}
       urlTransform={safeUrlTransform}
-      components={components}
+      components={plainQuotes ? plainQuoteComponents : components}
     >
       {children}
     </Markdown>

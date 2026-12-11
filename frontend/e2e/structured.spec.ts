@@ -9,7 +9,9 @@ import { expect, test } from '@playwright/test'
 //   turn 2  decision_invalid, the retry moves on (slowly) (phase 2)
 //   turn 3  a long answer the user stops, the retry moves on (phase 3)
 //
-// Then pause, resume and an early finish. No provider is called, nothing is paid.
+// Then pause, resume and an early finish, then a report (REA-73): requested,
+// followed, opened, and an evidence link clicked. No provider is called,
+// nothing is paid.
 
 test('structured interview: phases, retries, Stop, pause, resume and finish', async ({
   page,
@@ -136,15 +138,65 @@ test('structured interview: phases, retries, Stop, pause, resume and finish', as
   ])
   await expect(message).toHaveCount(0)
 
-  // The report button is disabled and sends nothing, even when clicked.
-  const report = summary.getByRole('button', { name: /report/i })
-  await expect(report).toBeDisabled()
-  const before = requests.length
-  await report.click({ force: true })
-  // Give a request that should not exist the time to show up.
+  // Finishing requests no report (M02 D2, M06 D8): no POST to report-jobs, and
+  // the completed view only offers the request.
+  const reportPosts = () =>
+    requests.filter((r) => /^POST .*\/report-jobs$/.test(r))
+  const requestButton = summary.getByRole('button', { name: 'Request report' })
+  await expect(requestButton).toBeEnabled()
   await page.waitForTimeout(500)
-  expect(requests.slice(before)).toEqual([])
-  expect(requests.filter((r) => /report/i.test(r))).toEqual([])
+  expect(reportPosts()).toEqual([])
+
+  // Request a report (REA-73): the scripted fake model answers each criterion
+  // by its id (e2e_session.yaml `reports`). No key, no paid call.
+  await requestButton.click()
+  await expect(page).toHaveURL(/#\/session\/[0-9a-f-]+\/report$/)
+  expect(reportPosts()).toHaveLength(1)
+  // Progress, then the report.
+  await expect(
+    page.getByRole('progressbar', { name: 'Criteria evaluated' }),
+  ).toBeVisible()
+  const overall = page.getByRole('region', { name: 'Overall score' })
+  await expect(overall).toContainText('Not enough evidence', {
+    timeout: 20_000,
+  })
+  const requirements = page.getByRole('article', {
+    name: 'Requirements and scope',
+  })
+  await expect(requirements).toContainText('Score 2 of 4')
+  // The quotation is the stored candidate message, not model text.
+  await expect(requirements.locator('blockquote.evidence-quote')).toHaveText(
+    turn3,
+  )
+  await expect(
+    page
+      .getByRole('article', { name: 'Capacity estimation' })
+      .getByTestId('criterion-status'),
+  ).toHaveText('Not addressed (counts as 0)')
+  await expect(page.getByRole('region', { name: 'Coverage' })).toContainText(
+    'not a score',
+  )
+
+  // Canvas evidence opens the frozen revision, read-only.
+  await requirements
+    .getByRole('button', { name: 'Open canvas revision 1' })
+    .click()
+  const revision = page.getByRole('region', { name: 'Canvas revision 1' })
+  await expect(revision).toBeVisible()
+  await expect(
+    revision.getByRole('group', { name: 'Add component' }),
+  ).toHaveCount(0)
+
+  // A reload shows the report again and requests nothing new.
+  await page.reload()
+  await expect(overall).toContainText('Not enough evidence')
+  expect(reportPosts()).toHaveLength(1)
+  // Nothing resumed the report job (the session's own /resume above is different).
+  expect(
+    requests.filter(
+      (r) => r.includes('/report-jobs/') && r.endsWith('/resume'),
+    ),
+  ).toEqual([])
 
   expect(foreign).toEqual([])
 })

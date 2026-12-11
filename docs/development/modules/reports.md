@@ -18,6 +18,9 @@ Decisions:
 | `backend/app/reports/schemas.py` | `CriterionResult`, `SynthesisOutput`: what the model returns. Below them, the JSONB models of the report tables |
 | `backend/app/reports/scoring.py` | `aggregate()`: the scores |
 | `backend/app/reports/service.py`, `router.py` | The report request and the reads |
+| `backend/app/reports/read.py` | The report read, with its evidence resolved to stored rows (§12) |
+| `backend/app/reports/stream.py` | The progress stream of one job (§12) |
+| `frontend/src/reports/` | Request, progress, report and history views (§13) |
 | `backend/app/reports/evidence.py` | Freezing the evidence, loading it, checking the references a model returns |
 | `backend/app/reports/prompts.py`, `backend/app/prompts/report_*` | The evaluation prompts |
 | `backend/app/reports/evaluation.py` | `evaluate_criterion()`, `evaluate_single_pass()`: the model calls |
@@ -167,7 +170,9 @@ and the partial unique index `uq_report_jobs_open`, the database's own guarantee
 |---|---|
 | `GET /api/report-jobs/{job_id}` | `{job}`, or 404 `report_job_not_found` |
 | `GET /api/sessions/{id}/report-job` | The session's `{job}`, for a client that lost the job id in a reload |
-| `GET /api/sessions/{id}/report` | `{report}`, or 404 `report_not_found`; scores are JSON strings, so no digit is lost |
+| `GET /api/sessions/{id}/report` | `{report}`, or 404 `report_not_found`; scores are JSON strings, so no digit is lost. Evidence resolved (§12) |
+| `GET /api/report-jobs/{job_id}/events` | The job's progress as SSE (§12) |
+| `GET /api/reports?scenario_id=` | `[{report_id, session_id, scenario_id, created_at, overall_score}]`, newest first; 422 without `scenario_id` |
 
 `usage_totals` of a job sums the known values of its calls; `incomplete: true` means some were
 unknown, so the sums are a lower bound.
@@ -354,3 +359,70 @@ never depends on them.
 **Windows host:** psycopg's async mode refuses the default `ProactorEventLoop`. Run uvicorn with
 `--loop asyncio:SelectorEventLoop`; the integration tests and `setup_checkpointer` select it
 themselves. Docker and CI run on Linux. Not verified on Windows in REA-64.
+
+## 12. Reading a report and following a job (REA-73)
+
+**Progress stream.** `GET /api/report-jobs/{id}/events` is SSE (FastAPI's `EventSourceResponse`, a
+`: ping` every 15 s). Each event's envelope is `{type, seq, job_id, data}`; SSE `event` is the type and
+`id` the seq, which starts at 1 per stream. The order, enforced by `JobEventSequencer`:
+
+```
+job.status -> job.progress* -> (job.completed {report_id} | job.failed {code, message, retryable})?
+```
+
+* The stream subscribes to the job's in-process events **before** it reads the `job.status` snapshot
+  (status, progress, attempt, error, `repeat_billing_possible`). A job that ends in between is not
+  missed, and the sequencer lets exactly one terminal event through.
+* A `completed` or `failed` snapshot is followed by its terminal event; the stream then ends.
+* An `interrupted` snapshot ends the stream at once, with no terminal event: only the user resumes,
+  and the resumed attempt gets a new stream.
+* While it waits, the stream reads the job again every 5 s (`RECHECK_SECONDS`). The runner publishes
+  no event when it cannot store a failure, finds the job no longer pending, or shuts down; the stream
+  then ends with what the database says instead of waiting for ever.
+* An unknown job (404) or one whose stored data is broken (500, e.g. completed without its report) is
+  refused as JSON before the stream starts: once it runs, the 200 is sent.
+* No replay: a reconnecting client gets a fresh snapshot. A GET needs no CSRF header.
+* Closing the stream only unsubscribes; the job runs in its own task.
+
+`retryable` (also in the job view's `error`) says whether Resume can help: `failure_resumable()`.
+
+**Shutdown.** Uvicorn waits for open streams before the lifespan shutdown, and a job's stream stays
+open while it runs. The app runs uvicorn with `--timeout-graceful-shutdown 5`: open streams are
+cancelled after 5 s, then the runner's 10 s grace follows, inside Compose's 20 s stop grace period.
+
+**The report read** resolves every evidence alias of the criteria and the synthesis through the job's
+frozen snapshot, and reads the rows within the session:
+
+* message: `{kind, alias, message_id, role, content}`, the content from `messages`;
+* canvas revision: `{kind, alias, revision_id, revision_no, node_ids, edge_ids}`.
+
+A quotation is therefore always a stored message. Rationales and synthesis texts are model output and
+are never shown as quotations. The report also carries each criterion's `title`, `versions` (rubric,
+prompts, workflow, provider, Quality model, app), the job's `usage_totals`, and
+`coverage.checklist_labels`. No per-phase timing in V1 (A4).
+
+**History** is read from SQL only. No report or history data enters any prompt (D15); a test renders
+the prompts of a later turn and a later report after a report exists and finds none of it.
+
+**Fake mode.** Report calls run in parallel, so the fake adapter answers them by request, not in
+order: a criterion call by the id in its prompt's `## Criterion` heading, a synthesis call by task.
+A fixture may script them under `reports:` (the browser E2E does); otherwise a criterion gets
+`insufficient_evidence` and the synthesis empty lists, so the app can produce a report keyless.
+
+## 13. The report UI
+
+No router: `#/session/<id>/report` is the report view, next to `#/session/<id>`.
+
+* The completed view asks for the session's job (`GET …/report-job`). With one it offers
+  **Open report**; without, **Request report**, which POSTs only on a click. Finishing never does.
+* The report view reads the report; without one, the job, then follows its stream. A reload never
+  POSTs. A broken stream of a live job, or one that could not connect, is opened again after 2 s.
+* **Resume** appears for `interrupted` and for a `failed` job whose error is `retryable`, with the
+  notice that resuming can repeat provider calls and their cost. It is a click only, never on load.
+* Scores show 1 decimal, rounded half-up; `null` is "Not enough evidence". `not_addressed` reads
+  "Not addressed (counts as 0)", `insufficient_evidence` "Not enough evidence to judge".
+* Quotations are plain text in `blockquote.evidence-quote`. Rationales and synthesis go through
+  `SafeMarkdown` with `plainQuotes`, so a model's `> quote` renders as plain text.
+* Canvas evidence opens the frozen revision in `CanvasRevisionViewer`, built on `CanvasEditor` with
+  `readOnly`; it never writes.
+* The setup screen lists the chosen scenario's past reports.

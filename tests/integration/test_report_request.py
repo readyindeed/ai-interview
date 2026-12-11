@@ -18,6 +18,7 @@ from sqlalchemy import func, select, text
 from app.canvas.repository import CanvasRevisionRow
 from app.config import Settings
 from app.factory import create_app
+from app.interview.models import Message
 from app.llm.contracts import ModelConfig
 from app.llm.fake import FakeStructured
 from app.llm.gateway import AttemptRecorder, AttemptTracer, LlmGateway
@@ -383,15 +384,31 @@ async def test_a_stored_report_is_read_and_refuses_another_request(
     assert body["job_id"] == str(job_id)
     assert (body["overall_score"], body["evaluated_weight_ratio"]) == ("55.56", "0.6429")
     assert body["phase_scores"]["deep_dive"]["score"] == "75.00"
+    async with sessionmaker() as db:
+        first = (
+            await db.execute(
+                select(Message).where(Message.session_id == session_id, Message.role == "candidate")
+            )
+        ).scalar_one()
+    # Since REA-73 the alias is resolved to the stored message (D8).
     assert body["criteria"] == [
         {
             "criterion_id": "capacity",
+            "title": "Capacity estimation",
             "phase": "capacity_estimation",
             "status": "scored",
             "score": 3,
             "weight": 2,
             "rationale": "r",
-            "evidence_refs": ref,
+            "evidence": [
+                {
+                    "kind": "message",
+                    "alias": "M1",
+                    "message_id": str(first.id),
+                    "role": "candidate",
+                    "content": first.content,
+                }
+            ],
         }
     ]
     # The completed job is still found through its session.

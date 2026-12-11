@@ -11,7 +11,7 @@
 // from the `ApiError`'s `etag`.
 //
 // No AI write path: `getCanvas` is the only call whose answer becomes the
-// graph shown in the editor. `putCanvas` returns only the new version.
+// graph shown in the editor; `getCanvasRevision` feeds a read-only viewer. `putCanvas` returns only the new version.
 
 import {
   ApiError,
@@ -55,6 +55,40 @@ export async function getCanvas(sessionId: string): Promise<CanvasDraft> {
   }
   return {
     version: body.version,
+    document: {
+      semantic_graph:
+        body.semantic_graph as unknown as CanvasDocument['semantic_graph'],
+      layout: body.layout as unknown as CanvasDocument['layout'],
+    },
+  }
+}
+
+/** One frozen revision (M04 D7): its number and its document, read-only. */
+export interface CanvasRevisionView {
+  revisionNo: number
+  document: CanvasDocument
+}
+
+/**
+ * A frozen canvas revision of the session, for report evidence (M06 A12).
+ * Read-only: nothing here can change a revision.
+ */
+export async function getCanvasRevision(
+  sessionId: string,
+  revisionId: string,
+): Promise<CanvasRevisionView> {
+  const path = `${canvasPath(sessionId)}/revisions/${encodeURIComponent(revisionId)}`
+  const body = await fetchJson(path)
+  if (
+    !isObject(body) ||
+    !isVersion(body.revision_no) ||
+    !isObject(body.semantic_graph) ||
+    !isObject(body.layout)
+  ) {
+    throw invalid(path)
+  }
+  return {
+    revisionNo: body.revision_no,
     document: {
       semantic_graph:
         body.semantic_graph as unknown as CanvasDocument['semantic_graph'],
