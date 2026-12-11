@@ -62,7 +62,7 @@ To run the API directly on your machine instead, against a database you provide 
 
 ```bash
 uv sync --locked
-APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log
+APP_DATABASE_URL=postgresql+asyncpg://user:pass@localhost:5432/db uv run uvicorn app.main:app --host 127.0.0.1 --no-access-log --timeout-graceful-shutdown 5
 ```
 
 On a Windows host, add `--loop asyncio:SelectorEventLoop`: the report checkpointer uses psycopg, whose async mode does not run on Windows' default event loop. Docker Compose is not affected.

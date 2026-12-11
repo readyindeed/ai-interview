@@ -24,7 +24,7 @@ from app.reports.evaluation import report_recorder
 from app.reports.events import JobEvents
 from app.reports.graph import compile_report_graph, finished_criteria, job_deps, run_report
 from app.reports.models import CriterionResultRow, FeedbackReport, ReportJob
-from app.reports.router import ReportOut
+from app.reports.read import read_report
 from app.settings.credentials import CredentialStore
 from tests.integration.interview_fixtures import fake_mode
 from tests.integration.report_fixtures import Maker, finished_session
@@ -148,7 +148,7 @@ async def test_a_run_makes_n_plus_one_calls_and_stores_the_whole_report(job: Job
     assert (by_id["scaling"].phase, by_id["scaling"].weight) == ("deep_dive", 3)
     assert by_id["requirements"].evidence_refs == [{"kind": "message", "alias": "M1"}]
     assert by_id["requirements"].rationale == "About requirements."
-    ReportOut.from_rows(report, criteria)  # what the API serves
+    await read_report(job.maker, job.row.session_id)  # what the API serves
 
     stored = await job.stored()
     assert stored.status == "completed"
@@ -166,7 +166,7 @@ async def test_a_single_pass_stores_the_same_report(job: Job) -> None:
     assert (report.overall_score, report.evaluated_weight_ratio) == EXAMPLE_OVERALL
     assert report.phase_scores == EXAMPLE_PHASES
     assert len(criteria) == N
-    ReportOut.from_rows(report, criteria)
+    await read_report(job.maker, job.row.session_id)
     [call_id] = {c.llm_call_id for c in criteria}
     assert call_id is not None
     call = (await job.calls())[call_id]

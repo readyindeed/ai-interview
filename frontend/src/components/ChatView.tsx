@@ -138,6 +138,10 @@ function isOutdated(error: unknown): error is ApiError {
   return error instanceof ApiError && error.code === 'session_outdated'
 }
 
+function noop() {
+  // No report view to open (tests of the chat alone).
+}
+
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
@@ -163,6 +167,8 @@ interface Props {
   canvasBlockReason?: string | null
   /** A turn stayed `canvas_out_of_sync` after its one resubmit. */
   onCanvasOutOfSync?: (serverVersion: number | null) => void
+  /** Shows the session's report view (M06, REA-73). */
+  onOpenReport?: () => void
   /** Tests shorten the wait between status checks. */
   pollDelayMs?: number
   /** Tests shorten the interval of the idle state poll. */
@@ -172,6 +178,7 @@ interface Props {
 export default function ChatView({
   sessionId,
   onConfigureKey,
+  onOpenReport,
   onStatusChange,
   flushCanvas,
   canvasBlockReason = null,
@@ -756,7 +763,11 @@ export default function ChatView({
       {outdated !== null ? (
         <p className="notice">{outdated}</p>
       ) : completed && !busy ? (
-        <CompletedSummary state={sessionState} />
+        <CompletedSummary
+          state={sessionState}
+          sessionId={sessionId}
+          onOpenReport={onOpenReport ?? noop}
+        />
       ) : (
         <form className="composer" onSubmit={handleSend}>
           <label htmlFor="composer-input">Your message</label>

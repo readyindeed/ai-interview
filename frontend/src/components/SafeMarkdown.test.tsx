@@ -266,3 +266,34 @@ describe('link layers', () => {
     })
   })
 })
+
+describe('SafeMarkdown plainQuotes (REA-73)', () => {
+  it('renders a Markdown quote as plain text, keeping its words', () => {
+    const { container } = render(
+      <SafeMarkdown plainQuotes>
+        {'> "I said this"\n\nThen more.'}
+      </SafeMarkdown>,
+    )
+    expect(container.querySelector('blockquote')).toBeNull()
+    expect(container.textContent).toContain('"I said this"')
+    expect(container.textContent).toContain('Then more.')
+  })
+
+  it('keeps quotes by default (assistant messages)', () => {
+    const { container } = render(<SafeMarkdown>{'> quoted'}</SafeMarkdown>)
+    expect(container.querySelector('blockquote')).not.toBeNull()
+  })
+
+  it('stays inert with plainQuotes', () => {
+    const { container } = render(
+      <SafeMarkdown plainQuotes>
+        {
+          '> <script>alert(1)</script> [x](javascript:alert(1)) ![t](https://evil.example/p.png)'
+        }
+      </SafeMarkdown>,
+    )
+    expect(container.querySelectorAll('script, img')).toHaveLength(0)
+    expect(container.innerHTML).not.toContain('javascript:')
+    expect(container.innerHTML).not.toContain('evil.example')
+  })
+})

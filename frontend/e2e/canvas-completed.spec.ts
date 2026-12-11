@@ -17,8 +17,13 @@ test('finishing the session makes the canvas read-only and a PUT returns 409', a
   page,
   request,
   baseURL,
+  guard,
 }) => {
   test.setTimeout(60_000)
+  // The completed view asks whether the session has a report job; with none
+  // the API answers 404 `report_job_not_found` (M06 A22, REA-73), which the
+  // browser logs as a failed resource.
+  guard.allowConsoleError(/status of 404 \(Not Found\)/)
   if (!baseURL) throw new Error('baseURL is not configured')
   const canvas = await startSession(page)
   const sessionId = sessionIdOf(page)

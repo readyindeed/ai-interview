@@ -950,6 +950,7 @@ def load_fake_script(
         fixture.pricing,
         [*scripted, *fixture.decisions],
         summaries=[FakeStructured(content) for content in summaries],
+        reports=fixture.reports,
     )
 
 

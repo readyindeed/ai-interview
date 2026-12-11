@@ -60,6 +60,14 @@ fixed order, so an ordered list cannot be matched to them. ``responder`` gets
 each structured request and returns its entry, or ``None`` to leave the call to
 the script or book.
 
+**Report answers (M06 A14, REA-73).** Report calls run in parallel, so they are
+answered by what they ask, never from the ordered decisions. A criterion call gets
+the fixture's ``reports.criteria`` entry for the criterion its prompt names (the
+``## Criterion `<id>``` heading of the report prompt), the same one each time, or
+``insufficient_evidence`` for that criterion; a synthesis call gets
+``reports.synthesis`` or empty lists. Book and demo mode do this, so the running app
+in fake mode can produce a report without a key; a strict test script does not.
+
 **Fake script per session (REA-86, approved 2026-11-30).** ``APP_FAKE_SCRIPT``
 names a fixture for the running app in fake mode. ``FakeScriptBook`` plays it
 for every session from that session's first call, and the demo answer once it
@@ -76,6 +84,7 @@ unless the test gives another (``ModelWindow()`` for an unknown one).
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncGenerator, Callable, Iterable
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -203,6 +212,42 @@ type StructuredEntry = FakeStructured | LlmError
 type Responder = Callable[[LlmRequest], StructuredEntry | None]
 
 
+# M06 A14 (REA-73): the report tasks, and the defaults of book and demo mode.
+REPORT_TASKS = frozenset({"report_criterion_eval", "report_synthesis"})
+_CRITERION_HEADING = re.compile(r"^## Criterion `([^`]+)`", re.MULTILINE)
+DEMO_SYNTHESIS_JSON = json.dumps({"strengths": [], "weaknesses": [], "recommendations": []})
+
+
+def demo_criterion_json(criterion_id: str) -> str:
+    """A valid criterion result that scores nothing (M06 D3)."""
+    return json.dumps(
+        {
+            "criterion_id": criterion_id,
+            "rationale": "Fake evaluation. No provider was called.",
+            "status": "insufficient_evidence",
+            "score": None,
+            "evidence_refs": [],
+        }
+    )
+
+
+@dataclass(frozen=True)
+class FakeReportAnswers:
+    """Scripted report answers: per criterion id, and one for the synthesis."""
+
+    criteria: dict[str, StructuredEntry] = field(default_factory=dict)
+    synthesis: StructuredEntry | None = None
+
+    def answer(self, request: LlmRequest) -> StructuredEntry:
+        if request.task == "report_synthesis":
+            return self.synthesis or FakeStructured(DEMO_SYNTHESIS_JSON)
+        found = _CRITERION_HEADING.search(request.messages[-1].content)
+        if found is None:
+            raise AdapterError("a criterion call names no criterion", code="internal_error")
+        criterion_id = found.group(1)
+        return self.criteria.get(criterion_id) or FakeStructured(demo_criterion_json(criterion_id))
+
+
 def demo_script() -> list[ScriptEntry]:
     """One successful stream of ``DEMO_DELTAS``, without usage."""
     return [FakeStream.ok(*DEMO_DELTAS)]
@@ -219,8 +264,10 @@ class FakeScriptBook:
         pricing: ModelPricing | None = None,
         decisions: Iterable[StructuredEntry] = (),
         summaries: Iterable[StructuredEntry] = (),
+        reports: FakeReportAnswers | None = None,
     ) -> None:
         self._entries = list(entries)
+        self.reports = reports or FakeReportAnswers()
         self._decisions = list(decisions)
         self._summaries = list(summaries)
         self.pricing = pricing
@@ -230,7 +277,7 @@ class FakeScriptBook:
 
     @classmethod
     def from_fixture(cls, fixture: StreamFixture) -> FakeScriptBook:
-        return cls(fixture.script, fixture.pricing, fixture.decisions)
+        return cls(fixture.script, fixture.pricing, fixture.decisions, reports=fixture.reports)
 
     def __len__(self) -> int:
         return len(self._entries)
@@ -367,6 +414,10 @@ class FakeLlmAdapter:
         entry: StructuredEntry
         if answered is not None:
             entry = answered
+        elif request.task in REPORT_TASKS and self._book is not None:
+            entry = self._book.reports.answer(request)
+        elif request.task in REPORT_TASKS and self._structured_demo:
+            entry = FakeReportAnswers().answer(request)
         elif request.task == "summary" and self._book is not None:
             entry = self._book.next_summary(request.correlation.session_id)
         elif request.task == "summary" and self._structured_demo:
@@ -539,6 +590,19 @@ class _DecisionSpec(_Fixture):
         )
 
 
+class _ReportsSpec(_Fixture):
+    """``reports``: answers per criterion id, and the synthesis (REA-73)."""
+
+    criteria: dict[str, _DecisionSpec] = Field(default_factory=dict)
+    synthesis: _DecisionSpec | None = None
+
+    def build(self) -> FakeReportAnswers:
+        return FakeReportAnswers(
+            criteria={k: v.build() for k, v in self.criteria.items()},
+            synthesis=self.synthesis.build() if self.synthesis is not None else None,
+        )
+
+
 class _PricingSpec(_Fixture):
     """USD per token. Strings keep the decimal exact (``"7.5e-7"``)."""
 
@@ -558,6 +622,8 @@ class _File(_Fixture):
     streams: list[_Entry] = Field(min_length=1)
     # Structured answers (M02 decision calls), played in their own order.
     decisions: list[_DecisionSpec] = Field(default_factory=list)
+    # Report answers, matched by request rather than by order (REA-73).
+    reports: _ReportsSpec | None = None
 
 
 @dataclass(frozen=True)
@@ -565,6 +631,7 @@ class StreamFixture:
     script: list[ScriptEntry]
     pricing: ModelPricing | None
     decisions: list[StructuredEntry] = field(default_factory=list)
+    reports: FakeReportAnswers | None = None
 
 
 def parse_fixture(data: Any) -> StreamFixture:
@@ -573,6 +640,7 @@ def parse_fixture(data: Any) -> StreamFixture:
         script=[entry.build() for entry in parsed.streams],
         pricing=parsed.pricing.build() if parsed.pricing is not None else None,
         decisions=[decision.build() for decision in parsed.decisions],
+        reports=parsed.reports.build() if parsed.reports is not None else None,
     )
 
 

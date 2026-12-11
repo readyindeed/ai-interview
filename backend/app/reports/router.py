@@ -3,8 +3,13 @@
 * ``POST /sessions/{id}/report-jobs`` requests a report: 202 with the job.
 * ``GET /report-jobs/{job_id}`` and ``GET /sessions/{id}/report-job`` return the
   job; the second is for a client that only knows the session, after a reload.
-* ``GET /sessions/{id}/report`` returns the finished report.
+* ``GET /sessions/{id}/report`` returns the finished report, its evidence resolved
+  to stored rows (``app.reports.read``, REA-73).
 * ``POST /report-jobs/{job_id}/resume`` resumes a failed or interrupted job (REA-64).
+* ``GET /reports?scenario_id=`` lists a scenario's reports, newest first (REA-73).
+* ``GET /report-jobs/{job_id}/events`` streams the job's progress as SSE (D9, REA-73):
+  see ``app.reports.stream``. It is read-only, so it needs no CSRF header, and
+  closing it never touches the job.
 
 A request or a resume returns 202 once its transaction has committed; the job then
 runs in its own task (``app.reports.runner``), never tied to this request.
@@ -15,28 +20,29 @@ is. The job's evidence snapshot is never returned. POST is an unsafe method, so
 """
 
 import uuid
+from collections.abc import AsyncIterable
 from datetime import datetime
 from decimal import Decimal
+from typing import Annotated
 
-from fastapi import APIRouter, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
+from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import BaseModel, ConfigDict, ValidationError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.api.errors import ErrorBody, error_response
 from app.interview.service import StoredDataError
 from app.observability.llm_calls import UsageTotals, report_job_usage_totals
 from app.reports import service
-from app.reports.models import CriterionResultRow, FeedbackReport, ReportJob
+from app.reports.errors import failure_message, failure_resumable
+from app.reports.events import JobErrorData, JobStatusData
+from app.reports.models import ReportJob
+from app.reports.read import read_report
 from app.reports.runner import ReportRunner
-from app.reports.schemas import (
-    CriterionStatus,
-    EvidenceRefs,
-    JobProgress,
-    PhaseScores,
-    ReportCoverage,
-    SynthesisOutput,
-)
+from app.reports.schemas import JobProgress
 from app.reports.service import ErrorCode, ReportError
+from app.reports.stream import JobSnapshot, job_stream
 
 router = APIRouter(tags=["reports"])
 
@@ -63,9 +69,16 @@ class ResumeJobBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
-class JobError(BaseModel):
-    code: str
-    message: str | None
+def _job_error(row: ReportJob) -> JobErrorData | None:
+    """A failed job's error, and whether Resume can help (A8, A22). The message is the
+    stored fixed text, or the code's fixed text if none was stored."""
+    if row.error_code is None:
+        return None
+    return JobErrorData(
+        code=row.error_code,
+        message=row.error_message or failure_message(row.error_code),
+        retryable=failure_resumable(row.error_code),
+    )
 
 
 class JobOut(BaseModel):
@@ -80,7 +93,7 @@ class JobOut(BaseModel):
     prompt_versions: dict[str, str]
     rubric_version: int
     progress: JobProgress
-    error: JobError | None
+    error: JobErrorData | None
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
@@ -105,9 +118,7 @@ class JobOut(BaseModel):
                 prompt_versions=row.prompt_versions,
                 rubric_version=row.rubric_version,
                 progress=JobProgress.model_validate(row.progress),
-                error=None
-                if row.error_code is None
-                else JobError(code=row.error_code, message=row.error_message),
+                error=_job_error(row),
                 created_at=row.created_at,
                 started_at=row.started_at,
                 finished_at=row.finished_at,
@@ -117,67 +128,6 @@ class JobOut(BaseModel):
             )
         except ValidationError:
             raise StoredDataError("report_jobs failed validation") from None
-
-
-class CriterionOut(BaseModel):
-    criterion_id: str
-    phase: str
-    status: CriterionStatus
-    score: int | None
-    weight: int
-    rationale: str
-    evidence_refs: EvidenceRefs
-
-
-class ReportOut(BaseModel):
-    """The stored report. T07 adds the resolved quotations."""
-
-    id: uuid.UUID
-    job_id: uuid.UUID
-    session_id: uuid.UUID
-    # Decimals are JSON strings, so no digit is lost to a float.
-    overall_score: Decimal | None
-    overall_reason: str | None
-    evaluated_weight_ratio: Decimal
-    phase_scores: PhaseScores
-    criteria: list[CriterionOut]
-    synthesis: SynthesisOutput
-    coverage: ReportCoverage
-    app_version: str
-    created_at: datetime
-
-    @classmethod
-    def from_rows(cls, report: FeedbackReport, criteria: list[CriterionResultRow]) -> ReportOut:
-        try:
-            return cls.model_validate(
-                {
-                    "id": report.id,
-                    "job_id": report.job_id,
-                    "session_id": report.session_id,
-                    "overall_score": report.overall_score,
-                    "overall_reason": report.overall_reason,
-                    "evaluated_weight_ratio": report.evaluated_weight_ratio,
-                    "phase_scores": report.phase_scores,
-                    "criteria": [
-                        {
-                            "criterion_id": c.criterion_id,
-                            "phase": c.phase,
-                            "status": c.status,
-                            "score": c.score,
-                            "weight": c.weight,
-                            "rationale": c.rationale,
-                            "evidence_refs": c.evidence_refs,
-                        }
-                        for c in criteria
-                    ],
-                    "synthesis": report.synthesis,
-                    "coverage": report.coverage,
-                    "app_version": report.app_version,
-                    "created_at": report.created_at,
-                }
-            )
-        except ValidationError:
-            raise StoredDataError("feedback_reports failed validation") from None
 
 
 async def _job(request: Request, row: ReportJob, status_code: int = 200) -> JSONResponse:
@@ -223,6 +173,48 @@ async def get_job(job_id: uuid.UUID, request: Request) -> JSONResponse:
     return await _job(request, await service.get_job(request.app.state.sessionmaker, job_id))
 
 
+async def _snapshot(
+    sessionmaker: async_sessionmaker[AsyncSession], job_id: uuid.UUID
+) -> JobSnapshot:
+    row, report_id = await service.get_job_and_report_id(sessionmaker, job_id)
+    try:
+        status = JobStatusData.model_validate(
+            {
+                "status": row.status,
+                "progress": row.progress,
+                "attempt": row.attempt,
+                "error": _job_error(row),
+                "repeat_billing_possible": row.attempt > 1,
+            }
+        )
+    except ValidationError:
+        raise StoredDataError("report_jobs failed validation") from None
+    if status.status == "failed" and status.error is None:
+        raise StoredDataError("a failed report job has no error code")
+    return JobSnapshot(status=status, report_id=report_id)
+
+
+async def _existing_job(job_id: uuid.UUID, request: Request) -> uuid.UUID:
+    """Refuses an unknown job (404) or one whose stored data is broken (500) as
+    JSON, before the stream starts: once it runs, the 200 is already sent."""
+    await _snapshot(request.app.state.sessionmaker, job_id)
+    return job_id
+
+
+@router.get("/report-jobs/{job_id}/events", response_class=EventSourceResponse, responses=_ERRORS)
+async def job_events(
+    job_id: Annotated[uuid.UUID, Depends(_existing_job)], request: Request
+) -> AsyncIterable[ServerSentEvent]:
+    sessionmaker = request.app.state.sessionmaker
+
+    async def load() -> JobSnapshot:
+        return await _snapshot(sessionmaker, job_id)
+
+    async for event in job_stream(request.app.state.report_events, job_id, load):
+        # As the turn routes: SSE ``event`` = type, ``id`` = seq, data = the envelope.
+        yield ServerSentEvent(raw_data=event.model_dump_json(), event=event.type, id=str(event.seq))
+
+
 @router.get("/sessions/{session_id}/report-job", responses=_ERRORS)
 async def get_session_job(session_id: uuid.UUID, request: Request) -> JSONResponse:
     row = await service.get_session_job(request.app.state.sessionmaker, session_id)
@@ -231,9 +223,33 @@ async def get_session_job(session_id: uuid.UUID, request: Request) -> JSONRespon
 
 @router.get("/sessions/{session_id}/report", responses=_ERRORS)
 async def get_report(session_id: uuid.UUID, request: Request) -> JSONResponse:
-    report, criteria = await service.get_report(request.app.state.sessionmaker, session_id)
-    out = ReportOut.from_rows(report, criteria)
+    out = await read_report(request.app.state.sessionmaker, session_id)
     return JSONResponse({"report": out.model_dump(mode="json")})
+
+
+class ReportListItem(BaseModel):
+    report_id: uuid.UUID
+    session_id: uuid.UUID
+    scenario_id: str
+    created_at: datetime
+    overall_score: Decimal | None
+
+
+@router.get("/reports")
+async def list_reports(
+    request: Request, scenario_id: Annotated[str, Query(min_length=1)]
+) -> list[ReportListItem]:
+    rows = await service.list_reports(request.app.state.sessionmaker, scenario_id)
+    return [
+        ReportListItem(
+            report_id=report.id,
+            session_id=report.session_id,
+            scenario_id=session.scenario_id,
+            created_at=report.created_at,
+            overall_score=report.overall_score,
+        )
+        for report, session in rows
+    ]
 
 
 async def _report_error_handler(request: Request, exc: Exception) -> JSONResponse:

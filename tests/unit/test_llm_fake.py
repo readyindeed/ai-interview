@@ -1,5 +1,6 @@
 """The scripted fake adapter and its YAML fixtures (M01 D15)."""
 
+import json
 import uuid
 from decimal import Decimal
 from pathlib import Path
@@ -19,6 +20,7 @@ from app.llm.contracts import (
     ProviderChunk,
     StreamEnd,
     StructuredOutput,
+    StructuredResult,
     TextDelta,
     Usage,
     UsageReport,
@@ -516,3 +518,114 @@ async def test_a_responder_can_fail_a_call_or_leave_it_to_the_script() -> None:
         await adapter.complete_structured(_ask("fail"), SCHEMA)
     assert raised.value is error
     assert (await adapter.complete_structured(_ask("other"), SCHEMA)).content == "scripted"
+
+
+# --- report answers in book and demo mode (M06 A14, REA-73) ------------------------------------
+
+
+def _report_request(task: str, criterion_id: str | None = None) -> LlmRequest:
+    """A report call as the report prompts build it: the criterion in the last message."""
+    last = f"## Criterion `{criterion_id}`: Title\n\nJudge it." if criterion_id else "Synthesize."
+    return _request().model_copy(
+        update={
+            "task": task,
+            "profile": "quality",
+            "messages": [
+                ChatMessage(role="system", content="rules"),
+                ChatMessage(role="user", content="evidence"),
+                ChatMessage(role="system", content=last),
+            ],
+            "correlation": Correlation(session_id=uuid.uuid4()),
+        }
+    )
+
+
+def _answer(entry: object) -> dict[str, object]:
+    assert isinstance(entry, StructuredResult)
+    parsed: dict[str, object] = json.loads(entry.content)
+    return parsed
+
+
+REPORT_FIXTURE = {
+    "schema_version": 1,
+    "streams": [{"events": [{"text": "hi"}]}],
+    "reports": {
+        "criteria": {
+            "requirements": {
+                "json": {
+                    "criterion_id": "requirements",
+                    "rationale": "Asked about scale.",
+                    "status": "scored",
+                    "score": 3,
+                    "evidence_refs": [{"kind": "message", "alias": "M1"}],
+                }
+            },
+            "capacity": {"error": {"code": "provider_timeout", "transient": False}},
+        },
+        "synthesis": {
+            "json": {"strengths": [], "weaknesses": [], "recommendations": []},
+        },
+    },
+}
+
+
+async def test_a_book_answers_each_criterion_by_its_id_in_any_order() -> None:
+    """Parallel criterion calls have no order (A14): the answer follows the request."""
+    book = FakeScriptBook.from_fixture(parse_fixture(REPORT_FIXTURE))
+    adapter = FakeLlmAdapter("openai", book=book)
+    output = StructuredOutput(name="criterion_result", json_schema={})
+    for _ in range(2):  # the same answer every time: a resumed job asks again
+        scored = await adapter.complete_structured(
+            _report_request("report_criterion_eval", "requirements"), output
+        )
+        assert _answer(scored)["score"] == 3
+    with pytest.raises(LlmError) as raised:
+        await adapter.complete_structured(
+            _report_request("report_criterion_eval", "capacity"), output
+        )
+    assert raised.value.code == "provider_timeout"
+    synthesis = await adapter.complete_structured(_report_request("report_synthesis"), output)
+    assert _answer(synthesis) == {"strengths": [], "weaknesses": [], "recommendations": []}
+
+
+async def test_an_unscripted_criterion_gets_insufficient_evidence_for_its_own_id() -> None:
+    output = StructuredOutput(name="criterion_result", json_schema={})
+    for adapter in (
+        FakeLlmAdapter("openai", book=FakeScriptBook([FakeStream.ok("hi")])),  # a book
+        FakeLlmAdapter("openai", script=[]),  # demo mode: the app without a script
+    ):
+        answer = _answer(
+            await adapter.complete_structured(
+                _report_request("report_criterion_eval", "trade-offs"), output
+            )
+        )
+        assert answer == {
+            "criterion_id": "trade-offs",
+            "rationale": "Fake evaluation. No provider was called.",
+            "status": "insufficient_evidence",
+            "score": None,
+            "evidence_refs": [],
+        }
+        synthesis = _answer(
+            await adapter.complete_structured(_report_request("report_synthesis"), output)
+        )
+        assert synthesis == {"strengths": [], "weaknesses": [], "recommendations": []}
+
+
+async def test_report_answers_leave_the_decisions_of_a_book_in_place() -> None:
+    fixture = dict(REPORT_FIXTURE, decisions=[{"content": "first decision"}])
+    adapter = FakeLlmAdapter("openai", book=FakeScriptBook.from_fixture(parse_fixture(fixture)))
+    output = StructuredOutput(name="x", json_schema={})
+    session = uuid.uuid4()
+    await adapter.complete_structured(_report_request("report_synthesis"), output)
+    decision = await adapter.complete_structured(
+        _session_request(session).model_copy(update={"task": "decision"}), output
+    )
+    assert decision.content == "first decision"
+
+
+def test_the_e2e_fixture_scripts_report_answers() -> None:
+    fixture = load_fixture(FIXTURES / "e2e_session.yaml")
+    assert fixture.reports is not None
+    assert fixture.reports.criteria
+    assert fixture.reports.synthesis is not None

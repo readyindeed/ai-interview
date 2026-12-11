@@ -27,6 +27,20 @@ function jsonResponse(body: unknown, status = 200): Response {
   })
 }
 
+function notFound(code: string): Response {
+  return jsonResponse({ error: { code, message: code } }, 404)
+}
+
+const HISTORY = [
+  {
+    report_id: 'r1',
+    session_id: SESSION,
+    scenario_id: 'url-shortener',
+    created_at: '2026-12-11T10:00:00Z',
+    overall_score: '55.56',
+  },
+]
+
 const SESSION_DETAIL = {
   session: {
     id: SESSION,
@@ -186,6 +200,13 @@ describe('App', () => {
         return Promise.resolve(jsonResponse(sessionState))
       if (url === `/api/sessions/${SESSION}/canvas`)
         return Promise.resolve(jsonResponse(CANVAS))
+      // Reports (REA-73): one in the history, no job and no report for SESSION.
+      if (url === '/api/reports?scenario_id=url-shortener')
+        return Promise.resolve(jsonResponse(HISTORY))
+      if (url === `/api/sessions/${SESSION}/report`)
+        return Promise.resolve(notFound('report_not_found'))
+      if (url === `/api/sessions/${SESSION}/report-job`)
+        return Promise.resolve(notFound('report_job_not_found'))
       return Promise.reject(new Error(`unexpected request: ${url}`))
     })
   })
@@ -317,5 +338,26 @@ describe('App', () => {
 
     fireEvent.click(screen.getByRole('button', { name: 'New interview' }))
     expect(window.location.hash).toBe('')
+  })
+
+  it('opens the report view named in the URL hash (M06 A12)', async () => {
+    window.location.hash = `#/session/${SESSION}/report`
+    render(<App />)
+    expect(await screen.findByText(/No report was requested/)).toBeDefined()
+    // Reading the view never requests a report.
+    expect(
+      fetchMock.mock.calls.filter(([, init]) => init?.method === 'POST'),
+    ).toEqual([])
+    fireEvent.click(screen.getByRole('button', { name: 'Back to interview' }))
+    expect(await screen.findByText('Stored message')).toBeDefined()
+    expect(window.location.hash).toBe(`#/session/${SESSION}`)
+  })
+
+  it('opens a past report from the history of the chosen scenario', async () => {
+    render(<App />)
+    fireEvent.click(await screen.findByRole('radio', { name: /URL/ }))
+    fireEvent.click(await screen.findByRole('button', { name: /Report of/ }))
+    expect(await screen.findByText(/No report was requested/)).toBeDefined()
+    expect(window.location.hash).toBe(`#/session/${SESSION}/report`)
   })
 })

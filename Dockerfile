@@ -63,4 +63,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
 USER app
 EXPOSE 8000
 # 0.0.0.0 inside the container only; Compose publishes the port on 127.0.0.1.
-CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log"]
+# --timeout-graceful-shutdown: uvicorn waits for open streams before the lifespan
+# shutdown, and a report progress stream stays open while its job runs. After 5 s
+# they are cancelled, so the report runner's 10 s grace still fits inside Compose's
+# 20 s stop grace period (REA-73).
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--timeout-graceful-shutdown", "5"]

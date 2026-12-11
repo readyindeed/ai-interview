@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiError } from '../api/http'
 import {
   getCanvas,
+  getCanvasRevision,
   keepaliveBody,
   putCanvas,
   sendKeepalive,
@@ -173,5 +174,43 @@ describe('canvas API client (M04 D8)', () => {
     fetchMock.mockResolvedValue(jsonResponse({ semantic_graph: {} }))
     const error = await putCanvas(SESSION, 3, DOCUMENT).catch((e: unknown) => e)
     expect((error as ApiError).kind).toBe('invalid_response')
+  })
+})
+
+describe('getCanvasRevision (M06 A12, REA-73)', () => {
+  const fetchMock = vi.fn<typeof fetch>()
+  const REVISION = '33333333-3333-4333-8333-333333333333'
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    fetchMock.mockReset()
+  })
+
+  it('GETs one frozen revision and returns its number and document', async () => {
+    fetchMock.mockResolvedValue(
+      jsonResponse({
+        id: REVISION,
+        revision_no: 3,
+        reason: 'turn',
+        created_at: '2026-12-11T10:00:00Z',
+        ...DOCUMENT,
+      }),
+    )
+    const revision = await getCanvasRevision(SESSION, REVISION)
+    expect(revision).toEqual({ revisionNo: 3, document: DOCUMENT })
+    const [url, init] = fetchMock.mock.calls[0]
+    expect(url).toBe(`/api/sessions/${SESSION}/canvas/revisions/${REVISION}`)
+    expect(init?.method).toBeUndefined()
+  })
+
+  it('refuses an unexpected body', async () => {
+    fetchMock.mockResolvedValue(jsonResponse({ revision_no: 'x' }))
+    await expect(getCanvasRevision(SESSION, REVISION)).rejects.toMatchObject({
+      kind: 'invalid_response',
+    })
   })
 })

@@ -59,3 +59,37 @@ streams:
       - text: "Now let us estimate the scale. "
       - text: "How many new links are created per second?"
       - end: {finish_reason: stop, model_reported: fake-model}
+# Report calls (REA-73, M06 A14) are answered by criterion id, not in order: the
+# criteria run in parallel. The session finishes early in capacity_estimation, so
+# its transcript is M1..M6 (candidate before assistant per turn); M5 is the
+# candidate's "Features first: ..." message of turn 3. R1 is the canvas at report
+# time. Criteria not listed get insufficient_evidence.
+reports:
+  criteria:
+    requirements:
+      json:
+        criterion_id: requirements
+        rationale: "The candidate named the two core features. **No** scale questions."
+        status: scored
+        score: 2
+        evidence_refs:
+          - {kind: message, alias: M5}
+          - {kind: canvas_revision, alias: R1, node_ids: null, edge_ids: null}
+    capacity:
+      json:
+        criterion_id: capacity
+        rationale: "The interview ended before any estimate."
+        status: not_addressed
+        score: null
+        evidence_refs: []
+  synthesis:
+    json:
+      strengths:
+        - text: "You named the **core features** early."
+          criterion_ids: [requirements]
+          evidence_refs: [{kind: message, alias: M5}]
+      weaknesses:
+        - text: "You gave no capacity estimate."
+          criterion_ids: [capacity]
+          evidence_refs: []
+      recommendations: []
