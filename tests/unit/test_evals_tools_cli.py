@@ -359,14 +359,24 @@ def test_the_summary_prints_truncations_and_marks_incomplete_token_deltas() -> N
     assert "input tokens +200, output tokens unknown, cost +$0.002000 (usage incomplete)" in text
 
 
-def test_the_summary_marks_every_unmeasured_metric_pending() -> None:
-    """AC: without an approved paid run, quality, latency, tokens and cost are pending."""
+def test_every_summary_row_names_its_run_or_is_pending() -> None:
+    """REA-92, REA-142: a measured row names the run it comes from; the rest stay pending.
+
+    The held-out run needs its own approval, so its row is pending until then."""
     text = (REPO_ROOT / "docs/development/experiments/M05-tools.md").read_text(encoding="utf-8")
     rows = [line for line in text.splitlines() if line.startswith("| ")]
     for measure in ("Quality:", "Latency:", "Tokens:", "Cost:"):
         matching = [row for row in rows if row.startswith(f"| {measure}")]
         assert matching, measure
-        assert all("pending" in row for row in matching), measure
+        for row in matching:
+            status = row.rstrip().rstrip("|").rsplit("|", 1)[-1].strip()
+            assert status.startswith(("dev run:", "pending")), row
+    held_out = [row for row in rows if row.startswith("| Quality: held-out")]
+    assert held_out
+    assert all(
+        row.rstrip().rstrip("|").rsplit("|", 1)[-1].strip().startswith("pending")
+        for row in held_out
+    )
 
 
 def test_a_negative_delta_prints_with_its_own_sign() -> None:
