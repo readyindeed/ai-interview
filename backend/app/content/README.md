@@ -13,7 +13,7 @@ content/scenarios/<id>/  ──load_catalog()──>  Scenario  ──>  Scenari
 |---|---|
 | `schemas.py` | Pydantic models for `scenario.yaml` (with `phases`), `rubric.yaml`, `hints.yaml`: frozen, strict, `extra="forbid"`; `INTERVIEW_PHASES` |
 | `loader.py` | `load_catalog` / `load_scenario`, `content_hash`, `ScenarioCatalog` (`get`, `all`), `ScenarioContentError`, `CANARY_PATTERN` |
-| `projection.py` | `ScenarioSnapshot` (every file), `InterviewProjection` (problem + knowledge), `ReportProjection` (stub) |
+| `projection.py` | `ScenarioSnapshot` (every file), `InterviewProjection` (problem + knowledge), `ReportProjection` (rubric, knowledge, reference design) |
 | `prompts.py` | The prompt manifest and lock of `backend/app/prompts/` (M03 D2, A2): `load_registry` (startup check, `prompt_manifest_invalid`), `PromptRegistry.source(task, phase)` (the joined template, `<task>@<N>`, sha256), `write_lock`; CLI `python -m app.content.prompts [--write-lock]` |
 
 The routes are in `app/api/scenarios.py`: `GET /api/scenarios` and `GET /api/scenarios/{id}`. They
@@ -31,8 +31,14 @@ return metadata and the problem statement only.
   M02 D5 limits with `max_turns` and `soft_target_s`. Item ids are unique across the scenario. Every
   hint in `hints.yaml` names its `phase`. The full rules are in
   [`docs/development/modules/interview.md`](../../../docs/development/modules/interview.md) §5.
-- The session snapshot is `snapshot_schema_version: 2`. A session stored with version 1 keeps its
-  snapshot but takes no new turns (`session_outdated`).
+- `rubric.yaml` has `schema_version: 1`, a `rubric_version`, and a `scenario_id` equal to the folder
+  name. Each criterion has a phase, a weight from 1 to 5 and the anchors `"0"` to `"4"` (quoted: an
+  unquoted key is an integer and is refused). The full rules are in
+  [`docs/development/modules/reports.md`](../../../docs/development/modules/reports.md) §2. Bump
+  `rubric_version` when a change alters how an interview would be scored.
+- The session snapshot is `snapshot_schema_version: 4`. Sessions stored with version 2 or 3 keep the
+  M01 rubric and keep taking turns, but cannot get a report. A session stored with version 1 keeps
+  its snapshot but takes no new turns (`session_outdated`).
 - YAML is read with `yaml.safe_load` only. Markdown files are UTF-8 and not empty.
 - `content_hash` is sha256 over the sorted file names and bytes. Each file is framed as
   `name NUL length bytes`. Bump `version` in `scenario.yaml` when a change alters meaning.

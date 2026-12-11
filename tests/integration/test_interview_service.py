@@ -95,7 +95,7 @@ async def test_create_session_snapshots_the_scenario_and_freezes_the_models(
     assert stored.scenario_id == SCENARIO_ID
     assert stored.scenario_version == scenario.meta.version
     assert stored.scenario_content_hash == scenario.content_hash
-    assert stored.snapshot_schema_version == 3  # REA-16, REA-63 (constraints)
+    assert stored.snapshot_schema_version == 4  # REA-16, REA-63 (constraints), REA-21 (rubric)
     assert stored.provider == "openai"
     assert stored.model_config == {
         "fast": "gpt-5.4-mini",
@@ -106,6 +106,7 @@ async def test_create_session_snapshots_the_scenario_and_freezes_the_models(
     assert stored.state_version == 1
     assert stored.app_version
     snapshot = await service.load_snapshot(sessionmaker, created.id)
+    assert snapshot.rubric == scenario.rubric
     assert snapshot.reference_design_markdown == scenario.reference_design_markdown
 
 

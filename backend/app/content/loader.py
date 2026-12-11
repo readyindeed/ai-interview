@@ -106,6 +106,11 @@ def load_scenario(folder: Path) -> Scenario:
             f"scenario {name!r}: {SCENARIO_YAML}: id {meta.id!r} must equal the folder name"
         )
     rubric = _parse_yaml(name, RUBRIC_YAML, files, Rubric)
+    if rubric.scenario_id != name:
+        raise ScenarioContentError(
+            f"scenario {name!r}: {RUBRIC_YAML}: scenario_id {rubric.scenario_id!r} "
+            "must equal the scenario id"
+        )
     hints = _parse_yaml(name, HINTS_YAML, files, Hints)
     problem = _markdown(name, PROBLEM_MD, files)
     knowledge = _markdown(name, KNOWLEDGE_MD, files)

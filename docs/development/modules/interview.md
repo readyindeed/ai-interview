@@ -262,9 +262,15 @@ The M02 endpoints answer `session_outdated` the same way: pause, resume, finish 
 snapshotted whole, the snapshot carries the catalog and is now `snapshot_schema_version: 3`.
 
 A version 2 snapshot has no `constraints` key. Approved on 2026-12-09: it reads as an empty catalog,
-and its session keeps taking turns (`SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS = {2, 3}`). Only version 1
+and its session keeps taking turns (`SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS`). Only version 1
 still answers `session_outdated`. In such a session `add_constraint` finds no constraint
 (`unknown_constraint`).
+
+### Snapshot version 4: the report rubric (REA-21)
+
+The rubric has a new format ([`reports.md`](reports.md) §2), so the snapshot is now
+`snapshot_schema_version: 4` and `url-shortener` is version 4. Version 2 and 3 snapshots keep the M01
+rubric and their sessions keep taking turns, but they cannot get a report (M06 A2).
 
 ## 6. Coverage and domain state
 

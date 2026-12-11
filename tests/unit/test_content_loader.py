@@ -3,6 +3,7 @@
 from pathlib import Path
 
 import pytest
+import yaml
 from pydantic import ValidationError
 
 from app.content.loader import (
@@ -70,6 +71,7 @@ def test_catalog_lists_scenarios_sorted_by_id(content_root: Path) -> None:
     for name in SCENARIO_FILES:
         (other / name).write_bytes((scenario_folder(content_root) / name).read_bytes())
     _replace(other / "scenario.yaml", "id: url-shortener", "id: another-one")
+    _replace(other / "rubric.yaml", "scenario_id: url-shortener", "scenario_id: another-one")
 
     catalog = load_catalog(content_root)
 
@@ -135,7 +137,7 @@ def _assert_rejected(folder: Path, *fragments: str) -> None:
     ("name", "old", "new", "fragment"),
     [
         ("scenario.yaml", "difficulty: easy", "difficulty: easy\nowner: someone", "owner"),
-        ("rubric.yaml", "    weight: 1\n", "    weight: 1\n    anchor: x\n", "anchor"),
+        ("rubric.yaml", "    weight: 2\n", "    weight: 2\n    owner: x\n", "owner"),
         ("hints.yaml", "  - id: uniqueness\n", "  - id: uniqueness\n    level: 2\n", "level"),
     ],
 )
@@ -186,8 +188,8 @@ def test_rejects_unsafe_yaml_tags(folder: Path) -> None:
     [
         ("difficulty: easy", "difficulty: extreme", "difficulty"),
         # Anchored on the newline: a bare "version: 1" would match schema_version first.
-        ("\nversion: 3", "\nversion: 0", "version"),
-        ("\nversion: 3", "\nversion: '3'", "version"),
+        ("\nversion: 4", "\nversion: 0", "version"),
+        ("\nversion: 4", "\nversion: '3'", "version"),
         ("title: Design a URL Shortener", "title: '   '", "title"),
     ],
 )
@@ -203,13 +205,54 @@ def test_rejects_invalid_scenario_values(folder: Path, old: str, new: str, field
     ("old", "new", "fragment"),
     [
         ("  - id: capacity\n", "  - id: requirements\n", "duplicate ids: requirements"),
-        ("    weight: 1\n", "    weight: 0\n", "criteria.0.weight"),
-        ("    weight: 1\n", "    weight: -1\n", "criteria.0.weight"),
+        ("    weight: 2\n", "    weight: 0\n", "criteria.0.weight"),
+        ("    weight: 2\n", "    weight: 6\n", "criteria.0.weight"),
+        ("    weight: 2\n", "    weight: -1\n", "criteria.0.weight"),
+        ("    weight: 2\n", "    weight: 1.5\n", "criteria.0.weight"),
+        ("    phase: requirements_clarification\n", "    phase: warm_up\n", "criteria.0.phase"),
+        ("    phase: requirements_clarification\n", "    phase: completed\n", "criteria.0.phase"),
+        ("    kind: performance\n", "    kind: coverage\n", "criteria.0.kind"),
+        # A key renamed to "5" is both a missing anchor and an unknown one.
+        ('      "0":', '      "5":', "criteria.0.anchors"),
+        # Unquoted, YAML reads an integer key, which JSONB would not keep.
+        ('      "0":', "      0:", "criteria.0.anchors"),
+        ("schema_version: 1", "schema_version: 2", "schema_version"),
+        ("schema_version: 1", "schema_version: true", "schema_version"),
+        ("rubric_version: 1", "rubric_version: 0", "rubric_version"),
+        ("rubric_version: 1", "rubric_version: '1'", "rubric_version"),
+        ("max: 4", "max: 5", "scale.max"),
+        ("scenario_id: url-shortener", "scenario_id: chat", "must equal the scenario id"),
     ],
 )
 def test_rejects_invalid_rubric(folder: Path, old: str, new: str, fragment: str) -> None:
     _replace(folder / "rubric.yaml", old, new)
     _assert_rejected(folder, "rubric.yaml", fragment)
+
+
+@pytest.mark.parametrize("value", ["", "   ", None])
+@pytest.mark.parametrize("key", ["0", "1", "2", "3", "4"])
+def test_rejects_a_missing_or_empty_anchor(folder: Path, key: str, value: str | None) -> None:
+    path = folder / "rubric.yaml"
+    data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if value is None:
+        del data["criteria"][0]["anchors"][key]
+    else:
+        data["criteria"][0]["anchors"][key] = value
+    path.write_text(yaml.safe_dump(data), encoding="utf-8")
+    _assert_rejected(folder, "rubric.yaml", "criteria.0.anchors")
+
+
+def test_every_phase_but_the_introduction_is_scored() -> None:
+    """Approved on 2026-12-11: ``problem_introduction`` has no criterion."""
+    rubric = load_scenario(CONTENT_DIR / "scenarios" / SCENARIO_ID).rubric
+    assert {(c.id, c.phase, c.weight) for c in rubric.criteria} == {
+        ("requirements", "requirements_clarification", 2),
+        ("capacity", "capacity_estimation", 2),
+        ("code-generation", "high_level_design", 2),
+        ("architecture", "high_level_design", 3),
+        ("scaling", "deep_dive", 3),
+        ("trade-offs", "tradeoffs_wrapup", 2),
+    }
 
 
 def test_rejects_empty_rubric(folder: Path) -> None:
@@ -267,7 +310,7 @@ def test_rejects_subdirectory(folder: Path) -> None:
 
 
 def test_catalog_fails_on_any_invalid_scenario(content_root: Path) -> None:
-    _replace(scenario_folder(content_root) / "scenario.yaml", "\nversion: 3", "\nversion: zero")
+    _replace(scenario_folder(content_root) / "scenario.yaml", "\nversion: 4", "\nversion: zero")
     with pytest.raises(ScenarioContentError, match=rf"{SCENARIO_ID}.*scenario\.yaml: version: "):
         load_catalog(content_root)
 

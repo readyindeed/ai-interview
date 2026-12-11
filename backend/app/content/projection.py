@@ -18,7 +18,7 @@ hold the full ``ScenarioSnapshot``; the turn workflow holds a ``TurnProjection``
 
 from typing import Annotated, Literal, Self
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict
+from pydantic import BaseModel, BeforeValidator, ConfigDict, model_validator
 
 from app.content.loader import Scenario
 from app.content.schemas import (
@@ -27,6 +27,7 @@ from app.content.schemas import (
     Markdown,
     PhaseConfigs,
     Rubric,
+    RubricV1,
     ScenarioConstraint,
     ScenarioMeta,
     exact_int,
@@ -38,9 +39,12 @@ from app.content.schemas import (
 # 3 since REA-63 (M05 D9): ``scenario.constraints``, the constraint catalog. A
 # version 2 snapshot has no such key and reads as an empty catalog; its sessions
 # keep taking turns (approved 2026-12-09).
-SNAPSHOT_SCHEMA_VERSION: Literal[3] = 3
-SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS: frozenset[int] = frozenset({2, 3})
-SnapshotSchemaVersion = Annotated[Literal[2, 3], BeforeValidator(exact_int)]
+# 4 since REA-21 (M06 A2): the anchored rubric. Version 2 and 3 snapshots keep
+# the M01 rubric (``RubricV1``) and their sessions keep taking turns, but cannot
+# get a report. A stored snapshot is never converted.
+SNAPSHOT_SCHEMA_VERSION: Literal[4] = 4
+SUPPORTED_SNAPSHOT_SCHEMA_VERSIONS: frozenset[int] = frozenset({2, 3, 4})
+SnapshotSchemaVersion = Annotated[Literal[2, 3, 4], BeforeValidator(exact_int)]
 
 
 class _Projection(BaseModel):
@@ -53,8 +57,9 @@ class ScenarioSnapshot(_Projection):
     with ``ScenarioSnapshot.model_validate``.
 
     Frozen models of strings and tuples share no mutable state with the loaded
-    scenario, and ``model_dump`` always returns fresh containers, so neither a
-    content edit nor a change to a dumped dict reaches a snapshot.
+    scenario, the rubric (whose anchors are a dict) is copied, and ``model_dump``
+    always returns fresh containers, so neither a content edit nor a change to a
+    dumped dict reaches a snapshot.
 
     It does not carry the canary: leak checks on a stored snapshot find it in
     ``reference_design_markdown`` with ``loader.CANARY_PATTERN``.
@@ -65,9 +70,15 @@ class ScenarioSnapshot(_Projection):
     content_hash: ContentHash
     problem_markdown: Markdown
     knowledge_markdown: Markdown
-    rubric: Rubric
+    rubric: Rubric | RubricV1
     hints: Hints
     reference_design_markdown: Markdown
+
+    @model_validator(mode="after")
+    def _rubric_matches_version(self) -> Self:
+        if isinstance(self.rubric, Rubric) != (self.snapshot_schema_version >= 4):
+            raise ValueError("rubric does not match the snapshot version")
+        return self
 
     @classmethod
     def from_scenario(cls, scenario: Scenario) -> Self:
@@ -76,7 +87,7 @@ class ScenarioSnapshot(_Projection):
             content_hash=scenario.content_hash,
             problem_markdown=scenario.problem_markdown,
             knowledge_markdown=scenario.knowledge_markdown,
-            rubric=scenario.rubric,
+            rubric=scenario.rubric.model_copy(deep=True),
             hints=scenario.hints,
             reference_design_markdown=scenario.reference_design_markdown,
         )
@@ -146,19 +157,26 @@ class TurnProjection(_Projection):
 
 
 class ReportProjection(_Projection):
-    """Stub for M06 reports: the rubric and the reference design. M06 decides
-    the final shape."""
+    """The report's view (M06), and the only projection with the rubric and the
+    reference design. Only version 4 snapshots have a rubric to score with; the
+    report request refuses older ones first (``report_unsupported_snapshot``)."""
 
     scenario_id: str
     scenario_version: int
     rubric: Rubric
+    rubric_version: int
+    knowledge_markdown: str
     reference_design_markdown: str
 
     @classmethod
     def from_snapshot(cls, snapshot: ScenarioSnapshot) -> Self:
+        if not isinstance(snapshot.rubric, Rubric):
+            raise ValueError("a report needs a scenario of snapshot version 4 or later")
         return cls(
             scenario_id=snapshot.scenario.id,
             scenario_version=snapshot.scenario.version,
             rubric=snapshot.rubric,
+            rubric_version=snapshot.rubric.rubric_version,
+            knowledge_markdown=snapshot.knowledge_markdown,
             reference_design_markdown=snapshot.reference_design_markdown,
         )

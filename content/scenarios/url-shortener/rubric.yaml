@@ -1,39 +1,209 @@
-# Minimal M01 rubric (M01 Technical Decisions D3). M06 refines the criteria and
-# scoring anchors. Weights are relative; M06 decides how they are aggregated.
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-21).
+schema_version: 1
+rubric_version: 1
+scenario_id: url-shortener
+scale: {min: 0, max: 4}
 criteria:
   - id: requirements
+    phase: requirements_clarification
+    kind: performance
     title: Requirements and scope
     description: >-
       Clarifies functional and non-functional requirements, states assumptions
       and keeps the scope deliberate.
-    weight: 1
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, or settles on a
+        scope that leaves out creating or resolving short links.
+      "1": >-
+        Repeats the prompt with little added. Scope and non-functional needs
+        stay vague, or features are listed without deciding on them.
+      "2": >-
+        Names the core functions and some needs, but misses an important one
+        (such as redirect latency, durability or the read/write ratio) or
+        leaves the scope undecided.
+      "3": >-
+        Names the core functions, decides what is in and out of scope, and
+        states the main non-functional needs and the read/write ratio.
+      "4": >-
+        As 3, and ranks the needs or explains how they will shape the design,
+        for example that redirects matter most, so a slow creation is acceptable.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - Features explicitly put in or out of scope
+      - Statements about latency, durability, availability or read/write ratio
+    alternatives_note: >-
+      Any reasonable scope is valid. Stating an assumption counts as much as
+      asking. Leaving out optional features (aliases, expiry, analytics,
+      accounts) is a decision, not a gap.
+
   - id: capacity
+    phase: capacity_estimation
+    kind: performance
     title: Capacity estimation
     description: >-
       Estimates write and read rates, storage and key space with a clear,
       consistent method, and uses the numbers in the design.
-    weight: 1
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates some of write rate, read rate and storage with a workable
+        method, but with a gap or an inconsistency.
+      "3": >-
+        Estimates write rate, read rate and storage growth with a consistent
+        method and stated assumptions.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example about peaks,
+        caching, the code length or when one database stops being enough.
+    evidence_hints:
+      - Links or redirects per second derived from a daily volume
+      - Storage per row multiplied over time
+      - A check that the code length gives enough codes
+      - Numbers referred to again when a design choice is made
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different assumed volumes, row
+      sizes, time spans and rounding are all fine when they are used consistently.
+
   - id: code-generation
+    phase: high_level_design
+    kind: performance
     title: Short code generation
     description: >-
       Chooses a code generation approach and explains how uniqueness and
       collisions are handled.
-    weight: 1
+    weight: 2
+    anchors:
+      "0": >-
+        The chosen method breaks. Two URLs can get the same code and one link
+        is lost, or a code cannot be resolved.
+      "1": >-
+        Names a method only, with no word on uniqueness.
+      "2": >-
+        Picks a workable method and mentions uniqueness, but the explanation
+        has a hole, such as a truncated hash without collision handling.
+      "3": >-
+        Picks a workable method and explains correctly how codes stay unique.
+      "4": >-
+        As 3, and weighs the method against another one, such as guessability
+        against coordination, or shows that it holds with several servers.
+    evidence_hints:
+      - The method (counter, random, hash) and the alphabet or code length
+      - How a collision is prevented, or detected and retried
+      - What happens when several servers create links at once
+    alternatives_note: >-
+      Counters with base62, leased ID blocks, random codes with a uniqueness
+      check, pre-generated keys and truncated hashes with collision handling
+      are equally valid.
+
   - id: architecture
+    phase: high_level_design
+    kind: performance
     title: High-level architecture
     description: >-
       Describes the main components and the create and redirect paths, with a
       storage choice that fits the access pattern.
-    weight: 1
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not work. A short link cannot be created or cannot be
+        resolved as described.
+      "1": >-
+        Lists components without saying how a request moves through them, or
+        describes only one of the two paths loosely.
+      "2": >-
+        Both paths are there, but one has a gap, or the storage is named
+        without a reason.
+      "3": >-
+        Describes a working create path and redirect path through named
+        components, and chooses storage that fits a key lookup.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        keeping slow work such as analytics off the redirect path.
+    evidence_hints:
+      - The components and connections on the canvas
+      - A step-by-step create request and redirect request
+      - The data stored per link, and why that store was chosen
+    alternatives_note: >-
+      Relational and key-value stores are both fine, and so is one service or
+      several. A simple design that meets the stated scale is not worse than an
+      elaborate one. The canvas, the conversation or both may show the design.
+
   - id: scaling
+    phase: deep_dive
+    kind: performance
     title: Scaling and reliability
     description: >-
       Addresses caching for a read-heavy load, replication, partitioning and
       what happens when a component fails.
-    weight: 1
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example a cache that serves
+        wrong links or a partitioning that loses them.
+      "1": >-
+        Names techniques such as "add a cache" or "shard it" without saying how
+        they apply here.
+      "2": >-
+        Applies one or two of caching, partitioning, replication and failure
+        handling properly; the others are missing or thin.
+      "3": >-
+        Explains caching for redirects, how the data is partitioned or
+        replicated, and what happens when a component fails.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as a very
+        popular link, a cache stampede, or consistency during a failover.
+    evidence_hints:
+      - What is cached, where, and how entries expire or are evicted
+      - The partition key and why the load spreads evenly
+      - The effect of losing the cache, a database replica or a server
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      A CDN, an in-memory cache or read replicas can each absorb the reads.
+      Availability-first and consistency-first answers are both valid when the
+      choice is explained. Managed services are fine if their behaviour is
+      understood.
+
   - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
     title: Trade-offs
     description: >-
       Names the trade-offs of the chosen design, such as 301 versus 302
       redirects or guessable versus random codes, and justifies the choices.
-    weight: 1
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.
