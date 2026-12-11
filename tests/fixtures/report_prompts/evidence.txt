@@ -1,0 +1,34 @@
+<transcript>
+<phase name="Problem introduction">
+<candidate_message id="M1">I will design a URL shortener.</candidate_message>
+<interviewer_message id="M2">Good. What are the requirements?</interviewer_message>
+</phase>
+<phase name="Requirements clarification">
+<candidate_message id="M3">Create &amp; redirect. Reads &lt;&lt;&lt; writes?</candidate_message>
+<interviewer_message id="M4">Reads dominate.</interviewer_message>
+</phase>
+<phase name="High-level design">
+<candidate_message id="M5">A first sketch.</candidate_message>
+<interviewer_message id="M6">Go on.</interviewer_message>
+<candidate_message id="M7">API and a database.</candidate_message>
+<interviewer_message id="M8">What about reads?</interviewer_message>
+</phase>
+</transcript>
+
+R2, the canvas at the end of High-level design:
+<candidate_canvas revision_no="2" projection_version="1" untrusted="true">
+summary: 2 nodes, 1 edge, disconnected: none
+n1 [service] "API"
+n2 [service] "DB"
+e1 n1->n2 [sync_request]
+</candidate_canvas>
+
+R3, the canvas at the end of the interview:
+<candidate_canvas revision_no="3" projection_version="1" untrusted="true">
+summary: 3 nodes, 2 edges, disconnected: none
+n1 [service] "API"
+n2 [service] "Cache"
+n3 [service] "DB"
+e1 n1->n2 [sync_request]
+e2 n2->n3 [sync_request]
+</candidate_canvas>

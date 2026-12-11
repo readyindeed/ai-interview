@@ -864,6 +864,7 @@ def _log_refusal(request: LlmRequest, attempt: _Attempt, adapter: str) -> None:
         attempt=attempt.number,
         session_id=str(correlation.session_id) if correlation.session_id else None,
         turn_id=str(correlation.turn_id) if correlation.turn_id else None,
+        report_job_id=str(correlation.report_job_id) if correlation.report_job_id else None,
         request_id=correlation.request_id,
         parent_execution_id=(
             str(correlation.parent_execution_id) if correlation.parent_execution_id else None

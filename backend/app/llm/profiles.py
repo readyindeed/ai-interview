@@ -16,6 +16,10 @@ TASK_PROFILES: dict[Task, Profile] = {
     "judge": "quality",
     # M03 D5, A9: the phase summary is a structured call on the session's Fast model.
     "summary": "fast",
+    # M06 A7: every report call.
+    "report_criterion_eval": "quality",
+    "report_single_pass_eval": "quality",
+    "report_synthesis": "quality",
 }
 
 

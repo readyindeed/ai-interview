@@ -147,7 +147,7 @@ async def test_the_snapshot_records_the_session_facts(
     assert isinstance(transition.unmet_item_ids, tuple)
     assert (evidence.provider, evidence.quality_model) == ("openai", row.model_config["quality"])
     # The report prompts arrive in T04.
-    assert (evidence.prompt_versions, evidence.workflow_version) == ({}, "report@1")
+    assert evidence.workflow_version == "report@1"
 
 
 async def test_an_interview_without_turns_still_freezes(

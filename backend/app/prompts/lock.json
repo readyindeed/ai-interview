@@ -75,6 +75,21 @@
       "task": "decision",
       "task_version": 6
     },
+    "report_criterion_eval/criterion.v1.md": {
+      "sha256": "f61a5f590e1713a3301e4468d035cac9aeed3ed01427cc49e5b3ce8b68313950",
+      "task": "report_criterion_eval",
+      "task_version": 1
+    },
+    "report_criterion_eval/criterion_eval.v1.md": {
+      "sha256": "3c0d888b0541188a4c000cfd66a400d529b5745167dadaef52ea8b0fa9749c7b",
+      "task": "report_criterion_eval",
+      "task_version": 1
+    },
+    "report_single_pass_eval/single_pass_eval.v1.md": {
+      "sha256": "70e87cb9ea3110e44101cfc296987791d40a90f3fa2b69efaeaa72e8d52f99fa",
+      "task": "report_single_pass_eval",
+      "task_version": 1
+    },
     "response/phases/capacity_estimation.v1.md": {
       "sha256": "dd0628571710e403676e5b08872648e8d7a9ca656690afadd3dcdbe1e1671326",
       "task": "response",
@@ -165,6 +180,14 @@
     "decision": {
       "parts_sha256": "0d06b8b5186ccfe0883adda96af7a4d1aaccb24d937f977153ff0b038792b369",
       "version": 6
+    },
+    "report_criterion_eval": {
+      "parts_sha256": "0c13dd3b1f9dfd953b48926ee91c91e2dac1f2de68373e23bc1f8571cc9e7b68",
+      "version": 1
+    },
+    "report_single_pass_eval": {
+      "parts_sha256": "8e3266517c2837972eff18d6cfa2970daf83d3f2aea5ab423d05f04a15944663",
+      "version": 1
     },
     "response": {
       "parts_sha256": "05860245cb5ab47671c7552f0c523600ee1106e3abb8b90552eedca613e5de40",

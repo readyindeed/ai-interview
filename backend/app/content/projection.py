@@ -163,6 +163,11 @@ class ReportProjection(_Projection):
 
     scenario_id: str
     scenario_version: int
+    title: str
+    # The checklist labels and the constraint texts, to explain recorded facts by id.
+    phases: PhaseConfigs
+    constraints: tuple[ScenarioConstraint, ...]
+    problem_markdown: str
     rubric: Rubric
     rubric_version: int
     knowledge_markdown: str
@@ -175,6 +180,10 @@ class ReportProjection(_Projection):
         return cls(
             scenario_id=snapshot.scenario.id,
             scenario_version=snapshot.scenario.version,
+            title=snapshot.scenario.title,
+            phases=snapshot.scenario.phases,
+            constraints=snapshot.scenario.constraints,
+            problem_markdown=snapshot.problem_markdown,
             rubric=snapshot.rubric,
             rubric_version=snapshot.rubric.rubric_version,
             knowledge_markdown=snapshot.knowledge_markdown,

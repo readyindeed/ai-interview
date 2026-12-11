@@ -34,11 +34,17 @@ def test_the_d8_constants() -> None:
         "decision": 1024,
         "response": 1024,
         "summary": 2048,
+        "report_criterion_eval": 2048,
+        "report_single_pass_eval": 8192,
+        "report_synthesis": 3072,
     }
     assert dict(limits.TASK_INPUT_CAPS) == {
         "decision": 40_000,
         "response": 40_000,
         "summary": 64_000,
+        "report_criterion_eval": 160_000,
+        "report_single_pass_eval": 160_000,
+        "report_synthesis": 160_000,
     }
     assert dict(limits.SAFETY_MARGIN_PERCENT) == {
         "openai": 15,
