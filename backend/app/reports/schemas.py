@@ -1,9 +1,10 @@
 """The JSON contracts of a report (M06 D3, D5, D6, D10; REA-21, REA-37).
 
-**What a model returns.** ``CriterionResult`` and ``SynthesisOutput`` are
-structured-output contracts: ``llm.structured.strict_json_schema`` turns them into
-the provider's JSON schema, so no field has a default. An optional value is
-required and nullable. ``docs/development/modules/reports.md`` explains the statuses.
+**What a model returns.** ``CriterionResult``, ``SinglePassOutput`` and
+``SynthesisOutput`` are structured-output contracts:
+``llm.structured.strict_json_schema`` turns them into the provider's JSON schema,
+so no field has a default. An optional value is required and nullable.
+``docs/development/modules/reports.md`` explains the statuses.
 
 They check what one answer can show on its own. Whether a criterion ID is
 in the rubric, an alias belongs to the job, or a node exists in a revision needs
@@ -90,6 +91,13 @@ class CriterionResult(_Output):
         if not self.evidence_refs:
             raise ValueError("scored needs at least one evidence ref")
         return self
+
+
+class SinglePassOutput(_Output):
+    """The single-pass baseline's answer. That it has one result per criterion is
+    checked against the rubric, like the IDs in it."""
+
+    results: Annotated[tuple[CriterionResult, ...], Field(strict=False)]
 
 
 class SynthesisItem(_Output):

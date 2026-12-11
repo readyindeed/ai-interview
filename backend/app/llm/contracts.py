@@ -61,7 +61,17 @@ type Role = Literal["system", "user", "assistant", "tool"]
 # ``baseline_response``: the M01 single-pass baseline (kept for the T08 comparison).
 # ``decision`` and ``response``: the two calls of an M02 decision-first turn (D8).
 # ``summary``: the summary of a completed phase (M03 D5, A9).
-type Task = Literal["baseline_response", "decision", "response", "judge", "summary"]
+# ``report_*``: the calls of a report job (M06 A7); ``report_synthesis`` is M06-T05.
+type Task = Literal[
+    "baseline_response",
+    "decision",
+    "response",
+    "judge",
+    "summary",
+    "report_criterion_eval",
+    "report_single_pass_eval",
+    "report_synthesis",
+]
 type Profile = Literal["fast", "balanced", "quality"]
 # ``tool_calls`` only for a decision step (REA-70); other calls map it to ``other``.
 type FinishReason = Literal["stop", "length", "content_filter", "tool_calls", "other"]
@@ -161,10 +171,12 @@ class PromptRef(_Contract):
 
 
 class Correlation(_Contract):
-    """IDs that tie a call to its session, turn, HTTP request and parent execution."""
+    """IDs that tie a call to its session, turn or report job, HTTP request and parent
+    execution."""
 
     session_id: UUID | None = None
     turn_id: UUID | None = None
+    report_job_id: UUID | None = None
     request_id: str | None = None
     parent_execution_id: UUID | None = None
 

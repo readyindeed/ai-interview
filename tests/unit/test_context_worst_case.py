@@ -248,7 +248,9 @@ def assert_essential_kept(fitted: FittedPack, pack: ContextPack) -> None:
 
 
 def test_the_caps_after_a16() -> None:
-    assert dict(TASK_INPUT_CAPS) == {"decision": 40_000, "response": 40_000, "summary": 64_000}
+    """The report caps are tested in ``test_report_evaluation``."""
+    interview = {task: cap for task, cap in TASK_INPUT_CAPS.items() if "report" not in task}
+    assert interview == {"decision": 40_000, "response": 40_000, "summary": 64_000}
 
 
 @pytest.mark.parametrize("name", list(SETUPS))

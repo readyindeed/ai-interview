@@ -1,0 +1,24 @@
+The candidate finished the interview early.
+
+Phases, with the checklist of each one that was reached:
+
+- Problem introduction: candidate messages: 1, ended by: coverage_met, hints given: 0
+  - not_met: Restates the problem in their own words (long URL in, short link out, redirect)
+- Requirements clarification: candidate messages: 1, ended by: coverage_met, hints given: 1
+  - met: Names the core functions, creating a short link and redirecting from it
+  - not_met: Decides which optional features are in or out of scope, such as custom aliases, expiry or analytics
+  - not_met: Asks about or states the ratio of redirects to new links
+  - not_met: States non-functional needs, such as fast redirects and links that keep working
+- Capacity estimation: not reached
+- High-level design: candidate messages: 2, ended by: early_finish, hints given: 0
+  - not_met: Names the main components and how a request flows through them
+  - not_met: Describes the path that creates a short link
+  - not_met: Describes the path that resolves a short link and redirects
+  - not_met: Chooses a way to generate short codes and explains how they stay unique
+  - not_met: Chooses a data store that fits the access pattern
+- Deep dive: not reached
+- Trade-offs and wrap-up: not reached
+
+Constraints the interviewer introduced:
+
+- In High-level design: A link goes viral. A single short link was just shared by a very popular account. Within minutes, redirects for that one link reach about 50 times the normal total redirect traffic, and they stay that high for several hours. Everything else stays the same.

@@ -51,3 +51,18 @@ tasks:
     directory: baseline
     parts:
       - baseline/interviewer.v1.md
+  # M06 D15 (REA-47): report evaluation. The first part goes before the evidence
+  # (the same for every criterion, so a provider can cache it), the last part after it.
+  report_criterion_eval:
+    version: 1
+    directory: report_criterion_eval
+    parts:
+      - report_criterion_eval/criterion_eval.v1.md
+      - report_criterion_eval/criterion.v1.md
+  # The single-pass baseline: the same rules, so only the number of calls differs.
+  report_single_pass_eval:
+    version: 1
+    directory: report_single_pass_eval
+    parts:
+      - report_criterion_eval/criterion_eval.v1.md
+      - report_single_pass_eval/single_pass_eval.v1.md

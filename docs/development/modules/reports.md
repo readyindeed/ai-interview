@@ -1,11 +1,12 @@
 # Module: reports
 
 Specification of the report engine, written as it is built. This version covers the contracts and
-the scoring (REA-21, M06-T01), and the report request with its frozen evidence (REA-37, M06-T03).
+the scoring (REA-21, M06-T01), the report request with its frozen evidence (REA-37, M06-T03), and the
+evaluation of criteria with the model (REA-47, M06-T04).
 Decisions:
 [M06 Technical Decisions](https://linear.app/ready-indeed/document/m06-technical-decisions-a2cee76a5023)
-(D1–D8, D10–D12; A1–A6, A8, A21, A22). Not built yet: LLM calls, the workflow, the job runner and the
-UI. A requested job stays `pending`.
+(D1–D8, D10–D12, D15; A1–A11, A21, A22). Not built yet: the workflow, synthesis, the job runner and
+the UI. Nothing in the app calls the evaluator yet, so a requested job stays `pending`.
 
 ## 1. Where things are
 
@@ -17,7 +18,10 @@ UI. A requested job stays `pending`.
 | `backend/app/reports/schemas.py` | `CriterionResult`, `SynthesisOutput`: what the model returns. Below them, the JSONB models of the report tables |
 | `backend/app/reports/scoring.py` | `aggregate()`: the scores |
 | `backend/app/reports/service.py`, `router.py` | The report request and the reads |
-| `backend/app/reports/evidence.py` | Freezing the evidence; checking the references a model returns |
+| `backend/app/reports/evidence.py` | Freezing the evidence, loading it, checking the references a model returns |
+| `backend/app/reports/prompts.py`, `backend/app/prompts/report_*` | The evaluation prompts |
+| `backend/app/reports/evaluation.py` | `evaluate_criterion()`, `evaluate_single_pass()`: the model calls |
+| `backend/app/reports/errors.py` | `ReportRunError`: the report's own failure codes |
 | `backend/app/reports/models.py` | `report_jobs`, `feedback_reports`, `criterion_results` (migration `0009_reports`) |
 
 ## 2. The rubric
@@ -167,7 +171,7 @@ any more, and a hash shows it if one did.
 - The canvas at request time.
 - Coverage, hints used, constraints introduced and how each phase ended.
 - The versions: scenario hash, rubric, reference design hash, provider, Quality model, workflow and
-  prompts (empty until M06-T04).
+  prompts.
 
 **Aliases.** A model sees `M1..Mn` for messages (transcript order, the candidate before the
 assistant) and `R<revision_no>` for canvas revisions, because it copies short names more reliably
@@ -177,3 +181,45 @@ than UUIDs. Revision numbers can have gaps: `R1, R3` means revision 2 belongs to
 that the nodes and edges exist in that revision. Otherwise it raises `EvidenceRefError` with
 `unknown_alias`, `unknown_node_id`, `unknown_edge_id` or `revision_not_in_session`. A bad reference
 is never dropped or repaired, and no reference can reach another session.
+
+## 8. Evaluating criteria
+
+`evaluate_criterion` judges one criterion with one structured call on the session's Quality model.
+`evaluate_single_pass` judges all of them in one call; it is the baseline the evals compare with, and
+runtime jobs never use it. Both work in three steps:
+
+1. **Load** (`load_report_input`). Read the text behind the snapshot and hash every message again. The
+   database session is closed before the model is called.
+2. **Call.** Render the prompt, count its tokens, make one call. A prompt over the budget (160,000
+   tokens) fails with `context_budget_exceeded` before the call. Evidence is never shortened to fit.
+3. **Check.** The answer must be for the criterion that was asked about, and every reference must name
+   evidence the model was shown.
+
+**The prompt** is three messages: the rules, scenario and interview facts (`system`), the evidence
+(`user`), then the criterion (`system`). The first two are the same for every criterion, so a
+provider's prompt cache can reuse them. The saving is unmeasured. The single pass uses the same rules
+file, so only the number of criteria per call differs.
+
+**What the model sees:**
+
+- The problem, `knowledge.md`, and the reference design as one valid approach.
+- The whole transcript, grouped by phase.
+- The last canvas of each phase and the one at report time, at most seven. Others are listed as
+  `dropped` in `llm_calls.context_meta` and cannot be cited.
+- How each phase ended, its checklist, the hints given and the constraints introduced. These are
+  context: a hint does not lower a score by itself.
+
+It sees no weights, no other criterion's result and no aggregate score.
+
+**Failures.** There is no repair call and no fallback.
+
+| Code | Retryable | When |
+|---|---|---|
+| The gateway's own, such as `decision_invalid` | as in `ERROR_TABLE` | No answer, or one that does not match the schema |
+| `criterion_output_invalid` | yes | The schema matches, but a criterion ID or a reference is wrong |
+| `evidence_integrity_failed` | no | A frozen message changed or is gone |
+| `context_budget_exceeded` | no | The evidence does not fit |
+
+Each attempt is an `llm_calls` row with `session_id`, `report_job_id` and `parent_execution_id`. So a
+session's usage totals include its report. An answer that fails the report's own checks is a
+`succeeded` row: the call worked.

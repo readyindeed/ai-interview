@@ -105,7 +105,10 @@ async def test_a_request_creates_one_pending_job(
         "provider": "openai",
         "quality_model": "gpt-5.4-mini",
         "workflow_version": "report@1",
-        "prompt_versions": {},
+        "prompt_versions": {
+            "report_criterion_eval": "report_criterion_eval@1",
+            "report_single_pass_eval": "report_single_pass_eval@1",
+        },
         "rubric_version": 1,
         "progress": {"total": 6, "done": 0, "failed": 0},
         "error": None,

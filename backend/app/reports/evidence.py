@@ -18,13 +18,20 @@ must be in this job's snapshot, and for a canvas the nodes and edges must exist
 in that revision. A bad reference is an ``EvidenceRefError``; it is never dropped
 or repaired. An alias only ever resolves within its own job, so no reference
 can reach another session.
+
+**Loading (REA-47).** ``load_report_input`` reads the text behind a job's snapshot
+and hashes every message again: a mismatch is ``evidence_integrity_failed``.
+``check_ref`` is ``validate_ref`` over that loaded input, without a database, and
+stricter: a canvas the model was not shown cannot be cited.
 """
 
 import hashlib
 import uuid
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, Literal
 
+import structlog
 from pydantic import ValidationError
 from sqlalchemy import case, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -33,10 +40,12 @@ from app.canvas.evidence import (
     CanvasEvidenceError,
     CanvasEvidenceRef,
     EvidenceErrorCode,
+    check_canvas_evidence,
     validate_canvas_evidence,
 )
-from app.canvas.repository import CanvasRevisionRow
-from app.content.projection import ReportProjection
+from app.canvas.repository import CanvasRevision, CanvasRevisionRow, get_revision
+from app.content.projection import ReportProjection, ScenarioSnapshot
+from app.content.schemas import InterviewPhase
 from app.interview.domain.state import DomainState
 from app.interview.models import (
     InterviewSession,
@@ -46,8 +55,11 @@ from app.interview.models import (
     Turn,
 )
 from app.interview.service import PRE_M02_PHASE, StoredDataError
+from app.reports.errors import ReportRunError
 from app.reports.models import ReportJob
-from app.reports.schemas import EvidenceRef, EvidenceSnapshot, MessageRef
+from app.reports.schemas import CanvasRevisionRef, EvidenceRef, EvidenceSnapshot, MessageRef
+
+logger = structlog.stdlib.get_logger(__name__)
 
 type RefErrorCode = Literal["unknown_alias"] | EvidenceErrorCode
 
@@ -203,6 +215,122 @@ def load_evidence(job: ReportJob) -> EvidenceSnapshot:
         raise StoredDataError("report_jobs.evidence_snapshot failed validation") from None
 
 
+def load_scenario(session: InterviewSession) -> ReportProjection:
+    """The report's view of the session's own scenario snapshot."""
+    try:
+        return ReportProjection.from_snapshot(
+            ScenarioSnapshot.model_validate(session.scenario_snapshot)
+        )
+    except ValidationError:
+        raise StoredDataError("interview_sessions.scenario_snapshot failed validation") from None
+
+
+# --- loading what is judged -------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class TranscriptMessage:
+    alias: str
+    role: Literal["candidate", "assistant"]
+    phase: InterviewPhase
+    content: str
+
+
+@dataclass(frozen=True)
+class CanvasEvidence:
+    """A revision and when it was the canvas: at the end of ``phases``, or of the interview."""
+
+    alias: str
+    revision: CanvasRevision
+    phases: tuple[InterviewPhase, ...]
+    is_final: bool
+
+
+@dataclass(frozen=True)
+class ReportInput:
+    """Everything one report is judged on, loaded. ``omitted_canvases`` are evidence
+    that is recorded but not sent to the model."""
+
+    evidence: EvidenceSnapshot
+    scenario: ReportProjection
+    transcript: tuple[TranscriptMessage, ...]
+    canvases: tuple[CanvasEvidence, ...]
+    omitted_canvases: tuple[CanvasEvidence, ...]
+
+
+async def load_report_input(db: AsyncSession, job: ReportJob) -> ReportInput:
+    """The job's evidence with its text. ``ReportRunError("evidence_integrity_failed")``
+    if a message or a revision is not what was frozen."""
+    evidence = load_evidence(job)
+    session = await db.get(InterviewSession, job.session_id)
+    if session is None:  # the foreign key rules it out
+        raise StoredDataError("report_jobs.session_id has no session")
+
+    rows = await db.execute(
+        select(Message.id, Message.content).where(
+            Message.id.in_([m.message_id for m in evidence.messages])
+        )
+    )
+    contents: dict[uuid.UUID, str] = {message_id: content for message_id, content in rows}
+    transcript: list[TranscriptMessage] = []
+    for frozen in evidence.messages:
+        content = contents.get(frozen.message_id)
+        if content is None or sha256(content) != frozen.sha256:
+            raise _integrity_error(job, frozen.alias)
+        transcript.append(
+            TranscriptMessage(
+                alias=frozen.alias, role=frozen.role, phase=frozen.phase, content=content
+            )
+        )
+
+    revisions: list[CanvasRevision] = []
+    for canvas in evidence.canvas_revisions:
+        revision = await get_revision(db, job.session_id, canvas.revision_id)
+        if revision is None:
+            raise _integrity_error(job, canvas.alias)
+        revisions.append(revision)
+    sent, omitted = select_canvases(evidence, revisions)
+    return ReportInput(
+        evidence=evidence,
+        scenario=load_scenario(session),
+        transcript=tuple(transcript),
+        canvases=sent,
+        omitted_canvases=omitted,
+    )
+
+
+def _integrity_error(job: ReportJob, alias: str) -> ReportRunError:
+    logger.error("report_evidence_integrity_failed", report_job_id=str(job.id), alias=alias)
+    return ReportRunError("evidence_integrity_failed")
+
+
+def select_canvases(
+    evidence: EvidenceSnapshot, revisions: Sequence[CanvasRevision]
+) -> tuple[tuple[CanvasEvidence, ...], tuple[CanvasEvidence, ...]]:
+    """The canvases the model sees and those it does not, each in revision order.
+
+    It sees the last one of each phase and the one at report time, at most seven.
+    All of them would cost up to one per turn, mostly the same drawing again.
+    """
+    last_of_phase: dict[InterviewPhase, uuid.UUID] = {}
+    for turn in evidence.turns:  # in order, so the last one stays
+        if turn.canvas_revision_id is not None:
+            last_of_phase[turn.phase] = turn.canvas_revision_id
+    canvases = [
+        CanvasEvidence(
+            alias=f"R{revision.revision_no}",
+            revision=revision,
+            phases=tuple(p for p, last in last_of_phase.items() if last == revision.id),
+            is_final=revision.id == evidence.report_revision_id,
+        )
+        for revision in sorted(revisions, key=lambda r: r.revision_no)
+    ]
+    return (
+        tuple(c for c in canvases if c.phases or c.is_final),
+        tuple(c for c in canvases if not c.phases and not c.is_final),
+    )
+
+
 # --- references ----------------------------------------------------------------------------
 
 
@@ -230,19 +358,44 @@ async def validate_ref(
     if not isinstance(resolved, ResolvedRevision):
         raise EvidenceRefError("unknown_alias")
 
+    canvas_ref = _canvas_ref(ref, resolved.revision_id)
+    try:
+        await validate_canvas_evidence(db, job.session_id, canvas_ref)
+    except CanvasEvidenceError as exc:
+        raise EvidenceRefError(exc.code) from None
+    return resolved
+
+
+def check_ref(given: ReportInput, ref: EvidenceRef) -> None:
+    """Raises ``EvidenceRefError`` unless ``ref`` names evidence the model was shown."""
+    if isinstance(ref, MessageRef):
+        if all(message.alias != ref.alias for message in given.transcript):
+            raise EvidenceRefError("unknown_alias")
+        return
+    canvas = next((c for c in given.canvases if c.alias == ref.alias), None)
+    if canvas is None:
+        raise EvidenceRefError("unknown_alias")
+    try:
+        check_canvas_evidence(
+            _canvas_ref(ref, canvas.revision.id),
+            session_id=given.evidence.session_id,
+            revision=canvas.revision,
+        )
+    except CanvasEvidenceError as exc:
+        raise EvidenceRefError(exc.code) from None
+
+
+def _canvas_ref(ref: CanvasRevisionRef, revision_id: uuid.UUID) -> CanvasEvidenceRef:
     values: dict[str, Any] = {
         "kind": "canvas_revision",
-        "revision_id": resolved.revision_id,
+        "revision_id": revision_id,
         "node_ids": ref.node_ids,
         "edge_ids": ref.edge_ids,
     }
     try:
-        await validate_canvas_evidence(db, job.session_id, CanvasEvidenceRef.model_validate(values))
+        return CanvasEvidenceRef.model_validate(values)
     except ValidationError as exc:
         # An id that is not even shaped like one cannot exist in the revision.
         fields = {error["loc"][0] for error in exc.errors()}
         code: RefErrorCode = "unknown_node_id" if "node_ids" in fields else "unknown_edge_id"
         raise EvidenceRefError(code) from None
-    except CanvasEvidenceError as exc:
-        raise EvidenceRefError(exc.code) from None
-    return resolved

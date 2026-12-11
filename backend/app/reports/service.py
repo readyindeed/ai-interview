@@ -30,12 +30,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.canvas import service as canvas_service
 from app.config import Settings
-from app.content.projection import ReportProjection, ScenarioSnapshot
 from app.interview.models import InterviewSession
 from app.interview.service import StoredDataError
 from app.llm.contracts import ModelConfig, StructuredSupport
 from app.llm.gateway import structured_output_support
-from app.reports.evidence import build_evidence
+from app.reports.evidence import build_evidence, load_scenario
 from app.reports.models import (
     ONE_OPEN_JOB_INDEX,
     OPEN_STATUSES,
@@ -43,6 +42,7 @@ from app.reports.models import (
     FeedbackReport,
     ReportJob,
 )
+from app.reports.prompts import report_prompt_versions
 from app.reports.schemas import JobProgress
 from app.settings.credentials import CredentialStore
 
@@ -118,11 +118,10 @@ async def request_report(
             if support == "unsupported":
                 raise ReportError("model_capability_missing")
 
-            scenario = _scenario(session)
+            scenario = load_scenario(session)
             quality_model = _quality_model(session)
             frozen = await canvas_service.freeze(db, session_id, "report_request")
-            # The report prompts arrive in T04, which records their versions here.
-            prompt_versions: dict[str, str] = {}
+            prompt_versions = report_prompt_versions()
             evidence = await build_evidence(
                 db,
                 session,
@@ -195,15 +194,6 @@ def _quality_model(session: InterviewSession) -> str:
         return ModelConfig.model_validate(session.model_config).model_for("quality")
     except ValidationError:
         raise StoredDataError("interview_sessions.model_config failed validation") from None
-
-
-def _scenario(session: InterviewSession) -> ReportProjection:
-    try:
-        return ReportProjection.from_snapshot(
-            ScenarioSnapshot.model_validate(session.scenario_snapshot)
-        )
-    except ValidationError:
-        raise StoredDataError("interview_sessions.scenario_snapshot failed validation") from None
 
 
 async def _get_session(

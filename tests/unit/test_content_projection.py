@@ -189,6 +189,10 @@ def test_report_projection_carries_rubric_and_reference_design(scenario: Scenari
     assert set(ReportProjection.model_fields) == {
         "scenario_id",
         "scenario_version",
+        "title",
+        "phases",
+        "constraints",
+        "problem_markdown",
         "rubric",
         "rubric_version",
         "knowledge_markdown",

@@ -64,6 +64,8 @@ def test_the_real_manifest_and_lock_are_valid() -> None:
         "response": 5,
         "baseline_response": 1,
         "summary": 1,
+        "report_criterion_eval": 1,
+        "report_single_pass_eval": 1,
     }
 
 

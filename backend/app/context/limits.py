@@ -31,6 +31,10 @@ measurements (REA-36, ``docs/development/experiments/M03-token-calibration.md``)
   paid decision call. A cap is no
   reservation: a pack only grows with its content, so typical calls cost the
   same. The window formula is far above the caps for both default models.
+  The report calls have 160,000 (M06 A7, raised from 64,000 on 2026-12-11,
+  REA-47): they send the transcript of all six phases, about 117k tokens with
+  LiteLLM's counter when every turn and message is at its limit. Measured in
+  ``tests/unit/test_report_evaluation.py``.
 * ``SAFETY_MARGIN_PERCENT`` is ``m`` as a whole percentage, so the budget is
   integer arithmetic and the same on every platform (no float rounding).
 * ``KEEP_LAST_MESSAGES`` current-phase messages stay verbatim under P2
@@ -56,14 +60,36 @@ from collections.abc import Mapping
 from types import MappingProxyType
 from typing import Literal
 
-# The tasks that get a context budget: the two turn calls and the phase summary.
-type BudgetTask = Literal["decision", "response", "summary"]
+# The tasks that get a context budget: the two turn calls, the phase summary and
+# the report calls.
+type BudgetTask = Literal[
+    "decision",
+    "response",
+    "summary",
+    "report_criterion_eval",
+    "report_single_pass_eval",
+    "report_synthesis",
+]
 
 TASK_MAX_OUTPUT_TOKENS: Mapping[BudgetTask, int] = MappingProxyType(
-    {"decision": 1024, "response": 1024, "summary": 2048}
+    {
+        "decision": 1024,
+        "response": 1024,
+        "summary": 2048,
+        "report_criterion_eval": 2048,
+        "report_single_pass_eval": 8192,
+        "report_synthesis": 3072,
+    }
 )
 TASK_INPUT_CAPS: Mapping[BudgetTask, int] = MappingProxyType(
-    {"decision": 40_000, "response": 40_000, "summary": 64_000}
+    {
+        "decision": 40_000,
+        "response": 40_000,
+        "summary": 64_000,
+        "report_criterion_eval": 160_000,
+        "report_single_pass_eval": 160_000,
+        "report_synthesis": 160_000,
+    }
 )
 SAFETY_MARGIN_PERCENT: Mapping[str, int] = MappingProxyType(
     {"openai": 15, "baseten": 20, "anthropic": 20, "gemini": 20}
