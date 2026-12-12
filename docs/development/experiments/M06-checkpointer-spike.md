@@ -181,6 +181,8 @@ as unmodified packages. They are recorded in [third-party-licenses.md](../third-
 
 ## Open decisions (need human approval)
 
+**M06 review (REA-138, 2026-12-12):** all four were decided on 2026-12-11: (1) the semaphore, A18; (2) the D14 wording, in A18 and `reports.md` §10; (3) Windows hosts keep a selector loop, A20; (4) `orjson`, A19. The test change below was made in REA-64.
+
 1. **How to bound the fan-out (D10), before T05.**
    - (a) A semaphore inside `evaluate_criterion`, without `max_concurrency`. Finished results survive a crash. It
      changes D10. **Recommended.**
