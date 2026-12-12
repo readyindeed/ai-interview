@@ -6,12 +6,14 @@
 
 **Milestone prerequisite:** M00–M06 accepted by humans.
 
+> **2026-12-12 (developer decision):** Anthropic and Gemini moved to [M07a](M07a-anthropic-and-gemini-providers.md), after the V1 release. V1 ships with OpenAI and Baseten. M07-T01 and M07-T02 below, and the LiteLLM spike (M07-T11 in Linear), moved there; M07-T03 covers OpenAI and Baseten only, and M07-T10 runs two smoke runs. Linear (M07 Technical Decisions A13) is the source of truth.
+
 **Approval gate:** Review the current repository and relevant module specification before implementation. Obtain human approval for new dependencies, schema/API changes, AI strategy changes and paid calls. No issue grants such approval.
 
 ## Roadmap scope and release gate
 
 **Deliverables**
-- Integrate Anthropic and Gemini after OpenAI. Complete explicit Fast/Balanced/Quality settings, dynamic discovery, verified/unverified capability records and compatibility checks; no curated static catalog or automatic fallback.
+- ~~Integrate Anthropic and Gemini after OpenAI.~~ (Moved to M07a.) Complete explicit Fast/Balanced/Quality settings, dynamic discovery, verified/unverified capability records and compatibility checks; no curated static catalog or automatic fallback.
 - Expand static lessons/scenarios to approximately 8–10, including reviewed knowledge, hints, coverage criteria, anchored rubrics and reference designs. Validate content and licensing; preserve existing session snapshots across edits.
 - Complete session history, pause/resume, usage display, report UI and minimal Execution Inspector. Complete opt-in trace controls and independent deletion, without building a general tracing platform.
 - Complete the custom eval CLI: dataset loader, runner, deterministic and judge evaluators, human labels/calibration, metrics and experiment comparison; local JSON/optional CSV results. Separate development and held-out data; review synthetic expansion. No automatic ingestion of real interviews.
@@ -32,9 +34,9 @@
 
 | ID | Title | Local dependencies |
 |---|---|---|
-| M07-T01 | Anthropic adapter integration | None beyond milestone prerequisite |
-| M07-T02 | Gemini adapter integration | None beyond milestone prerequisite |
-| M07-T03 | Model profiles and dynamic discovery | M07-T01, M07-T02 |
+| M07-T01 | Anthropic adapter integration (moved to M07a) | — |
+| M07-T02 | Gemini adapter integration (moved to M07a) | — |
+| M07-T03 | Model profiles and dynamic discovery (OpenAI, Baseten) | None beyond milestone prerequisite |
 | M07-T04 | Static lessons and scenario expansion | None beyond milestone prerequisite |
 | M07-T05 | History and end-to-end UX polish | M07-T03, M07-T04 |
 | M07-T06 | Execution Inspector completion | M07-T05 |
@@ -46,6 +48,8 @@
 ## Detailed issues
 
 ## M07-T01 — Anthropic adapter integration
+
+**Moved to M07a (2026-12-12).**
 
 **Dependencies:** None beyond milestone prerequisite.
 
@@ -65,6 +69,8 @@
 
 ## M07-T02 — Gemini adapter integration
 
+**Moved to M07a (2026-12-12).**
+
 **Dependencies:** None beyond milestone prerequisite.
 
 **Implementation scope:** Implement Gemini through existing gateway with normalized structured outputs, streaming, tool calls, usage and errors; explicit provider isolation.
@@ -83,9 +89,9 @@
 
 ## M07-T03 — Model profiles and dynamic discovery
 
-**Dependencies:** M07-T01, M07-T02.
+**Dependencies:** None beyond milestone prerequisite (was M07-T01, M07-T02 before the M07a move).
 
-**Implementation scope:** Complete Fast/Balanced/Quality settings; use provider APIs/LiteLLM metadata for dynamic discovery; maintain verified/unverified capability records.
+**Implementation scope:** Complete Fast/Balanced/Quality settings for OpenAI and Baseten; use provider APIs/LiteLLM metadata for dynamic discovery; maintain verified/unverified capability records.
 
 **Acceptance criteria**
 

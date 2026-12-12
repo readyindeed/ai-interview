@@ -25,7 +25,7 @@ from pydantic import SecretStr
 
 from app.observability.logging import KnownSecrets, known_secrets
 
-# The providers M01 supports (D11); M07 adds anthropic and gemini.
+# The providers M01 supports (D11); M07a adds anthropic and gemini.
 PROVIDERS = ("openai", "baseten")
 
 type KeySource = Literal["memory", "env"]

@@ -12,7 +12,8 @@ This roadmap proposes sequencing and acceptance criteria; it does not authorize 
 
 ### Release boundaries
 
-- **V1:** text interviews; approximately 8–10 static lessons/scenarios; candidate-owned canvas; structured reports; OpenAI, Baseten (Model API only), Anthropic and Gemini; local usage tracking, inspector and eval CLI; source-based Docker Compose installation.
+- **V1:** text interviews; approximately 8–10 static lessons/scenarios; candidate-owned canvas; structured reports; OpenAI and Baseten (Model API only); local usage tracking, inspector and eval CLI; source-based Docker Compose installation.
+- **V1.1:** Anthropic and Gemini provider families (M07a), after the V1 release and before voice. Moved out of V1 on 2026-12-12 (developer decision).
 - **V2.1:** cascaded voice with push-to-talk, sequential baseline then partial streaming.
 - **V2.2:** automatic turn detection (VAD) and streaming audio.
 - **Optional:** full duplex/barge-in, fully streaming voice, prebuilt images if justified. No commitment to these extensions.
@@ -31,8 +32,9 @@ All milestones are planned, not marked complete. IDs are delivery labels, not ar
 | M04 | Canvas integration | M02, M03 | Candidate graph influences interview | Structured context |
 | M05 | Bounded agent behavior | M04 | Three authorized tools | Tool calling, agent loops |
 | M06 | Report engine | M03–M05 | Evidence-backed recoverable report | Parallelization, LLM evaluation |
-| M07 | V1 completion | M00–M06 | Source-installable V1 | Provider portability, regression eval |
-| M08a | Voice sequential baseline | M07 | Push-to-talk STT → LLM → TTS | Cascaded voice |
+| M07 | V1 completion | M00–M06 | Source-installable V1 (OpenAI, Baseten) | Capability verification, regression eval |
+| M07a | Anthropic and Gemini providers (V1.1) | M07 | Two more provider families | Provider portability |
+| M08a | Voice sequential baseline | M07a | Push-to-talk STT → LLM → TTS | Cascaded voice |
 | M08b | Voice partial streaming | M08a | Ordered audio while text streams | Pipeline overlap, latency |
 | M08c | Voice turn detection | M08b | VAD-based turn boundaries | Audio streaming, turn detection |
 
@@ -45,7 +47,8 @@ flowchart TD
     M04 --> M05[Bounded agent behavior]
     M05 --> M06[Report engine]
     M06 --> M07[V1 release gate]
-    M07 --> M08a[Voice sequential baseline]
+    M07 --> M07a[Anthropic and Gemini / V1.1]
+    M07a --> M08a[Voice sequential baseline]
     M08a --> M08b[Partial streaming / V2.1]
     M08b --> M08c[VAD / V2.2]
     M08c -. optional .-> F[Barge-in or fully streaming exploration]
@@ -194,8 +197,10 @@ The main chain is deliberately sequential for AI integration. Independent UI, co
 
 **Architecture references:** §§1–12, 14–16; decisions 01–52, 57–62.
 
+Anthropic and Gemini moved to M07a on 2026-12-12 (developer decision); V1 ships with OpenAI and Baseten.
+
 **Deliverables**
-- Integrate Anthropic and Gemini after OpenAI. Complete explicit Fast/Balanced/Quality settings, dynamic discovery, verified/unverified capability records and compatibility checks; no curated static catalog or automatic fallback.
+- Complete explicit Fast/Balanced/Quality settings, dynamic discovery, verified/unverified capability records and compatibility checks for OpenAI and Baseten, provider-generic so M07a only adds providers; no curated static catalog or automatic fallback.
 - Expand static lessons/scenarios to approximately 8–10, including reviewed knowledge, hints, coverage criteria, anchored rubrics and reference designs. Validate content and licensing; preserve existing session snapshots across edits.
 - Complete session history, pause/resume, usage display, report UI and minimal Execution Inspector. Complete opt-in trace controls and independent deletion, without building a general tracing platform.
 - Complete the custom eval CLI: dataset loader, runner, deterministic and judge evaluators, human labels/calibration, metrics and experiment comparison; local JSON/optional CSV results. Separate development and held-out data; review synthetic expansion. No automatic ingestion of real interviews.
@@ -203,13 +208,30 @@ The main chain is deliberately sequential for AI integration. Independent UI, co
 
 **Acceptance criteria**
 - Fresh clone supports documented Compose install; production frontend/API same-origin, database volume persists, PostgreSQL port is private. No auth or public deployment claim.
-- Each supported provider family has explicitly verified eligible configurations for required V1 features; unverified model capabilities are identified and known incompatible configurations are rejected. No silent fallback. Record gaps rather than claiming blanket model compatibility.
+- Each V1 provider family (OpenAI, Baseten) has explicitly verified eligible configurations for required V1 features; unverified model capabilities are identified and known incompatible configurations are rejected. No silent fallback. Record gaps rather than claiming blanket model compatibility.
 - At least one complete text session including graph, tools and explicit report is exercised for each supported provider through approved smoke runs; deterministic CI exercises equivalent contracts without keys. Missing real-provider verification blocks a verified compatibility claim.
 - Validate local access/CSRF, safe rendering, redaction across errors/checkpoints/debug logs and outbound behavior. Explain plaintext `.env`, local process access, provider retention and limits of application-level isolation.
 - Review held-out evaluation results and known quality/cost/latency limitations. No invented benchmark or numeric quality threshold; developers approve release readiness based on evidence.
-- Required CI checks pass, license/content review complete and human review recorded. V1 contains no voice dependency or feature requirement.
+- Required CI checks pass, license/content review complete and human review recorded. V1 contains no voice dependency or feature requirement, and claims no Anthropic or Gemini support.
 
-**Learning outcome:** provider portability without automatic routing, capability verification, prompt regressions, evaluation calibration and end-to-end LLM system reliability.
+**Learning outcome:** capability verification, prompt regressions, evaluation calibration and end-to-end LLM system reliability.
+
+### M07a — Anthropic and Gemini providers (V1.1)
+
+**Architecture references:** §3; decisions 15–18, 20 (amended 2026-12-12).
+
+**Deliverables**
+- LiteLLM bump and capability spike for Anthropic and Gemini; paid probes only with approval.
+- Integrate Anthropic and Gemini (Google AI Studio only) behind the existing gateway: normalized structured output, streaming, tool calls, usage and errors; provider isolation, no fallback.
+- Add both families to the provider CHECK migration, settings, key checks, redaction, outbound tests, capability records and discovery built in M07.
+- One approved smoke run per new family through the M07 session runner; update the release record.
+
+**Acceptance criteria**
+- Each new family has explicitly verified eligible configurations or recorded blockers; unverified capabilities are labeled; known incompatible configurations are rejected. No silent fallback.
+- Deterministic CI covers both families without keys; existing OpenAI and Baseten behavior is unchanged.
+- At least one complete text session including graph, tools and explicit report per new family through approved smoke runs, or a recorded blocker.
+
+**Learning outcome:** provider portability without automatic routing and LiteLLM behavior differences per provider.
 
 ### M08a — V2 voice sequential baseline
 
@@ -323,7 +345,7 @@ Suggested task record: milestone/task ID, objective, dependencies, allowed scope
 | Area | Resolve before | Evidence needed |
 |---|---|---|
 | Dependency/toolchain compatibility and commands | M00/M01 | Actual build, tests and adapter smoke checks |
-| Exact provider retry/capability/usage behavior | M01; all providers by M07 | Approved provider tests and outbound checks |
+| Exact provider retry/capability/usage behavior | M01; V1 providers by M07, Anthropic and Gemini by M07a | Approved provider tests and outbound checks |
 | Action schema, phase limits, cancellation and transaction contracts | M02 | Module spec and failure-path tests |
 | Token reserves, compression order and summary fidelity | M03 | Budget tests and retention experiment |
 | Graph library, schema and revision semantics | M04 | Approved contracts and concurrency tests |

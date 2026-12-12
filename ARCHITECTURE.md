@@ -15,7 +15,8 @@ Normative terms **MUST**, **MUST NOT** and **SHOULD** distinguish requirements f
 
 | Scope | Features |
 |---|---|
-| V1 | Text interviews, approximately 8–10 static lessons/scenarios, interactive candidate-owned canvas, structured feedback reports, four supported provider families, usage tracking, local inspector, eval CLI |
+| V1 | Text interviews, approximately 8–10 static lessons/scenarios, interactive candidate-owned canvas, structured feedback reports, two supported provider families (OpenAI, Baseten), usage tracking, local inspector, eval CLI |
+| V1.1 | Anthropic and Gemini provider families (milestone M07a, after the V1 release; amended 2026-12-12) |
 | V2.1 | Cascaded voice, push-to-talk; sequential baseline followed by partial streaming |
 | V2.2 | Automatic turn detection and streaming audio |
 | Optional future | Barge-in/full duplex, fully streaming voice, prebuilt images if justified |
@@ -50,7 +51,7 @@ flowchart TD
         end
         UI <-->|REST / SSE / future WebSocket| API
     end
-    GW -->|Only selected provider for session| P[OpenAI OR Baseten OR Anthropic OR Gemini]
+    GW -->|Only selected provider for session| P["OpenAI OR Baseten (V1); Anthropic OR Gemini (V1.1)"]
 ```
 
 The diagram describes logical dependencies, not independently deployed services. LangGraph orchestrates workflows in interview/report modules; it is not itself the provider gateway.
@@ -90,7 +91,7 @@ The context module provides mechanisms; calling workflows decide information pol
 
 ### Provider isolation
 
-The user supplies API credentials (BYOK). Each interview session selects exactly one provider; all its AI operations, including summaries, tool-related decisions, reports and future STT/TTS, MUST use that provider. Different models within that provider are permitted. No automatic cross-provider or cross-model fallback. The gateway validates the session provider for every call. Do not silently switch endpoints, providers or models on error. The first release targets OpenAI, Baseten (Model API only), Anthropic and Gemini; develop with OpenAI first, then Baseten, then the others.
+The user supplies API credentials (BYOK). Each interview session selects exactly one provider; all its AI operations, including summaries, tool-related decisions, reports and future STT/TTS, MUST use that provider. Different models within that provider are permitted. No automatic cross-provider or cross-model fallback. The gateway validates the session provider for every call. Do not silently switch endpoints, providers or models on error. The first release (V1) targets OpenAI and Baseten (Model API only); Anthropic and Gemini follow in V1.1 (milestone M07a, after the V1 release; amended 2026-12-12, user-approved). Develop with OpenAI first, then Baseten, then the others.
 
 ### Model selection
 
@@ -440,7 +441,7 @@ This register preserves the numbered decision history as a compact cross-referen
 | 17 | Dynamic model discovery and capability verification | 3 |
 | 18 | Continuous token/cost monitoring; technical limits | 3 |
 | 19 | Explicit report generation separate from interview ending | 8 |
-| 20 | OpenAI, Baseten, Anthropic, Gemini first release; amended 2026-11-27 (user-approved): adds Baseten (Model API only), provider isolation unchanged | 3 |
+| 20 | OpenAI, Baseten, Anthropic, Gemini provider families; amended 2026-11-27 (user-approved): adds Baseten (Model API only), provider isolation unchanged; amended 2026-12-12 (user-approved): V1 ships OpenAI and Baseten, Anthropic and Gemini follow in V1.1 (M07a) | 3 |
 | 21 | REST + SSE text; WebSocket voice | 4, 13 |
 | 22 | Request-bound text turns; idempotent retry and success-only commit | 4 |
 | 23 | Typed internal application events | 4 |

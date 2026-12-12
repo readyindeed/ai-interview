@@ -12,7 +12,7 @@ This repository is a local-first, open-source system design interview simulator.
 **Sources, in order of authority:**
 
 1. `ARCHITECTURE.md`: the source of truth for the approved architectural decisions. Read it before implementing a task.
-2. Approved amendments recorded in the Linear "Mxx Technical Decisions" documents. Example: V1 supports four provider families (`openai`, `baseten`, `anthropic`, `gemini`) instead of three; M01-T11 recorded it in `ARCHITECTURE.md`.
+2. Approved amendments recorded in the Linear "Mxx Technical Decisions" documents. Example: the project supports four provider families (`openai`, `baseten`, `anthropic`, `gemini`) instead of three; M01-T11 recorded it in `ARCHITECTURE.md`. A later amendment (2026-12-12) ships `openai` and `baseten` in V1 and moves `anthropic` and `gemini` to M07a (V1.1).
 3. The Linear issue you are working on and its milestone's "Mxx Technical Decisions" document. **Linear is the source of truth for tasks**: goals, scope, acceptance criteria and task-level decisions.
 4. `docs/development/ROADMAP.md` (milestone scope), `docs/development/milestones/` (background only, not kept in sync with Linear) and module specifications under `docs/development/modules/` when they exist.
 
@@ -76,7 +76,7 @@ Do not claim tests passed unless they ran successfully. If tools, credentials, d
 ### Provider and credentials
 
 - All runtime AI inference goes through the central LLM Gateway. Each session uses one selected provider for decisions, responses, summaries, reports and future STT/TTS. Never silently change provider or model.
-- V1 targets four provider families: OpenAI, Baseten, Anthropic and Gemini (approved amendment, see §1). OpenAI and Baseten ship first in M01. Keep explicit Fast/Balanced/Quality profiles; default to one eligible model. Verify capability requirements, especially structured output and tool calling. Dynamic discovery is not dynamic routing.
+- Four provider families are approved: OpenAI, Baseten, Anthropic and Gemini (approved amendment, see §1). V1 ships OpenAI and Baseten (M01); Anthropic and Gemini follow in M07a (V1.1), after the V1 release. Keep explicit Fast/Balanced/Quality profiles; default to one eligible model. Verify capability requirements, especially structured output and tool calling. Dynamic discovery is not dynamic routing.
 - Centralize bounded transient retries; avoid stacked retries. Do not automatically retry a partial streamed response. Permanent failures require user action. Record actual available usage and estimated cost, including retries; unknown values are not zero. Technical limits apply, not a monetary cap.
 - UI-entered keys remain in backend memory; `.env` is optional plaintext local configuration. Never persist keys in database, browser storage, prompts, checkpoints, logs or traces. Never return keys to the frontend or call provider APIs directly from it.
 
@@ -223,7 +223,7 @@ Process audio ephemerally; clean temporary buffers/files on success, failure and
 
 Keep `ARCHITECTURE.md` authoritative, `AGENTS.md` instructional, and roadmap/milestone files focused on delivery. Create module specifications incrementally before relevant implementation. Record experiment configurations, results and lessons in development documentation. Update documents when approved changes alter their meaning; avoid duplicating entire specifications across files.
 
-V1 is text interviews, static content, candidate-owned canvas, reports, four provider families, usage/inspector and eval CLI. V2 adds voice. No SaaS, public deployment, local LLMs, offline inference, RAG, cross-session AI memory, writable AI canvas, dedicated task queue, external telemetry, prebuilt application images, desktop packaging or Kubernetes under the approved baseline. MIT licensing does not override third-party licenses; check dependency and content rights before release.
+V1 is text interviews, static content, candidate-owned canvas, reports, two provider families (OpenAI, Baseten), usage/inspector and eval CLI. V1.1 (M07a) adds Anthropic and Gemini. V2 adds voice. No SaaS, public deployment, local LLMs, offline inference, RAG, cross-session AI memory, writable AI canvas, dedicated task queue, external telemetry, prebuilt application images, desktop packaging or Kubernetes under the approved baseline. MIT licensing does not override third-party licenses; check dependency and content rights before release.
 
 ## 11. Definition of Done and handoff
 

@@ -4,7 +4,7 @@
 
 **Authority:** `ARCHITECTURE.md`, `AGENTS.md`, `docs/development/ROADMAP.md` (M08a); §§3–4, 10–13; decisions 02, 21, 53–56.
 
-**Milestone prerequisite:** M07 accepted by humans.
+**Milestone prerequisite:** M07 and M07a accepted by humans (M07a adds Gemini, the first voice target).
 
 **Approval gate:** Review the current repository and relevant module specification before implementation. Obtain human approval for new dependencies, schema/API changes, AI strategy changes and paid calls. No issue grants such approval.
 
