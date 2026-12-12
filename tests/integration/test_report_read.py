@@ -9,12 +9,15 @@ import json
 import uuid
 from typing import Any
 
-from sqlalchemy import select
+import pytest
+from sqlalchemy import delete, select, update
 
 from app.canvas.repository import CanvasRevisionRow
 from app.config import Settings
-from app.interview.models import Message
+from app.interview.models import Message, PhaseTransition
+from app.interview.service import StoredDataError
 from app.llm.fake import FakeStructured
+from app.reports import read
 from tests.conftest import serve
 from tests.integration.report_fixtures import Maker, add_turn, draw, finish, new_session
 from tests.integration.test_report_runner import Models, app_for, request, wait_for
@@ -153,3 +156,51 @@ async def test_the_report_carries_versions_usage_and_coverage_labels(
     for items in report["coverage"]["coverage"].values():
         assert set(items) <= set(labels)
     assert {c["criterion_id"] for c in report["criteria"]} == set(CRITERIA)
+
+
+async def test_coverage_shows_each_phase_active_time_or_null_when_unknown(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """REA-144: each phase exit carries the stored active time of that phase;
+    a row written before ``0010`` has ``null`` (shown as "unknown"). It is read
+    from ``phase_transitions`` and never enters a score."""
+    session_id, models = await reported_session(sessionmaker, test_settings)
+    async with serve(app_for(test_settings, models)) as client:
+        job = (await request(client, session_id)).json()["job"]
+        await wait_for(sessionmaker, job["id"], "completed", "failed")
+        before = (await client.get(f"/api/sessions/{session_id}/report")).json()["report"]
+
+        for stored in (451_250, None):
+            async with sessionmaker() as db, db.begin():
+                await db.execute(
+                    update(PhaseTransition)
+                    .where(PhaseTransition.session_id == session_id)
+                    .values(active_ms=stored)
+                )
+            report = (await client.get(f"/api/sessions/{session_id}/report")).json()["report"]
+            assert report["coverage"]["phase_transitions"] == [
+                {
+                    "from_phase": "problem_introduction",
+                    "to_phase": "completed",
+                    "exit_reason": "early_finish",
+                    "unmet_item_ids": ["restates-the-problem"],
+                    "active_ms": stored,
+                }
+            ]
+            # Timing is not a score: nothing else in the report changes.
+            assert report["overall_score"] == before["overall_score"]
+            assert report["phase_scores"] == before["phase_scores"]
+
+
+async def test_a_phase_exit_without_its_transition_row_is_stored_data_gone_wrong(
+    sessionmaker: Maker, test_settings: Settings
+) -> None:
+    """A missing row is not "unknown": that is only a ``NULL`` value (REA-144)."""
+    session_id, models = await reported_session(sessionmaker, test_settings)
+    async with serve(app_for(test_settings, models)) as client:
+        job = (await request(client, session_id)).json()["job"]
+        await wait_for(sessionmaker, job["id"], "completed", "failed")
+    async with sessionmaker() as db, db.begin():
+        await db.execute(delete(PhaseTransition).where(PhaseTransition.session_id == session_id))
+    with pytest.raises(StoredDataError):
+        await read.read_report(sessionmaker, session_id)

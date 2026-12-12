@@ -25,7 +25,7 @@ from tests.integration.conftest import (
 from tests.integration.interview_fixtures import clear_interview_tables
 from tests.outbound_guard import GUARDED_MAIN, OutboundConnectionBlocked, guarded
 
-HEAD = "0009_reports"
+HEAD = "0010_phase_active_time"
 
 # alembic's command functions run env.py, which calls asyncio.run(). That is not
 # allowed inside a running event loop, so async tests call them in a thread.
@@ -823,6 +823,67 @@ async def test_0009_reports_tables_and_constraints(
         await asyncio.to_thread(command.upgrade, config, "head")
         assert await _revision(engine) == (HEAD,)
         assert len(await _sql(engine, "SELECT 1 FROM debug_traces")) == 1
+    finally:
+        await asyncio.to_thread(command.upgrade, config, "head")
+        await clear_interview_tables(engine)
+
+
+TRANSITION_INSERT = (
+    "INSERT INTO phase_transitions (id, session_id, from_phase, to_phase, exit_reason,"
+    " unmet_item_ids, coverage_snapshot)"
+    " VALUES (:id, :session_id, :from_phase, 'completed', 'early_finish', '[]', '{}')"
+)
+
+
+async def test_0010_phase_active_time_column_and_check(
+    engine: AsyncEngine, test_settings: Settings
+) -> None:
+    """REA-144: ``phase_transitions.active_ms`` is nullable, never negative, and
+    rows written before the migration stay ``NULL`` (no backfill)."""
+    config = alembic_config(test_settings)
+    session_id = uuid.uuid4()
+    try:
+        await clear_interview_tables(engine)
+        await asyncio.to_thread(command.downgrade, config, "0009_reports")
+        await _sql(engine, SESSION_INSERT, id=session_id)
+        await _sql(
+            engine,
+            TRANSITION_INSERT,
+            id=uuid.uuid4(),
+            session_id=session_id,
+            from_phase="deep_dive",
+        )
+
+        await asyncio.to_thread(command.upgrade, config, "head")
+        assert await _sql(engine, "SELECT active_ms FROM phase_transitions") == [(None,)]
+        await _sql(
+            engine,
+            "UPDATE phase_transitions SET active_ms = 0 WHERE session_id = :id",
+            id=session_id,
+        )
+        await _sql(
+            engine,
+            "UPDATE phase_transitions SET active_ms = 5400000 WHERE session_id = :id",
+            id=session_id,
+        )
+        with pytest.raises(IntegrityError, match="ck_phase_transitions_active_ms"):
+            await _sql(
+                engine,
+                "UPDATE phase_transitions SET active_ms = -1 WHERE session_id = :id",
+                id=session_id,
+            )
+
+        # Downgrade drops the column and keeps the rows.
+        await asyncio.to_thread(command.downgrade, config, "0009_reports")
+        columns = await _sql(
+            engine,
+            "SELECT count(*) FROM information_schema.columns"
+            " WHERE table_name = 'phase_transitions' AND column_name = 'active_ms'",
+        )
+        assert columns == [(0,)]
+        assert len(await _sql(engine, "SELECT 1 FROM phase_transitions")) == 1
+        await asyncio.to_thread(command.upgrade, config, "head")
+        assert await _revision(engine) == (HEAD,)
     finally:
         await asyncio.to_thread(command.upgrade, config, "head")
         await clear_interview_tables(engine)

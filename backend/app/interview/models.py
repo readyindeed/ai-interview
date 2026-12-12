@@ -107,6 +107,9 @@ class PhaseTransition(Base):
     exit_reason: Mapped[str] = mapped_column(Text)
     unmet_item_ids: Mapped[list[str]] = mapped_column(JSONB)
     coverage_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    # The ended phase's active time, paused time excluded (REA-144). ``NULL`` on
+    # rows written before ``0010_phase_active_time``: unknown, never zero.
+    active_ms: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = _created_at()
 
 

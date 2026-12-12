@@ -150,6 +150,8 @@ export interface PhaseExit {
   exit_reason:
     'coverage_met' | 'candidate_request' | 'turn_limit' | 'early_finish'
   unmet_item_ids: string[]
+  /** The phase's active time, paused time excluded; `null` if not recorded (REA-144). */
+  active_ms: number | null
 }
 
 export type CoverageStatus = 'not_met' | 'partial' | 'met'

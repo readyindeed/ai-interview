@@ -433,7 +433,11 @@ frozen snapshot, and reads the rows within the session:
 A quotation is therefore always a stored message. Rationales and synthesis texts are model output and
 are never shown as quotations. The report also carries each criterion's `title`, `versions` (rubric,
 prompts, workflow, provider, Quality model, app), the job's `usage_totals`, and
-`coverage.checklist_labels`. No per-phase timing in V1 (A4).
+`coverage.checklist_labels`. Each `coverage.phase_transitions[]` item also has `active_ms`, the
+phase's active time (REA-144, which replaces A4's "no per-phase timing"). It is read from
+`phase_transitions` at read time, not from the frozen evidence: a report exists only for a completed
+session, whose transition rows no longer change. `null` (a row from before `0010_phase_active_time`)
+is shown as "unknown". Timing is shown beside coverage and never enters a score or a prompt.
 
 **History** is read from SQL only. No report or history data enters any prompt (D15); a test renders
 the prompts of a later turn and a later report after a report exists and finds none of it.

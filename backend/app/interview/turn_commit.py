@@ -10,7 +10,8 @@ transaction, so either all of it is part of the session or none of it is:
 2. apply the approved coverage updates and hint count to ``domain_state``
    (``DomainState.after_turn``) and count the turn in ``phase_turn_count``;
 3. on an approved advance: write the ``phase_transitions`` row (exit reason,
-   unmet required items, the phase's coverage at exit), move ``current_phase``
+   unmet required items, the phase's coverage at exit, the phase's active time
+   up to ``now``, REA-144), move ``current_phase``
    and restart the phase counters and clock. Leaving ``tradeoffs_wrapup``
    completes the session in ``full``;
 4. compare-and-set ``state_version`` (``service.compare_and_set_version``);
@@ -49,7 +50,7 @@ from app.interview.domain.decision import (
     TurnExitReason,
 )
 from app.interview.domain.phases import Phase
-from app.interview.domain.state import DomainState, SessionStateView
+from app.interview.domain.state import DomainState, SessionStateView, active_ms
 from app.interview.lifecycle import state_view
 from app.interview.models import Message, PhaseTransition, Turn
 from app.interview.service import (
@@ -124,7 +125,9 @@ async def commit_turn(
 
         change: PhaseChange | None = None
         if approved.action == "advance_phase":
-            change = _advance(db, session.id, turn.id, phase, approved, after)
+            # Read before ``_phase_values`` resets it; paused time is not in it (D5).
+            ended_ms = active_ms(session.phase_active_ms, session.active_since, now)
+            change = _advance(db, session.id, turn.id, phase, approved, after, ended_ms)
             values.update(_phase_values(change.to_phase, now))
 
         updated = await compare_and_set_version(db, session.id, expected_state_version, **values)
@@ -192,12 +195,14 @@ def _advance(
     phase: Phase,
     approved: ApprovedAction,
     after: DomainState,
+    ended_ms: int,
 ) -> PhaseChange:
     """Stages the ``phase_transitions`` row of an approved advance (D6, spec §9).
 
     The unmet items are the guard's: the required items of ``phase`` not ``met``
     after this turn's updates. The coverage snapshot is the phase's coverage at
-    exit, this turn included.
+    exit, this turn included. ``ended_ms`` is the phase's active time at the
+    commit (REA-144).
     """
     if approved.to_phase is None or approved.exit_reason is None:
         raise RuntimeError("an approved advance has no target phase or exit reason")
@@ -210,6 +215,7 @@ def _advance(
             exit_reason=approved.exit_reason,
             unmet_item_ids=list(approved.unmet_item_ids),
             coverage_snapshot=after.statuses(phase),
+            active_ms=ended_ms,
         )
     )
     return PhaseChange(

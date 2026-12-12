@@ -40,6 +40,18 @@ export function phaseScoreText(phase: PhaseScore | undefined): string {
   return formatScore(phase.score)
 }
 
+/**
+ * A phase's active time (REA-144), in whole seconds rounded down: `45 s`,
+ * `7 min 31 s`. `null` means it was not recorded (a session from before the
+ * column existed), so it reads "unknown", never zero.
+ */
+export function formatActiveTime(ms: number | null): string {
+  if (ms === null) return 'unknown'
+  const seconds = Math.floor(ms / 1000)
+  if (seconds < 60) return `${String(seconds)} s`
+  return `${String(Math.floor(seconds / 60))} min ${String(seconds % 60)} s`
+}
+
 export const COVERAGE_TEXT: Record<CoverageStatus, string> = {
   met: 'met',
   partial: 'partly met',

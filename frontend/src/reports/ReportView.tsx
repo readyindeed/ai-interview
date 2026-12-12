@@ -12,6 +12,7 @@ import type {
 import {
   COVERAGE_TEXT,
   criterionStatusText,
+  formatActiveTime,
   formatScore,
   phaseScoreText,
   speakerOf,
@@ -33,7 +34,8 @@ const PHASES = Object.keys(PHASE_LABELS) as InterviewPhase[]
  * - **Model text** (rationales, synthesis) goes through `SafeMarkdown` with
  *   `plainQuotes`, so a model "quoting" the candidate never looks like one.
  *
- * Coverage is its own section and never a score (D5). No per-phase timing in V1.
+ * Coverage is its own section and never a score (D5). Each phase exit also shows
+ * the phase's active time, or "unknown" (REA-144); it is not a score either.
  */
 export default function ReportView({ report, onOpenCanvas }: Props) {
   const labels = report.coverage.checklist_labels
@@ -117,6 +119,7 @@ export default function ReportView({ report, onOpenCanvas }: Props) {
               {`${PHASE_LABELS[exit.from_phase]}: ${EXIT_REASON_TEXT[exit.exit_reason]}`}
               {exit.unmet_item_ids.length > 0 &&
                 `. Unmet: ${exit.unmet_item_ids.map(label).join(', ')}`}
+              {`. Active time: ${formatActiveTime(exit.active_ms)}`}
             </li>
           ))}
         </ul>

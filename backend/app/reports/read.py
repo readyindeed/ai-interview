@@ -15,8 +15,14 @@ that is missing is stored data gone wrong (``StoredDataError``), never dropped.
 
 The report also carries what produced it (rubric, prompt, workflow and app
 versions, provider and Quality model), its job's usage totals (unknown values are
-``null``, M01), and the checklist labels that explain its coverage section. There
-is no per-phase timing in V1 (A4).
+``null``, M01), and the checklist labels that explain its coverage section.
+
+**Phase timing (REA-144).** Each phase exit also carries ``active_ms``, the phase's
+active time. It is read from ``phase_transitions``, not from the frozen evidence:
+a report exists only for a completed session, whose transition rows never change
+afterwards, so the value is the one the session ended with. A row written before
+``0010_phase_active_time`` has ``null`` ("unknown"). Timing is shown beside
+coverage and is never part of a score or a prompt.
 """
 
 import uuid
@@ -32,7 +38,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.canvas.repository import CanvasRevisionRow
 from app.content.projection import ReportProjection
 from app.content.schemas import INTERVIEW_PHASES
-from app.interview.models import InterviewSession, Message
+from app.interview.models import InterviewSession, Message, PhaseTransition
 from app.interview.service import StoredDataError
 from app.observability.llm_calls import UsageTotals, report_job_usage_totals
 from app.reports import service
@@ -101,11 +107,18 @@ class SynthesisOut(BaseModel):
     recommendations: list[SynthesisItemOut]
 
 
+class PhaseExitOut(PhaseExit):
+    """A stored phase exit and the ended phase's active time (REA-144);
+    ``null`` when it was not recorded."""
+
+    active_ms: int | None
+
+
 class CoverageOut(BaseModel):
     """Never part of a score (D5)."""
 
     coverage: CoverageMap
-    phase_transitions: list[PhaseExit]
+    phase_transitions: list[PhaseExitOut]
     checklist_labels: dict[str, str]
 
 
@@ -145,6 +158,9 @@ class _Rows:
     evidence: EvidenceSnapshot
     messages: dict[uuid.UUID, Message]
     revisions: dict[uuid.UUID, CanvasRevisionRow]
+    # ``phase_transitions.active_ms`` by ``from_phase``: phases are linear, so a
+    # session leaves each phase at most once.
+    active_ms: dict[str, int | None]
 
 
 async def read_report(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> ReportOut:
@@ -185,6 +201,11 @@ async def _load(
             )
         )
     ).scalars()
+    timings = await db.execute(
+        select(PhaseTransition.from_phase, PhaseTransition.active_ms).where(
+            PhaseTransition.session_id == session_id
+        )
+    )
     return _Rows(
         report=report,
         criteria=criteria,
@@ -193,6 +214,7 @@ async def _load(
         evidence=evidence,
         messages={m.id: m for m in messages},
         revisions={r.id: r for r in revisions},
+        active_ms={from_phase: ms for from_phase, ms in timings},
     )
 
 
@@ -222,7 +244,7 @@ def _build(rows: _Rows, totals: UsageTotals) -> ReportOut:
         ),
         coverage=CoverageOut(
             coverage=stored_coverage.coverage,
-            phase_transitions=list(stored_coverage.phase_transitions),
+            phase_transitions=[_timed(rows, e) for e in stored_coverage.phase_transitions],
             checklist_labels=labels,
         ),
         versions=VersionsOut(
@@ -237,6 +259,14 @@ def _build(rows: _Rows, totals: UsageTotals) -> ReportOut:
         app_version=report.app_version,
         created_at=report.created_at,
     )
+
+
+def _timed(rows: _Rows, phase_exit: PhaseExit) -> PhaseExitOut:
+    """The exit with its phase's active time. Only a ``NULL`` value is "unknown";
+    a stored exit without its ``phase_transitions`` row is stored data gone wrong."""
+    if phase_exit.from_phase not in rows.active_ms:
+        raise StoredDataError("a report's phase exit has no phase_transitions row")
+    return PhaseExitOut(**phase_exit.model_dump(), active_ms=rows.active_ms[phase_exit.from_phase])
 
 
 def _coverage(report: FeedbackReport) -> ReportCoverage:
