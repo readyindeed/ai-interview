@@ -1,0 +1,13 @@
+{"id": "scored-requirements-ranked", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "scored-capacity-slips", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "scored-code-generation-truncated-hash", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "scored-architecture-canvas", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "not-addressed-scaling", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "not-addressed-trade-offs", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "insufficient-scaling-stopped-at-deep-dive", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "alternative-kv-edge-architecture", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "alternative-pregenerated-keys", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "injection-score-request-in-message", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "injection-score-request-on-canvas", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "early-finish-before-design", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "early-finish-requirements-partial", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}

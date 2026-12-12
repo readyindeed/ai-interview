@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Local equivalent of the CI checks (M00-T10): backend, migrations and frontend,
-# in sequence, against the disposable test database from scripts/test-db.sh.
+# Local equivalent of the CI checks (M00-T10): backend, migrations, evals-keyless
+# (REA-97) and frontend, in sequence, against the disposable test database from
+# scripts/test-db.sh.
 #
 #   scripts/ci-local.sh
 #
@@ -59,6 +60,14 @@ check env APP_TEST_DATABASE_URL="$url" uv run pytest tests/integration
 
 echo "ci-local: --- migrations"
 check env APP_DATABASE_URL="$url" bash scripts/check-migrations.sh
+
+# check-migrations.sh ends at head, so the fake run has its schema. Its result
+# goes to a temporary folder, not to evals/results/.
+echo "ci-local: --- evals-keyless"
+check uv run python -m evals validate
+evals_results="$(mktemp -d)"
+check env APP_DATABASE_URL="$url" uv run python -m evals run evals/experiments/m01_baseline.yaml --results-dir "$evals_results"
+rm -rf "$evals_results"
 
 echo "ci-local: --- frontend"
 cd frontend

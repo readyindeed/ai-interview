@@ -9,7 +9,7 @@
 #   * every action pinned to a full commit SHA with a version comment;
 #   * timeout-minutes: 15 on every job.
 #
-# Local equivalent of backend + migrations + frontend: scripts/ci-local.sh.
+# Local equivalent of backend + migrations + evals-keyless + frontend: scripts/ci-local.sh.
 
 name: CI
 
@@ -93,6 +93,40 @@ jobs:
       - run: uv sync --locked
       # upgrade head, again (no-op), downgrade base, upgrade head, current == head.
       - run: bash scripts/check-migrations.sh
+
+  # The eval harness without keys (REA-97, M07 A9): dataset, provenance, judge,
+  # experiment and label checks, then one fake-provider run. Fake mode replays
+  # fixtures through the real gateway; it never calls a provider.
+  evals-keyless:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:18-trixie
+        env:
+          POSTGRES_USER: app_test
+          POSTGRES_PASSWORD: app_test
+          POSTGRES_DB: app_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U app_test -d app_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      APP_DATABASE_URL: postgresql+asyncpg://app_test:app_test@127.0.0.1:5432/app_test
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.14"
+      - run: uv sync --locked
+      - run: uv run python -m evals validate
+      # The fake run stores real sessions, so it needs the schema.
+      - run: uv run alembic upgrade head
+      - run: uv run python -m evals run evals/experiments/m01_baseline.yaml
 
   frontend:
     runs-on: ubuntu-latest

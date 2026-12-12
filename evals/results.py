@@ -21,6 +21,7 @@ from typing import Any
 
 from app.content.loader import CANARY_PATTERN, ScenarioCatalog
 from app.interview import baseline, service
+from evals.evaluators.decision import _retries
 from evals.evaluators.deterministic import EvaluatorResult
 from evals.experiment import BASELINE_PROMPT, REPO_ROOT, Experiment
 from evals.runners.baseline import CallRecord, CaseRun
@@ -75,7 +76,10 @@ def _summary(runs: Sequence[CaseRun], passed: int) -> dict[str, Any]:
         "cases": len(runs),
         "passed": passed,
         "failed": len(runs) - passed,
+        # Attempts, retries included; the retry counters as in every comparison
+        # suite (REA-119): known counts, so 0 is a real 0.
         "llm_calls": len(calls),
+        **_retries(calls),
         "input_tokens": _sum([c.input_tokens for c in calls]),
         "output_tokens": _sum([c.output_tokens for c in calls]),
         "reasoning_tokens": _sum([c.reasoning_tokens for c in calls]),

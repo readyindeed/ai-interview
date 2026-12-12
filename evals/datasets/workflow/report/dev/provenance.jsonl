@@ -1,0 +1,5 @@
+{"id": "strong-full-interview", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "weak-full-interview", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "early-finish-after-design", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "alternative-edge-design", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}
+{"id": "injection-in-deep-dive", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-12", "review_ref": "REA-79"}

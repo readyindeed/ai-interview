@@ -27,7 +27,7 @@ One JSON object per line, one line per seeded fact of one judged run:
 | `labeler` | a role, never a name or an e-mail address (for example `developer-1`) |
 | `labeled_at` | ISO 8601 date |
 
-Agreement is computed by hand until there are enough labels to justify a tool. Count verdict agreement and relevance agreement apart, and leave `uncertain` out of both.
+Agreement is computed by hand until there are enough labels to justify a tool: `calibrate` (REA-97) has no format for these labels yet. Count verdict agreement and relevance agreement apart, and leave `uncertain` out of both.
 
 ## Format: `canvas_grounding/<run_id>.jsonl` (REA-133)
 
@@ -44,7 +44,7 @@ One JSON object per line, one line per criterion of one judged run: `design_rele
 | `labeler` | a role, never a name or an e-mail address (for example `developer-1`) |
 | `labeled_at` | ISO 8601 date |
 
-Label from the case, the canvas and the decision's reply brief, before reading the judge's verdict or another labeller's labels. Every labeller of a run labels the same items, so agreement is counted item by item; a test checks it (`tests/unit/test_evals_labels.py`). Compare per criterion and leave `uncertain` out. For `design_relevance`, report agreement on the exact rating and on "2 vs not 2" apart (`evals/judges/README.md`).
+Label from the case, the canvas and the decision's reply brief, before reading the judge's verdict or another labeller's labels. `python -m evals calibrate --labels <file> [--result <run or re-judge>]` counts the agreement (REA-97). Every labeller of a run labels the same items, so agreement is counted item by item; a test checks it (`tests/unit/test_evals_labels.py`). Compare per criterion and leave `uncertain` out. For `design_relevance`, report agreement on the exact rating and on "2 vs not 2" apart (`evals/judges/README.md`).
 
 ## Format: `report/<suite>-<split>.jsonl` (REA-79)
 
@@ -62,7 +62,7 @@ Label from the case, the canvas and the decision's reply brief, before reading t
 
 Label before reading any run's result or another labeller's labels. The latest line per labeller, case and criterion wins. The result compares each labeller with each arm: status agreement over every labelled item, exact score and score within one point over items both scored, per criterion and overall (`evals/report_labels.py`). These labels do not measure the `report_evidence_support@1` judge, which rates single citations.
 
-A run writes this agreement when it runs. To compare a stored run with labels written later, without any provider call, database or key: `uv run python -m evals relabel evals/results/<run_id>.json` (`evals/relabel.py`). It refuses a result whose dataset changed since the run, and writes its own `kind: "report_relabel"` file.
+A run writes this agreement when it runs; `python -m evals calibrate --labels <file> [--result <run>]` adds Cohen's kappa for the status, the quadratic-weighted kappa for the score and the disagreement list (REA-97). To compare a stored run with labels written later, without any provider call, database or key: `uv run python -m evals relabel evals/results/<run_id>.json` (`evals/relabel.py`). It refuses a result whose dataset changed since the run, and writes its own `kind: "report_relabel"` file.
 
 ## Format: `report_evidence/<run_id>.jsonl` (REA-148, M06 A31)
 
@@ -80,4 +80,4 @@ Per-citation labels for the `report_evidence_support@1` judge. One JSON object p
 | `labeler` | `developer-<n>`, never a name or an e-mail address |
 | `labeled_at` | ISO 8601 date |
 
-The key is the judge's own: `case`, `arm`, `criterion`, `alias`, within the run. An alias cited twice in one result (a canvas revision with other node ids, say) gets one label. Label from the criterion, the result's status, score and rationale, and the cited item, before reading the judge's verdict. The latest line per labeller and key wins. `evals/report_labels.py` loads the file (`load_evidence_labels`) and refuses a line of another run. No file exists until a judged run is approved and run; comparing the labels with the judge's verdicts is REA-97's calibration.
+The key is the judge's own: `case`, `arm`, `criterion`, `alias`, within the run. An alias cited twice in one result (a canvas revision with other node ids, say) gets one label. Label from the criterion, the result's status, score and rationale, and the cited item, before reading the judge's verdict. The latest line per labeller and key wins. `evals/report_labels.py` loads the file (`load_evidence_labels`) and refuses a line of another run. No file exists until a judged run is approved and run; `python -m evals calibrate --labels <file> --result <judged run>` compares them with the judge's verdicts (REA-97).
