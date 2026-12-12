@@ -119,7 +119,8 @@ Pause, resume and finish each need `expected_state_version`, need no `running` t
 
 **Completion is not competence.** `completed`, `completion_kind` and every exit reason say how the
 interview ended, never how well the candidate did. Ending an interview makes no LLM call and creates
-no report record (D2). Reports are requested separately in M06.
+no report record (D2). Reports are requested separately, by the candidate
+([`reports.md`](reports.md) §6).
 
 ## 4. Time and limits (D5)
 
@@ -838,7 +839,9 @@ is unchanged by them.
 - **Finish confirmation** is an inline `role="dialog"` panel, not a modal. It has no focus trap yet
   (no UI kit, and jsdom has no `showModal`); revisit in UX polish.
 - **Completed view.** It shows `completion_kind` and each phase's `exit_reason`, states that
-  completion is not a score, and keeps the report button disabled (no report route in M02). Labels
+  completion is not a score. In M02 its report button was disabled; since M06 (REA-73) it offers
+  **Request report** or **Open report** ([`reports.md`](reports.md) §13), and finishing still
+  requests nothing. Labels
   of unmet items are not shown: that needs a `SessionStateView` change (candidate follow-up REA-88).
 - **The E2E fixture is shared and ordered.** `tests/fixtures/llm_streams/e2e_session.yaml` is played
   from its start for every session. Every E2E spec that sends turns walks the same sequence, so a new

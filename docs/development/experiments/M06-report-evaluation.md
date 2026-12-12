@@ -15,6 +15,12 @@ and A23 (input cap).
   recommendation wait for them.
 - The cases are synthetic, written for this task, and need a developer's review before any live run
   (AGENTS.md §7).
+- **M06 review (REA-138, 2026-12-12).** The case review, the paid dev runs and the limits review move
+  to REA-145, which also checks that a provider accepts the report call (the criterion as a second
+  `system` message after the evidence, A23, and the `anyOf` evidence refs, A21). Before the paid
+  run, check the pacing: `pace_seconds` applies between runs, not between the calls of a parallel
+  run. Judge–human disagreement stays unmeasurable until a per-citation label format is decided
+  (A28).
 
 ## What is measured
 
@@ -80,7 +86,9 @@ Per arm, in the result file (`kind: "report"`) and the printed summary:
   rate (the share of calls that hit the 45 s structured timeout), the largest output-token count
   against the task's limit (`unknown` if any attempt did not report it);
 - status counts, overall and per criterion;
-- **job latency** p50/p95 (from request to the end of the run);
+- **job latency** p50/p95. In the `report` suite it runs from the job's `running` mark to the end of
+  the run, so the request and the evidence freeze are not in it; in the `report_criterion` suite it is
+  the one criterion call;
 - tokens and estimated cost; unknown stays unknown, and `usage_incomplete` says when usage is
   partial;
 - **arm agreement:** same status and same score, case by case and criterion by criterion;

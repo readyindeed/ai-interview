@@ -4,7 +4,7 @@ A local-first, open-source system design interview simulator. It runs on your ow
 
 ## Status
 
-**Work in progress.** The milestones are built one after another; each [milestone document](docs/development/milestones/) records what was built and its human review status. Reports and voice arrive in later milestones (see the [roadmap](docs/development/ROADMAP.md)).
+**Work in progress.** The milestones are built one after another; each [milestone document](docs/development/milestones/) records what was built and its human review status. Reports are built in M06 (human review pending); voice arrives in a later milestone (see the [roadmap](docs/development/ROADMAP.md)).
 
 ## Prerequisites
 

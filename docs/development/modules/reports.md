@@ -3,10 +3,13 @@
 Specification of the report engine, written as it is built. This version covers the contracts and
 the scoring (REA-21, M06-T01), the report request with its frozen evidence (REA-37, M06-T03), the
 evaluation of criteria with the model (REA-47, M06-T04), the workflow with its synthesis (REA-58,
-M06-T05), and the job runner with the PostgreSQL checkpointer (REA-64, M06-T06).
+M06-T05), the job runner with the PostgreSQL checkpointer (REA-64, M06-T06), and the progress
+stream, report read, history and UI (REA-73, M06-T07). The report evals (REA-79, M06-T08) are in
+[M06-report-evaluation.md](../experiments/M06-report-evaluation.md).
 Decisions:
 [M06 Technical Decisions](https://linear.app/ready-indeed/document/m06-technical-decisions-a2cee76a5023)
-(D1–D15; A1–A14, A16, A18, A20–A23). Not built yet: the progress stream and the UI (T07).
+(D1–D16; A1–A28). The milestone review is in
+[M06-report-engine.md](../milestones/M06-report-engine.md#milestone-review-rea-138).
 
 ## 1. Where things are
 
@@ -163,6 +166,8 @@ the evidence and inserts the job as `pending`. A refusal leaves nothing behind. 
 | 422 `provider_key_missing` | No key for the session's provider; not checked in fake mode |
 | 422 `model_capability_missing` | LiteLLM's local map says the Quality model has no structured output; not checked in fake mode. An unknown model is allowed |
 
+Before these checks, a request while the app shuts down gets 503 `shutting_down` (§10).
+
 Two things stop a second job: the session lock, which makes parallel requests wait for each other,
 and the partial unique index `uq_report_jobs_open`, the database's own guarantee.
 
@@ -236,6 +241,8 @@ It sees no weights, no other criterion's result and no aggregate score.
 | `criterion_output_invalid` | yes | The schema matches, but a criterion ID or a reference is wrong |
 | `evidence_integrity_failed` | no | A frozen message changed or is gone |
 | `context_budget_exceeded` | no | The evidence does not fit |
+| `synthesis_output_invalid` | yes | The synthesis matches its schema, but a criterion ID or a reference is wrong (§5) |
+| `internal_error` | yes (as in `ERROR_TABLE`) | Any other exception in the run; only its type is logged (§9) |
 
 Each attempt is an `llm_calls` row with `session_id`, `report_job_id` and `parent_execution_id`. So a
 session's usage totals include its report. An answer that fails the report's own checks is a
@@ -355,6 +362,12 @@ by `python -m app.reports.setup_checkpointer` (idempotent), which the Compose `m
 after `alembic upgrade head`; the integration tests' database fixture does the same. The app never
 calls `setup()`, and Alembic never touches these tables. They hold recovery state only; the report
 never depends on them.
+
+**Retention.** No code deletes checkpoint threads, not even after the job completes, and the tables
+have no foreign key to `report_jobs`. V1 has no session delete either, so every job's rows stay. They
+hold criterion results and synthesis text written about the candidate, never keys, the DSN or the
+transcript (the state holds ids only, §9). D13 says they are deleted with the session; the
+follow-up REA-146 is to delete a job's thread when the job completes.
 
 **Windows host:** psycopg's async mode refuses the default `ProactorEventLoop`. Run uvicorn with
 `--loop asyncio:SelectorEventLoop`; the integration tests and `setup_checkpointer` select it
