@@ -12,6 +12,7 @@ uv run python -m evals run evals/experiments/m03_context_retention.yaml        #
 uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml         # M04 canvas grounding
 uv run python -m evals run evals/experiments/m05_tools.yaml                    # M05 tool use
 uv run python -m evals rejudge evals/experiments/m04_canvas_grounding.yaml evals/results/<run>.json --judge canvas_grounding@3
+uv run python -m evals relabel evals/results/<report run>.json                 # report labels, no calls
 ```
 
 Each case runs as a real interview session in the database named by `APP_DATABASE_URL`, and the runner leaves
@@ -53,6 +54,7 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `tools.py` | Runs a `suite: tools` comparison and writes its result (REA-92) |
 | `report.py`, `report_labels.py` | Runs a `suite: report_criterion` or `suite: report` comparison and writes its result; label loading and agreement (REA-79) |
 | `rejudge.py` | Judges the stored decisions of a grounding run again, without interviewer calls, and writes its own result (REA-136) |
+| `relabel.py` | Compares a stored report result with the current case labels, with no provider call and no database, and writes its own result (REA-148) |
 | `labels/` | Human labels for judge calibration; the format is in `labels/README.md` |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |
 
@@ -213,7 +215,12 @@ phases, turns, canvases, coverage and constraints, and the answers the fake adap
   the criterion as a second `system` message after the evidence (A23) and the `anyOf` evidence
   references (A21).
 - **Labels** (`labels/report/<suite>-<split>.jsonl`): status and score per case and criterion.
-  Without them the result says `labels: pending`.
+  Without them the result says `labels: pending`. The dev labels exist since REA-148.
+  `python -m evals relabel <result.json>` compares a stored run with them again, with no provider
+  call and no database; it refuses a result whose dataset changed since the run.
+- **Per-citation labels** (`labels/report_evidence/<run_id>.jsonl`, REA-148, A31): one `pass`,
+  `fail` or `uncertain` per cited item of a judged run, keyed like the judge's verdicts (case, arm,
+  criterion, alias). Format and loader only: no judged run exists yet.
 - **Judge.** `--judge report_evidence_support@1`, dev only: one call per cited evidence item. The
   worst case, 8 per criterion result, must fit `max_calls`, or the run is refused before any call.
 - **A result file holds one split** (`split`), so held-out results are reported apart.

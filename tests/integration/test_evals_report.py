@@ -353,4 +353,6 @@ async def test_the_report_experiments_run_keyless_under_the_outbound_guard(
     )
     for arm in data["arms"].values():
         assert arm["failed"] == 0
-        assert arm["labels"]["status"] == "pending"
+        # The dev labels exist since REA-148, so every arm is compared with them.
+        assert arm["labels"]["status"] == "measured"
+        assert set(arm["labels"]["by_labeller"]) == {"developer-1"}

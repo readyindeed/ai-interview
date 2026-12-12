@@ -45,13 +45,12 @@ from evals.comparison import run_paced
 from evals.dataset import ReportCriterionCase
 from evals.evaluators.decision import Check
 from evals.evaluators.report import arm_summary, case_passed, evaluate_report, report_items
-from evals.experiment import REPO_ROOT, Arm, ComparisonExperiment
-from evals.report_labels import agreement, label_agreement, labeller_agreement, load_labels
+from evals.experiment import Arm, ComparisonExperiment
+from evals.report_labels import agreement, labels_file, labels_summary, load_labels
 from evals.results import _display_path
 from evals.runners.report import AnyReportCase, ReportRun, run_report_case, skip_reason
 
 REPORT_SCHEMA_VERSION = 1
-LABELS_DIR = REPO_ROOT / "evals" / "labels" / "report"
 FAKE_NOTE = (
     "fake replay checks the wiring, the validation and the evaluators, not the model: "
     "each case scripts its own answers."
@@ -71,7 +70,7 @@ def split_of(path: Path) -> str:
 
 
 def labels_path(experiment: ComparisonExperiment) -> Path:
-    return LABELS_DIR / f"{experiment.suite}-{split_of(experiment.dataset_path)}.jsonl"
+    return labels_file(experiment.suite, split_of(experiment.dataset_path))
 
 
 def calls_per_run(case: AnyReportCase, arm: Arm, criteria: int) -> int:
@@ -174,16 +173,11 @@ def _case(run: ReportRun, checks: Sequence[Check]) -> dict[str, Any]:
 
 def _labels(experiment: ComparisonExperiment, runs: Sequence[ReportRun]) -> dict[str, Any]:
     path = labels_path(experiment)
-    labels = load_labels(path)
-    by_arm = {}
-    for arm in experiment.arms:
-        own = [run for run in runs if run.arm.id == arm.id and run.skipped is None]
-        by_arm[arm.id] = {
-            "status": "measured" if labels else "pending",
-            "file": _display_path(path),
-            "by_labeller": label_agreement(report_items(own), labels) if labels else {},
-        }
-    return {"arms": by_arm, "labellers": labeller_agreement(labels)}
+    items = {
+        arm.id: report_items([r for r in runs if r.arm.id == arm.id and r.skipped is None])
+        for arm in experiment.arms
+    }
+    return labels_summary(items, load_labels(path), _display_path(path))
 
 
 def _arms_agreement(experiment: ComparisonExperiment, runs: Sequence[ReportRun]) -> dict[str, Any]:

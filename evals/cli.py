@@ -54,6 +54,10 @@ without interviewer calls (``evals.rejudge``). It takes the same refusals and,
 in live mode, the same paid gate; the confirmation names the judge's provider
 and model, because they are the only ones called.
 
+``python -m evals relabel <result.json>`` (REA-148) compares a stored report
+result with the current case labels of its suite and split (``evals.relabel``).
+It makes no provider call, opens no database and needs no key.
+
 Exit codes: 0 every case passed, 1 a case failed an evaluator, 2 refused,
 invalid input, or the run stopped early.
 """
@@ -76,7 +80,7 @@ from app.interview.service import DECISION_FIRST_WORKFLOW_VERSION
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
-from evals import comparison, grounding, rejudge, retention
+from evals import comparison, grounding, rejudge, relabel, retention
 from evals import report as report_suite
 from evals import tools as tool_suite
 from evals.dataset import (
@@ -99,6 +103,7 @@ from evals.experiment import (
     ExperimentError,
     load_experiment,
 )
+from evals.report_labels import labels_file, load_labels
 from evals.results import RESULTS_DIR, build_result, write_result
 from evals.runners import baseline as runner
 from evals.runners.baseline import CaseRun
@@ -157,6 +162,16 @@ def _parser() -> argparse.ArgumentParser:
         help="allow a live experiment to call the judge provider (asks for confirmation)",
     )
     again.add_argument(
+        "--results-dir",
+        type=Path,
+        default=RESULTS_DIR,
+        help="where the result file is written (default: evals/results)",
+    )
+    labels = commands.add_parser(
+        "relabel", help="compare a stored report result with the current human labels"
+    )
+    labels.add_argument("result", type=Path, help="the report run's result file")
+    labels.add_argument(
         "--results-dir",
         type=Path,
         default=RESULTS_DIR,
@@ -884,6 +899,8 @@ def main(
     args = _parser().parse_args(argv)
     if args.command == "rejudge":
         return _rejudge(args, stdin=stdin, stdout=stdout, stderr=stderr)
+    if args.command == "relabel":
+        return _relabel(args, stdout=stdout, stderr=stderr)
     cases: Sequence[Case]
     decision_cases: list[DecisionCase] = []
     retention_cases: list[ContextRetentionCase] = []
@@ -1220,3 +1237,22 @@ def execute_rejudge(
     if result["judge"]["failures"]:
         return EXIT_REFUSED
     return EXIT_FAILED if judge_failed(result["judge"]) else EXIT_PASSED
+
+
+def _relabel(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:
+    """``relabel``: no provider, no database; refused (2) when the result cannot be
+    compared or a labels line is invalid."""
+    try:
+        source = relabel.load_source(args.result)
+        labels_path = labels_file(source.suite, source.split)
+        labels = load_labels(labels_path)
+    except (relabel.RelabelError, ValueError, OSError) as exc:
+        stderr.write(f"error: {exc}\n")
+        return EXIT_REFUSED
+    result = relabel.build_relabel_result(
+        source, labels_path=labels_path, labels=labels, created_at=datetime.now(UTC)
+    )
+    path = write_result(args.results_dir, result)
+    relabel.print_summary(result, stdout)
+    stdout.write(f"result: {path}\n")
+    return EXIT_PASSED

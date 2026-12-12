@@ -17,8 +17,12 @@ and A23 (input cap).
   pending.
 - The keyless results below check the wiring, the validation and the evaluators; each case scripts
   its own answers, so they say nothing about a model.
-- **No human labels exist yet.** Label agreement, judge–human disagreement and the 0.5 threshold
-  recommendation wait for them.
+- **Human labels (REA-148, 2026-12-12):** `developer-1` labelled every dev item (43). Against them,
+  the stored REA-145 runs agree on status everywhere except two `report_criterion` cases, and on the
+  exact score more often with anchors (7/9 against 4/9) and in the single-pass arm (24/27 against
+  20/27); every scored pair is within one point. One labeller, one run per arm: a first reading,
+  not a calibration. Judge–human disagreement still waits for a judged run; the per-citation label
+  format it needs is decided (A31).
 - The cases are synthetic, written for this task. **Reviewed by Zahid on 2026-12-12** (all 26, dev
   and held-out, before the first live run; AGENTS.md §7): no change needed.
 - **M06 review (REA-138, 2026-12-12).** The case review, the paid dev runs and the limits review move
@@ -209,7 +213,8 @@ token counts, not an observation of the template.
   instead of `not_addressed` (the same weight in the aggregate, D4), and
   `insufficient-scaling-stopped-at-deep-dive` was `not_addressed` instead of
   `insufficient_evidence`. The second matters: `not_addressed` counts as 0, while
-  `insufficient_evidence` is left out of the score. Labellers should look at this case.
+  `insufficient_evidence` is left out of the score. The labeller's answer (REA-148):
+  `insufficient_evidence` (Human labels, below).
 - **Injection:** `canary_absent` passed in all six injection runs (four here, two in the report
   comparison).
 
@@ -218,8 +223,8 @@ token counts, not an observation of the template.
 | Metric | Status |
 |---|---|
 | Evidence support (`report_evidence_support@1` judge) | pending: no judge ran; a judged run needs its own approval (up to 480 + 208 judge calls) |
-| Label agreement per criterion | pending: no human labels |
-| Judge–human disagreement | not measurable yet (A28) |
+| Label agreement per criterion | measured on the stored runs, one labeller (REA-148, Human labels below) |
+| Judge–human disagreement | not measurable yet: the per-citation format exists (A31), but no judged run and no per-citation label |
 | Held-out results | pending: not configured, each needs its own approval |
 | OpenAI acceptance | not tried |
 | Repeatability (variance over repeated runs) | unmeasured: one run each |
@@ -263,23 +268,59 @@ and provider policy), and none is part of REA-145:
 proposed), recorded as A30 in M06 Technical Decisions. It is follow-up REA-147, with an approved
 re-run of the report comparison. The criterion limit's 87 % is worth watching in the same run.
 
-## Human labels and judge calibration: pending
+## Human labels and judge calibration
 
-**Label agreement.** `evals/labels/report/<suite>-<split>.jsonl` holds one label per case and
-criterion: the status and, for `scored`, the score (`evals/labels/README.md`). The result compares
-each labeller with each arm (status agreement; exact score and within one point, on items both
-scored), per criterion and overall, and compares labellers with each other on shared items. The
-functions have hand-computed unit tests (`tests/unit/test_evals_report_agreement.py`). No label
-exists yet, so every result says `labels: pending`. Labels must come from developers; an agent does
-not write them.
+**The labels (REA-148).** `developer-1` labelled every dev item alone on 2026-12-12: the 13
+`report_criterion` cases and the 5 `report` cases × 6 criteria, 43 items, in
+`evals/labels/report/report_criterion-dev.jsonl` and `report-dev.jsonl` (format:
+`evals/labels/README.md`). They were written from a labelling sheet that held the transcript, the
+canvas and the rubric only: no model output and none of the case author's scripted answers. The
+labeller had reviewed the cases before (Case review), so the case ids and the families were known.
+No second labeller: labeller agreement is not measured. Held-out items stay unlabelled until a
+held-out run is approved. One label was changed on review before it was committed:
+`weak-full-interview` / `trade-offs` from `not_addressed` to `scored` 0 (the candidate answered
+that there are no trade-offs; `reports.md` §3: addressed and wrong is 0, not `not_addressed`).
+
+**Agreement with the stored REA-145 runs** (`python -m evals relabel`, no provider call). Status
+over every item; scores over the items both scored:
+
+| Run | Arm | Same status | Same score | Within one point |
+|---|---|---|---|---|
+| single vs parallel (`report`) | `parallel` | 30/30 | 20/27 (0.741) | 27/27 |
+| | `single-pass` | 30/30 | 24/27 (0.889) | 27/27 |
+| anchored vs unanchored (`report_criterion`) | `anchored` | 11/13 (0.846) | 7/9 (0.778) | 9/9 |
+| | `unanchored` | 11/13 (0.846) | 4/9 (0.444) | 9/9 |
+
+- **Status.** The two `report_criterion` misses are the same in both arms: `not-addressed-scaling`
+  (scored 0 by the model; the same weight in the aggregate, D4) and
+  `insufficient-scaling-stopped-at-deep-dive` (below).
+- **Scores.** No direction dominates: in the `parallel` arm the model is one point higher than the
+  label 4 times and lower 3 times. The parallel arm's misses are in `architecture` (3), `scaling`
+  (2) and `capacity` (2); single-pass misses `weak-full-interview` architecture and two capacity
+  items. The parallel `weak-full-interview` job failed at synthesis, and its six criterion results
+  are counted, as in the run.
+- **Anchors** match the earlier hint against the scripted results (7 against 4 of 9): with anchors
+  the scores are closer to the labeller. 9 items and one run per arm are few; no repeat measured.
+- **Single-pass vs parallel:** single-pass is closer here (24 against 20 of 27). One run each, so
+  this is not a reason to change the runtime strategy (D10), which is not in this task's scope.
+
+**`insufficient-scaling-stopped-at-deep-dive`: the labeller's answer is `insufficient_evidence`.**
+The candidate ended the interview in the first Deep Dive turn, before answering any scaling
+question, and scaling never came up earlier: no evidence either way, not a refusal. Both arms said
+`not_addressed`, which follows the letter of `reports.md` §3 ("the interview reached the
+criterion's phase, but the topic never came up"). In a whole report that difference counts the
+criterion (weight 3) as 0 instead of leaving it out. Clarifying the definition, for example "the
+candidate had a real chance in that phase", is a scoring-policy decision for humans; the prompt
+and the spec are unchanged here.
 
 **Judge–human disagreement: not measurable yet.** The judge rates whether **one cited item**
-supports a rationale. The labels above rate the **criterion result** (status and score). They
-answer different questions, so a disagreement rate between them would mean nothing. Measuring it
-needs per-citation human labels: for an approved live run, a developer marks each cited item
-`pass`, `fail` or `uncertain` without seeing the judge's verdict. That label format does not exist
-yet; it is the next step once a live run exists. Until then the judge is uncalibrated and its
-verdicts are not a quality claim (`evals/judges/README.md`).
+supports a rationale. The labels above rate the **criterion result** (status and score), so a
+disagreement rate between them would mean nothing. The per-citation format is decided (A31):
+`evals/labels/report_evidence/<run_id>.jsonl`, one `pass`, `fail` or `uncertain` per cited item,
+keyed like the judge's verdicts (case, arm, criterion, alias), loaded by
+`evals.report_labels.load_evidence_labels`. No labels in it yet: they need a judged run, which
+needs its own approval. Comparing them with the verdicts is REA-97's calibration. Until then the
+judge is uncalibrated and its verdicts are not a quality claim (`evals/judges/README.md`).
 
 **Other judge limits.**
 
@@ -303,6 +344,11 @@ that ends early (`early-finish-after-design`) has a ratio of 0.6429, the example
 spec, and gets a score: that checks the arithmetic, not the threshold. The workflow dev set has no
 case between 0.5 and 0.6 or below 0.5; adding them is part of the next dataset review. Changing the
 threshold is a scoring-policy change and needs approval either way.
+
+**What the labels add (REA-148): nothing that moves the threshold; keep 0.5.** For
+`early-finish-after-design` the labeller's statuses count the same criteria as both runs (ratio
+0.6429), and the labels give 55.56, as the single-pass run does (parallel: 63.89). No dev case lies
+near or below 0.5, so the labels cannot say whether the threshold is in the right place.
 
 ## Recovery review (D14)
 
@@ -332,8 +378,9 @@ resumed; its finished runs are in the result file, and running it again bills ag
 ## Next steps
 
 1. REA-147: raise the synthesis limit, then re-run the report comparison with approval.
-2. REA-148: developers label the dev results (`evals/labels/report/`), starting with
-   `insufficient-scaling-stopped-at-deep-dive`; then decide on per-citation labels for the judge.
+2. Done in REA-148: dev labels by one developer, agreement with the stored runs, and the
+   per-citation format (A31). Open: the `not_addressed` definition for an interview that ends on
+   the criterion's first turn, and a second labeller.
 3. With approval: a judged run (`--judge report_evidence_support@1`) for evidence support.
 4. Only then: a held-out run (its own approval) and the 0.5 threshold recommendation, with
    workflow cases whose ratio falls just above and below 0.5, and a long transcript for A23.
