@@ -159,6 +159,28 @@ dd {
   color: #9a6700;
 }
 
+/* M07 D4 (REA-77): a discovered model's capability status. */
+.badge {
+  display: inline-block;
+  padding: 0 0.4rem;
+  border: 1px solid currentColor;
+  border-radius: 0.6rem;
+  font-size: 0.8rem;
+}
+
+.badge-verified {
+  color: #1a7f37;
+}
+
+.badge-unverified,
+.badge-unknown {
+  color: #9a6700;
+}
+
+.badge-known_incompatible {
+  color: #d1242f;
+}
+
 .error,
 [role='alert'] {
   color: #d1242f;

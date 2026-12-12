@@ -1,0 +1,8 @@
+{
+  "object": "list",
+  "data": [
+    {"id": "deepseek-ai/DeepSeek-V4.1-Flash-1017", "object": "model", "created": 1760000000, "owned_by": "baseten"},
+    {"id": "baseten-test/embedding-small", "object": "model", "created": 1760000000, "owned_by": "baseten"}
+  ],
+  "has_more": true
+}

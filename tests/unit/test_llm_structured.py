@@ -20,6 +20,7 @@ from app.llm.contracts import (
     AttemptRecord,
     ChatMessage,
     LlmRequest,
+    ModelCapabilities,
     ModelConfig,
     PromptRef,
     StructuredOutput,
@@ -285,8 +286,12 @@ async def test_an_unparsable_answer_without_a_known_cause_is_decision_invalid(
     assert raised.value.code == "decision_invalid"
 
 
-async def test_an_unsupported_model_is_refused_before_any_call() -> None:
-    adapter = fake(FakeStructured.of(VALID), structured_support="unsupported")
+async def test_a_known_incompatible_model_is_refused_before_any_call() -> None:
+    """M07 A1 (was ``unsupported`` from the map): only ``known_incompatible`` refuses."""
+    adapter = fake(
+        FakeStructured.of(VALID),
+        capabilities=ModelCapabilities(structured_output="known_incompatible"),
+    )
     records: list[AttemptRecord] = []
     gateway = make_gateway(adapter, records=records)
     with structlog.testing.capture_logs() as logs, pytest.raises(LlmError) as raised:
@@ -299,18 +304,25 @@ async def test_an_unsupported_model_is_refused_before_any_call() -> None:
     )
     assert adapter.structured_requests == ()
     assert records == []
-    (entry,) = [e for e in logs if e["event"] == "llm_structured_output_unsupported"]
+    (entry,) = [e for e in logs if e["event"] == "llm_capability_missing"]
     assert (entry["provider"], entry["model"]) == ("openai", "fast-model")
+    assert entry["capabilities"] == ["structured_output"]
 
 
-async def test_an_unverified_model_is_allowed_with_a_warning() -> None:
-    adapter = fake(FakeStructured.of(VALID), structured_support="unknown")
+@pytest.mark.parametrize(("status", "warned"), [("unverified", False), ("unknown", True)])
+async def test_an_unverified_or_unknown_model_is_allowed(status: str, warned: bool) -> None:
+    """M07 A1: ``unknown`` includes a map that says no; it is no longer refused, and it
+    is logged (as M02 D9's ``unknown`` was). ``unverified`` is the normal V1 state."""
+    adapter = fake(
+        FakeStructured.of(VALID), capabilities=ModelCapabilities(structured_output=status)
+    )
     gateway = make_gateway(adapter)
     with structlog.testing.capture_logs() as logs:
         assert await gateway.invoke_structured(decision_request(gateway), Answer) == VALID
-    (entry,) = [e for e in logs if e["event"] == "llm_structured_output_unverified"]
-    assert entry["log_level"] == "warning"
-    assert entry["model"] == "fast-model"
+    entries = [e for e in logs if e["event"] == "llm_capability_unverified"]
+    assert [e["capabilities"] for e in entries] == ([["structured_output"]] if warned else [])
+    for entry in entries:
+        assert (entry["log_level"], entry["model"]) == ("warning", "fast-model")
 
 
 async def test_a_transient_failure_is_retried_through_the_shared_loop() -> None:

@@ -9,12 +9,7 @@ from pydantic import SecretStr
 
 from app.config import Settings
 from app.llm.contracts import ModelConfig
-from app.llm.gateway import (
-    LlmGateway,
-    create_gateway,
-    model_capability,
-    structured_output_support,
-)
+from app.llm.gateway import LlmGateway, create_gateway, model_capabilities
 from app.observability.logging import known_secrets
 from app.settings.credentials import PROVIDERS, CredentialStore
 from tests.conftest import SENTINEL_DATABASE_URL
@@ -135,44 +130,42 @@ def test_the_gateway_factory_accepts_the_store_as_key_provider() -> None:
     assert isinstance(gateway, LlmGateway)
 
 
-# --- model_capability (approved: lazy, through the gateway module) --------------------
+# --- model_capabilities (approved: lazy, through the gateway module) ------------------
+# M07 A1 replaced ``model_capability`` (``verified`` when the map knew the model) and
+# ``structured_output_support`` (M06 A22) with one D4 reading per capability.
 
 
 def _settings(adapter: str) -> Settings:
     return Settings(database_url=SENTINEL_DATABASE_URL, llm_adapter=adapter)  # type: ignore[arg-type]
 
 
-def test_model_capability_for_openai_uses_the_local_model_map() -> None:
-    assert model_capability(_settings("litellm"), "openai", "gpt-5.4-mini") == "verified"
-    assert model_capability(_settings("litellm"), "openai", "not-a-real-model") == "unverified"
+def test_model_capabilities_for_openai_use_the_records_and_the_local_map(
+    no_outbound: OutboundGuard,
+) -> None:
+    known = model_capabilities(_settings("litellm"), "openai", "gpt-5.4-mini")
+    assert known is not None
+    assert known.structured_output == "unverified"
+    unknown = model_capabilities(_settings("litellm"), "openai", "not-a-real-model")
+    assert unknown is not None
+    assert set(unknown.statuses().values()) == {"unknown"}
 
 
-def test_model_capability_is_unknown_in_fake_mode() -> None:
-    assert model_capability(_settings("fake"), "openai", "gpt-5.4-mini") is None
-    assert model_capability(_settings("fake"), "baseten", "some-model") is None
+def test_model_capabilities_are_not_checked_in_fake_mode() -> None:
+    assert model_capabilities(_settings("fake"), "openai", "gpt-5.4-mini") is None
+    assert model_capabilities(_settings("fake"), "baseten", "some-model") is None
 
 
-def test_model_capability_of_baseten_models(no_outbound: OutboundGuard) -> None:
+def test_model_capabilities_of_baseten_models(no_outbound: OutboundGuard) -> None:
     # REA-76: the Baseten branch reads LiteLLM's local map, like OpenAI's.
     default = "deepseek-ai/DeepSeek-V4.1-Flash-1017"
-    assert model_capability(_settings("litellm"), "baseten", default) == "verified"
-    assert model_capability(_settings("litellm"), "baseten", "some-model") == "unverified"
+    known = model_capabilities(_settings("litellm"), "baseten", default)
+    assert known is not None
+    assert known.structured_output == "unverified"
+    unknown = model_capabilities(_settings("litellm"), "baseten", "some-model")
+    assert unknown is not None
+    assert unknown.structured_output == "unknown"
 
 
-# --- structured_output_support (M06 A22, REA-37) ---------------------------------------
-
-
-def test_structured_output_support_reads_the_local_model_map(no_outbound: OutboundGuard) -> None:
-    litellm = _settings("litellm")
-    assert structured_output_support(litellm, "openai", "gpt-5.4-mini") == "supported"
-    assert structured_output_support(litellm, "openai", "not-a-real-model") == "unknown"
-    assert structured_output_support(litellm, "baseten", "some-model") == "unknown"
-
-
-def test_structured_output_support_is_not_checked_in_fake_mode() -> None:
-    assert structured_output_support(_settings("fake"), "openai", "gpt-5.4-mini") is None
-
-
-def test_structured_output_support_refuses_another_provider() -> None:
+def test_model_capabilities_refuse_another_provider() -> None:
     with pytest.raises(ValueError, match="unsupported provider"):
-        structured_output_support(_settings("fake"), "other", "m")
+        model_capabilities(_settings("fake"), "other", "m")

@@ -164,7 +164,7 @@ the evidence and inserts the job as `pending`. A refusal leaves nothing behind. 
 | 409 `report_exists` | The session has a report; V1 makes one per session |
 | 409 `report_job_exists` | The session has a job that is not completed, a failed one included |
 | 422 `provider_key_missing` | No key for the session's provider; not checked in fake mode |
-| 422 `model_capability_missing` | LiteLLM's local map says the Quality model has no structured output; not checked in fake mode. An unknown model is allowed |
+| 422 `model_capability_missing` | The Quality model's `structured_output` is `known_incompatible` (M07 A1; until REA-77, LiteLLM's map saying no); not checked in fake mode. Unverified and unknown are allowed |
 
 Before these checks, a request while the app shuts down gets 503 `shutting_down` (§10).
 

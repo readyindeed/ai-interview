@@ -79,9 +79,12 @@ route_library_loggers()
 # Our inputs cannot avoid that lookup, so the prints are switched off.
 litellm.suppress_debug_info = True
 
+from app.llm.capabilities import (  # noqa: E402
+    default_capability_registry,
+    resolve_capabilities,
+)
 from app.llm.contracts import (  # noqa: E402
     AdapterStreamEvent,
-    CapabilityStatus,
     ChatMessage,
     DecisionStepResult,
     FinishReason,
@@ -94,10 +97,8 @@ from app.llm.contracts import (  # noqa: E402
     StreamEnd,
     StructuredOutput,
     StructuredResult,
-    StructuredSupport,
     TextDelta,
     TokenCount,
-    ToolCapabilityStatus,
     ToolDefinition,
     Usage,
     UsageReport,
@@ -106,8 +107,11 @@ from app.llm.errors import AdapterError, ErrorCode  # noqa: E402
 
 logger = structlog.get_logger(__name__)
 
+# The installed LiteLLM: a ``verified`` capability record made on another one is
+# shown as ``unverified`` (M07 D4).
+LITELLM_VERSION = metadata.version("litellm")
 # D13: where a cost estimate's prices come from. Pinned with the litellm version.
-PRICING_SOURCE = f"litellm-local@{metadata.version('litellm')}"
+PRICING_SOURCE = f"litellm-local@{LITELLM_VERSION}"
 
 _MESSAGES: dict[ErrorCode, str] = {
     "provider_key_missing": "no API key is configured for this provider",
@@ -590,64 +594,35 @@ def _hidden_model(response: Any) -> str | None:
     return model or None
 
 
-def _map_status(model: str, key: str) -> ToolCapabilityStatus:
-    """One capability from LiteLLM's local model map; no network (M05 D14).
-
-    ``True`` is ``verified``, ``False`` is ``unsupported``; anything else, and a
-    model the map does not know, is ``unverified``. LiteLLM's own
-    ``supports_*`` helpers return ``False`` for a missing value, which would
-    turn "unknown" into "unsupported" (REA-40), so the map is read directly.
-    """
+def model_info(model: str) -> dict[str, Any] | None:
+    """``model``'s entry in LiteLLM's bundled map, or ``None`` when the map does not
+    know it. Local only, no network (D10 offline mode)."""
     try:
         info = litellm.get_model_info(model)
     except Exception:
-        return "unverified"
-    value = info.get(key)
-    if value is True:
-        return "verified"
-    if value is False:
-        return "unsupported"
-    return "unverified"
+        return None
+    return dict(info)
 
 
-def model_capabilities(model: str) -> ModelCapabilities:
-    """What ``model`` can do for a decision step (M05 D14), from the local map."""
-    return ModelCapabilities(
-        supports_tools=_map_status(model, "supports_function_calling"),
-        supports_parallel_flag=_map_status(model, "supports_parallel_function_calling"),
-        supports_structured_output=_map_status(model, "supports_response_schema"),
+def model_capabilities(provider: str, model: str, litellm_model: str) -> ModelCapabilities:
+    """``model``'s D4 status per capability (M07 D4, A1): its capability records
+    first, then LiteLLM's map. No network."""
+    return resolve_capabilities(
+        provider,
+        model,
+        model_info(litellm_model),
+        default_capability_registry(),
+        litellm_version=LITELLM_VERSION,
     )
 
 
-_STRUCTURED_SUPPORT: dict[ToolCapabilityStatus, StructuredSupport] = {
-    "verified": "supported",
-    "unsupported": "unsupported",
-    "unverified": "unknown",
-}
+def model_mode(litellm_model: str) -> str | None:
+    """What LiteLLM's map says the model is for (``chat``, ``embedding``...), or ``None``.
 
-
-def structured_output_support(model: str) -> StructuredSupport:
-    """From LiteLLM's local model map (``supports_response_schema``); no network.
-
-    ``unknown`` when the map does not know the model or says nothing about it.
-    The same reading as ``model_capabilities``, so the two cannot disagree.
-    """
-    return _STRUCTURED_SUPPORT[_map_status(model, "supports_response_schema")]
-
-
-def capability_status(model: str) -> CapabilityStatus:
-    """``verified`` if LiteLLM's local model map knows the model (D11).
-
-    A model missing from the map is ``unverified`` and still allowed. A model the
-    map says cannot stream is refused: streaming is required.
-    """
-    try:
-        info = litellm.get_model_info(model)
-    except Exception:
-        return "unverified"
-    if info.get("supports_native_streaming") is False:
-        raise AdapterError("the model does not support streaming", code="provider_bad_request")
-    return "verified"
+    Discovery hides a model whose mode is known and not a chat mode (M07 D6)."""
+    info = model_info(litellm_model)
+    mode = info.get("mode") if info is not None else None
+    return mode if isinstance(mode, str) else None
 
 
 def fits_context(model: str, request: LlmRequest) -> bool | None:

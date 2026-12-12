@@ -33,7 +33,6 @@ from app.config import DEFAULT_BASETEN_MODEL
 from app.llm.adapters import litellm_common
 from app.llm.adapters.baseten import BASETEN_API_BASE, BasetenAdapter
 from app.llm.adapters.litellm_common import (
-    capability_status,
     complete_structured,
     map_exception,
     stream_completion,
@@ -439,18 +438,25 @@ def test_an_http_date_in_the_past_means_no_wait_and_garbage_is_ignored() -> None
     assert _retry_after_header("soon", now) is None
 
 
-def test_capability_status() -> None:
+def test_capabilities_of_a_known_and_an_unknown_model() -> None:
+    """M07 A1 (was: ``verified`` when the map knows the model, M01 D11)."""
     adapter = OpenAIAdapter(key_provider=lambda: None)
-    assert adapter.capability_status("gpt-5.4-mini") == "verified"
-    assert adapter.capability_status("not-a-real-model-name") == "unverified"
+    known = adapter.model_capabilities("gpt-5.4-mini")
+    assert known.cost_known == "unverified"  # the map prices it
+    unknown = adapter.model_capabilities("not-a-real-model-name")
+    assert set(unknown.statuses().values()) == {"unknown"}
 
 
-def test_a_model_that_cannot_stream_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_model_the_map_says_cannot_stream_is_unknown_with_a_warning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """M07 A1 changes M01 D11: no longer refused; the map is not authoritative."""
     monkeypatch.setattr(
         litellm_common.litellm, "get_model_info", lambda model: {"supports_native_streaming": False}
     )
-    with pytest.raises(LlmError, match="streaming"):
-        capability_status("openai/x")
+    capabilities = litellm_common.model_capabilities("openai", "x", "openai/x")
+    assert capabilities.streaming == "unknown"
+    assert len(capabilities.warnings) == 1
 
 
 def _with_window(monkeypatch: pytest.MonkeyPatch, info: dict[str, Any] | Exception) -> None:
@@ -925,8 +931,9 @@ async def test_a_structured_call_maps_provider_errors(
 @pytest.mark.parametrize(
     ("info", "expected"),
     [
-        ({"supports_response_schema": True}, "supported"),
-        ({"supports_response_schema": False}, "unsupported"),
+        # M07 A1 (was supported / unsupported / unknown, M02 D9).
+        ({"supports_response_schema": True}, "unverified"),
+        ({"supports_response_schema": False}, "unknown"),
         ({}, "unknown"),
         (None, "unknown"),
     ],
@@ -945,12 +952,17 @@ def test_structured_output_support_comes_from_the_local_map(
         return info
 
     monkeypatch.setattr(litellm_common.litellm, "get_model_info", get_model_info)
-    assert provider.adapter().structured_output_support(provider.model) == expected
+    # A model without a capability record, so only the map speaks.
+    capabilities = litellm_common.model_capabilities(
+        provider.name, "model-without-records", provider.litellm_model
+    )
+    assert capabilities.structured_output == expected
 
 
 def test_the_default_models_support_structured_output_in_the_pinned_map() -> None:
-    assert OPENAI.adapter().structured_output_support(OPENAI.model) == "supported"
-    assert BASETEN.adapter().structured_output_support(BASETEN.model) == "supported"
+    """M07 A1 (was ``supported``): the map and the REA-77 records say yes, unverified."""
+    assert OPENAI.adapter().model_capabilities(OPENAI.model).structured_output == "unverified"
+    assert BASETEN.adapter().model_capabilities(BASETEN.model).structured_output == "unverified"
 
 
 async def test_loopback_structured_call_reads_the_provider_answer(provider: ProviderCase) -> None:

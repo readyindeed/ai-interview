@@ -104,9 +104,10 @@ async def test_status_reports_env_keys_and_the_capability_of_both_models() -> No
         status = _by_provider(await client.get("/api/settings/providers"))
     assert status["openai"]["key_source"] == "env"
     assert status["openai"]["key_configured"] is True
-    assert status["openai"]["capability_status"] == "verified"
+    # M07 A1 (was ``verified``): the worst status among the required capabilities.
+    assert status["openai"]["capability_status"] == "unverified"
     assert status["baseten"]["key_source"] == "env"
-    assert status["baseten"]["capability_status"] == "verified"  # REA-76
+    assert status["baseten"]["capability_status"] == "unverified"  # REA-76
     # REA-86: real mode needs a key before a session can start.
     assert status["openai"]["key_required"] is True
     assert status["baseten"]["key_required"] is True
@@ -273,7 +274,7 @@ async def test_put_and_get_make_no_outbound_connection(no_outbound: OutboundGuar
     async with serve(_app(_settings())) as client:  # the litellm adapter, not fake
         assert (await _put(client, PUT_KEY)).status_code == 204
         status = _by_provider(await client.get("/api/settings/providers"))
-    assert status["openai"]["capability_status"] == "verified"
+    assert status["openai"]["capability_status"] == "unverified"  # M07 A1 (was verified)
 
 
 # --- Sentinel: the key never comes back, in responses or logs --------------------------------

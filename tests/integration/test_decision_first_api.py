@@ -309,15 +309,11 @@ async def test_a_model_without_structured_output_fails_before_any_call(
     provider: str, sessionmaker: Maker, test_settings: Settings
 ) -> None:
     # Since REA-80 the decision is a decision step, which reads the model's
-    # capabilities (M05 D14); real adapters derive both from one map entry.
+    # capabilities (M05 D14). M07 A1: ``known_incompatible`` refuses (was
+    # ``unsupported`` from the map).
     unsupported = adapter(
         provider=provider,
-        structured_support="unsupported",
-        capabilities=ModelCapabilities(
-            supports_tools="verified",
-            supports_parallel_flag="verified",
-            supports_structured_output="unsupported",
-        ),
+        capabilities=ModelCapabilities(structured_output="known_incompatible"),
     )
     adapters = Adapters([unsupported])
     app = create_app(fake_mode(test_settings), gateway_factory=adapters)

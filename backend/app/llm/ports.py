@@ -17,7 +17,6 @@ from app.llm.contracts import (
     ModelWindow,
     StructuredOutput,
     StructuredResult,
-    StructuredSupport,
     TokenCount,
 )
 
@@ -75,14 +74,9 @@ class LlmAdapter(Protocol):
         ...
 
     def model_capabilities(self, model: str) -> ModelCapabilities:
-        """What ``model`` can do for a decision step, from a local table (M05 D14). No network."""
-        ...
-
-    def structured_output_support(self, model: str) -> StructuredSupport:
-        """Whether ``model`` can answer with a strict JSON schema, from a local table.
-
-        No network. ``unknown`` when the table does not know the model.
-        """
+        """``model``'s D4 status per capability (M07 D4, A1): the capability records,
+        then a local table such as LiteLLM's map. No network. The gateway checks
+        them before every call (``app.llm.capabilities.check_eligibility``)."""
         ...
 
     def fits_context(self, request: LlmRequest) -> bool | None:

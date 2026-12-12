@@ -421,10 +421,16 @@ async def test_a_row_carries_versions_identity_and_correlation(
         # M05 (REA-80): the decision is a decision step; a tool-less phase
         # offers no tools, and the checked capabilities are recorded.
         "tools_offered": 0,
+        # M07 A1 (approved for REA-77): one D4 status per capability.
         "capabilities": {
-            "supports_tools": "verified",
-            "supports_parallel_flag": "verified",
-            "supports_structured_output": "verified",
+            "structured_output": "verified",
+            "tool_calling": "verified",
+            "tools_with_structured_output": "verified",
+            "streaming": "verified",
+            "streaming_usage": "verified",
+            "cost_known": "verified",
+            "parallel_tool_calls": "verified",
+            "warnings": [],
         },
     }
     assert decision.ttft_ms is None, "nothing streams: there is no first token"

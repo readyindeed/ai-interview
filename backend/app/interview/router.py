@@ -42,14 +42,29 @@ import structlog
 from fastapi import APIRouter, Depends, FastAPI, Request
 from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StrictInt, StrictStr
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+)
 
 from app.api.errors import ErrorBody, error_response
 from app.interview import lifecycle, service
 from app.interview.domain.state import SessionStateView
 from app.interview.events import TurnEvent
+from app.interview.model_config import parse_model_config
 from app.interview.models import InterviewSession, Message, Turn
-from app.interview.service import BegunTurn, CanvasOutOfSync, ErrorCode, InterviewError
+from app.interview.service import (
+    BegunTurn,
+    CanvasOutOfSync,
+    ErrorCode,
+    InterviewError,
+    StoredDataError,
+)
 from app.interview.workflow import runner
 from app.llm.contracts import ModelConfig
 from app.observability.llm_calls import session_usage_totals
@@ -63,10 +78,25 @@ _STATUS: dict[ErrorCode, int] = {
     "provider_key_missing": 409,
     "model_not_configured": 409,
     "idempotency_conflict": 422,
+    # M07 A2 (REA-77): as on the report route.
+    "provider_not_supported": 422,
+    "model_not_discovered": 422,
+    "model_capability_missing": 422,
     # Everything else is 409: turn_in_progress, turn_already_completed,
     # turn_retry_required, turn_not_retryable, session_outdated,
     # session_paused, session_completed, state_conflict, canvas_out_of_sync.
 }
+
+
+class RequestedModelsBody(BaseModel):
+    """M07 D7: per-profile models; a missing one is the provider's default. The D1
+    ID rule is the service's, so its refusals keep their own codes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    fast: StrictStr | None = None
+    balanced: StrictStr | None = None
+    quality: StrictStr | None = None
 
 
 class CreateSessionBody(BaseModel):
@@ -74,6 +104,8 @@ class CreateSessionBody(BaseModel):
 
     scenario_id: StrictStr
     provider: Literal["openai", "baseten"]
+    # ``model_config`` is reserved on Pydantic models: read under its contract name.
+    models: RequestedModelsBody | None = Field(default=None, alias="model_config")
 
 
 class SessionOut(BaseModel):
@@ -84,6 +116,9 @@ class SessionOut(BaseModel):
     # ``model_config`` is reserved on Pydantic models, so the field is renamed
     # and serialised under its contract name.
     models: ModelConfig = Field(serialization_alias="model_config")
+    # M07 D5, D7 (REA-77): what the session runs on that is unverified or unknown,
+    # from the snapshot stored at creation; empty for a session from before it.
+    capability_warnings: list[str]
     status: str
     state_version: int
     created_at: datetime
@@ -92,13 +127,18 @@ class SessionOut(BaseModel):
         return self.model_dump(mode="json", by_alias=True)
 
     @classmethod
-    def from_row(cls, row: InterviewSession, models: ModelConfig) -> SessionOut:
+    def from_row(cls, row: InterviewSession) -> SessionOut:
+        try:
+            models, snapshot = parse_model_config(row.model_config)
+        except ValidationError:
+            raise StoredDataError("interview_sessions.model_config failed validation") from None
         return cls(
             id=row.id,
             scenario_id=row.scenario_id,
             scenario_version=row.scenario_version,
             provider=row.provider,
             models=models,
+            capability_warnings=snapshot.warnings if snapshot is not None else [],
             status=row.status,
             state_version=row.state_version,
             created_at=row.created_at,
@@ -166,10 +206,16 @@ async def create_session(body: CreateSessionBody, request: Request) -> JSONRespo
             credentials=state.credentials,
             scenario_id=body.scenario_id,
             provider=body.provider,
+            requested=(
+                service.RequestedModels(**body.models.model_dump())
+                if body.models is not None
+                else None
+            ),
+            is_discovered=state.discovery.is_discovered,
         )
     except InterviewError as exc:
         return _error(exc)
-    out = SessionOut.from_row(row, ModelConfig.model_validate(row.model_config))
+    out = SessionOut.from_row(row)
     return JSONResponse(out.to_json(), status_code=201)
 
 
@@ -183,7 +229,7 @@ async def get_session(session_id: uuid.UUID, request: Request) -> JSONResponse:
     totals = await session_usage_totals(sessionmaker, session_id)
     return JSONResponse(
         {
-            "session": SessionOut.from_row(view.session, view.model_config).to_json(),
+            "session": SessionOut.from_row(view.session).to_json(),
             "messages": [MessageOut.from_row(m).model_dump(mode="json") for m in view.messages],
             "turns": [TurnOut.from_row(t).model_dump(mode="json") for t in view.turns],
             # Sums of known values; ``incomplete`` when any call's usage or cost is unknown (D13).

@@ -40,7 +40,7 @@ provider sent, never parsed here). The gateway turns it into a
 ``DecisionStep``: either tool calls or a validated decision. A later step sends
 the calls and their results back as messages: an assistant ``ChatMessage``
 with ``tool_calls`` and one ``tool`` message per call. ``ModelCapabilities``
-says what the session's model can do, from a local table.
+says what the session's model can do (M07 D4: ``app.llm.capabilities``).
 
 **Debug traces (M03 D11, REA-46).** ``AttemptTrace`` is the one shape here that
 holds prompt and answer text. The gateway hands it only to an opt-in tracer
@@ -75,15 +75,24 @@ type Task = Literal[
 type Profile = Literal["fast", "balanced", "quality"]
 # ``tool_calls`` only for a decision step (REA-70); other calls map it to ``other``.
 type FinishReason = Literal["stop", "length", "content_filter", "tool_calls", "other"]
-# D11: ``verified`` when LiteLLM's local model map knows the model; checked locally, no network.
-type CapabilityStatus = Literal["verified", "unverified"]
-# M02 D9: whether a model can answer with a strict JSON schema, from a local table.
-# ``unknown`` is allowed with a logged warning; ``unsupported`` is refused before any call.
-type StructuredSupport = Literal["supported", "unsupported", "unknown"]
-# M05 D14: what a model can do, from LiteLLM's local map: ``verified`` (the map
-# says yes), ``unsupported`` (the map says no), ``unverified`` (the map says
-# nothing). Unknown is not incompatible (ARCHITECTURE §3).
-type ToolCapabilityStatus = Literal["verified", "unverified", "unsupported"]
+# M07 D4, A1: one status vocabulary for every capability.
+# ``verified``: a smoke run showed it (M07-T10 only), on the installed LiteLLM.
+# ``unverified``: some source says it works (LiteLLM's map, a recorded experiment).
+# ``known_incompatible``: a provider API says it is missing; the only status that refuses.
+# ``unknown``: no data, or only LiteLLM's map saying no. Never treated as incompatible.
+type CapabilityStatus = Literal["verified", "unverified", "known_incompatible", "unknown"]
+# D4, A1: ``parallel_tool_calls`` is optional (the flag is only sent when it is
+# ``verified`` or ``unverified``); ``streaming_usage`` and ``cost_known`` are
+# optional too: missing means usage or cost is recorded as unknown.
+type Capability = Literal[
+    "structured_output",
+    "tool_calling",
+    "tools_with_structured_output",
+    "streaming",
+    "streaming_usage",
+    "cost_known",
+    "parallel_tool_calls",
+]
 # M03 D9: who estimated input tokens. ``litellm_local`` is LiteLLM's local
 # ``token_counter``; ``fake`` is the fake adapter's heuristic (fake mode never
 # loads LiteLLM), so a fake estimate cannot pass for a real one.
@@ -150,11 +159,41 @@ class ToolDefinition(_Contract):
 
 
 class ModelCapabilities(_Contract):
-    """What a model can do for a decision step (M05 D14), from a local table."""
+    """What a model can do, one D4 status per capability (M07 D4, A1).
 
-    supports_tools: ToolCapabilityStatus
-    supports_parallel_flag: ToolCapabilityStatus
-    supports_structured_output: ToolCapabilityStatus
+    A capability nobody says anything about is ``unknown``. ``warnings`` are
+    fixed texts for the user: LiteLLM's map saying no, or a ``verified`` record
+    made on another LiteLLM version. No network went into any of it.
+    """
+
+    structured_output: CapabilityStatus = "unknown"
+    tool_calling: CapabilityStatus = "unknown"
+    tools_with_structured_output: CapabilityStatus = "unknown"
+    streaming: CapabilityStatus = "unknown"
+    streaming_usage: CapabilityStatus = "unknown"
+    cost_known: CapabilityStatus = "unknown"
+    parallel_tool_calls: CapabilityStatus = "unknown"
+    warnings: tuple[str, ...] = ()
+
+    def status(self, capability: Capability) -> CapabilityStatus:
+        status: CapabilityStatus = getattr(self, capability)
+        return status
+
+    def statuses(self) -> dict[Capability, CapabilityStatus]:
+        """Every capability's status, without the warnings."""
+        return {c: self.status(c) for c in CAPABILITY_NAMES}
+
+
+# The capabilities in D4 order (``parallel_tool_calls`` from A1).
+CAPABILITY_NAMES: tuple[Capability, ...] = (
+    "structured_output",
+    "tool_calling",
+    "tools_with_structured_output",
+    "streaming",
+    "streaming_usage",
+    "cost_known",
+    "parallel_tool_calls",
+)
 
 
 class PromptRef(_Contract):

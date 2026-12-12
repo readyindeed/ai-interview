@@ -35,7 +35,6 @@ from contextlib import aclosing
 from typing import Any
 
 from app.llm.adapters.litellm_common import (
-    capability_status,
     complete_decision_step,
     complete_structured,
     count_message_tokens,
@@ -44,11 +43,9 @@ from app.llm.adapters.litellm_common import (
     model_pricing,
     model_window,
     stream_completion,
-    structured_output_support,
 )
 from app.llm.contracts import (
     AdapterStreamEvent,
-    CapabilityStatus,
     ChatMessage,
     DecisionStepResult,
     LlmRequest,
@@ -57,7 +54,6 @@ from app.llm.contracts import (
     ModelWindow,
     StructuredOutput,
     StructuredResult,
-    StructuredSupport,
     Task,
     TokenCount,
 )
@@ -104,12 +100,6 @@ class BasetenAdapter:
             options["reasoning_effort"] = effort
         return options
 
-    def capability_status(self, model: str) -> CapabilityStatus:
-        return capability_status(self.litellm_model(model))
-
-    def structured_output_support(self, model: str) -> StructuredSupport:
-        return structured_output_support(self.litellm_model(model))
-
     async def complete_structured(
         self, request: LlmRequest, output: StructuredOutput
     ) -> StructuredResult:
@@ -126,7 +116,7 @@ class BasetenAdapter:
         )
 
     def model_capabilities(self, model: str) -> ModelCapabilities:
-        return model_capabilities(self.litellm_model(model))
+        return model_capabilities(BASETEN_PROVIDER, model, self.litellm_model(model))
 
     async def complete_decision_step(
         self, request: LlmRequest, output: StructuredOutput

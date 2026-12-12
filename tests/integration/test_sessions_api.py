@@ -18,6 +18,8 @@ SESSION_FIELDS = {
     "scenario_version",
     "provider",
     "model_config",
+    # M07 D7 (REA-77), additive: unverified or unknown capabilities of the session.
+    "capability_warnings",
     "status",
     "state_version",
     "created_at",

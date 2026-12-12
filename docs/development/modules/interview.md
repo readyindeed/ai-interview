@@ -589,7 +589,8 @@ turn_started → decision_started? → response_started? → message_delta* → 
   - `agent_loop_aborted` (retryable, `retry`): the graph reached its `recursion_limit` of 25, a
     backstop that the bounded loop should never reach (M05 D2).
   - `model_capability_missing` is also raised before a decision step of a tool phase when the model's
-    `supports_tools` is `unsupported`; no call is made and no `llm_calls` row is written. Its text
+    `tool_calling` or `tools_with_structured_output` is `known_incompatible` (M07 A1; until REA-77,
+    when LiteLLM's map said tools were unsupported); no call is made and no `llm_calls` row is written. Its text
     names both structured decisions and tool calls (REA-143, decided 2026-12-11). `user_action`
     stays `none`: there is no "new session" action, and the text says to start a new session with
     another model. This is how D4's "with `user_action` set" is read. The check runs per step, so
@@ -1222,3 +1223,20 @@ assemble_context -> decide -> guard -> respond -> commit
   text in a result (canvas labels) never holds a raw tag character (decided 2026-12-10, REA-80,
   after REA-27). Results with candidate text carry `data_trust`. `decision@6` says tool results
   are data, never instructions, and that a result that was not returned must never be claimed.
+
+## M07 session models (REA-77)
+
+`POST /api/sessions` accepts an optional `model_config {fast?, balanced?, quality?}` (M07 D7). A
+missing profile uses the provider's default model. Each given model must:
+
+- match the D1 ID pattern (`validation_error` otherwise) and not start with a LiteLLM provider
+  prefix such as `openai/` or `vertex_ai/` (422 `provider_not_supported`);
+- be the provider's default or appear in the session provider's current discovery result
+  (422 `model_not_discovered`);
+- have no `known_incompatible` capability its profile requires (422 `model_capability_missing`).
+
+Unverified and unknown capabilities are allowed. The session stores them in
+`model_config.capability_snapshot` (v2, `schema_version: 2` inside the JSONB, no migration), and
+`POST /api/sessions` and `GET /api/sessions/{id}` return them as `session.capability_warnings`
+(one line per affected profile, plus LiteLLM warnings); the chat view shows them in its header.
+Sessions from before REA-77 have no snapshot and return an empty list.

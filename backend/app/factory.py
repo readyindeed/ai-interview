@@ -10,6 +10,7 @@ from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
+import httpx
 import structlog
 from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -23,7 +24,14 @@ from app.content.loader import CONTENT_DIR, ScenarioContentError, load_catalog
 from app.content.prompts import PROMPTS_DIR, PromptManifestError, default_registry, load_registry
 from app.interview import router as interview_router
 from app.interview.service import sweep_running_turns
+from app.llm.capabilities import (
+    CAPABILITIES_DIR,
+    CapabilityFileError,
+    default_capability_registry,
+    load_capability_registry,
+)
 from app.llm.contracts import ModelConfig
+from app.llm.discovery import ModelDiscoveryService
 from app.llm.gateway import (
     AttemptRecorder,
     AttemptTracer,
@@ -168,6 +176,15 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     app.state.prompts = prompts
     logger.info("prompts_loaded", versions=prompts.versions())
 
+    # Capability records (M07 D4): an invalid file stops startup, before any call
+    # reads them. The calls read the app's own files (``default_capability_registry``).
+    try:
+        await asyncio.to_thread(load_capability_registry, app.state.capabilities_dir)
+        await asyncio.to_thread(default_capability_registry)
+    except CapabilityFileError as exc:
+        logger.error("capability_records_invalid", error=str(exc))
+        raise
+
     # REA-86: a fake script (fake mode only, checked by Settings) is loaded here,
     # so a broken fixture stops startup instead of failing the first turn.
     if settings.fake_script is not None:
@@ -262,6 +279,8 @@ def create_app(
     content_dir: Path = CONTENT_DIR,
     gateway_factory: GatewayFactory | None = None,
     prompts_dir: Path = PROMPTS_DIR,
+    capabilities_dir: Path = CAPABILITIES_DIR,
+    discovery_transport: httpx.AsyncBaseTransport | None = None,
 ) -> FastAPI:
     """Builds the app. Without ``readiness_check``, the lifespan installs the
     database check; tests pass their own to stay independent of PostgreSQL.
@@ -270,7 +289,9 @@ def create_app(
     (``create_gateway``); tests pass one that plays scripted fake streams.
     ``prompts_dir`` is the prompt root the lifespan validates; the calls always
     render from the app's own root (``app.content.prompts.default_registry``),
-    so tests use it only to prove that an invalid root stops startup."""
+    so tests use it only to prove that an invalid root stops startup.
+    ``capabilities_dir`` is the same for the capability records (M07 D4).
+    ``discovery_transport`` replaces the network for model discovery in tests."""
     configure_logging(settings)
     # Before anything can log: the database URL, its password and the env keys
     # are scrubbed from every log line from here on (REA-108).
@@ -288,9 +309,15 @@ def create_app(
     app.state.readiness_check = readiness_check
     app.state.content_dir = content_dir
     app.state.prompts_dir = prompts_dir
+    app.state.capabilities_dir = capabilities_dir
     # UI keys live here, in this app instance's memory only (M01-T03).
     app.state.credentials = CredentialStore(
         {"openai": settings.openai_api_key, "baseten": settings.baseten_api_key}
+    )
+
+    # M07 D6: the in-memory model lists, per provider; gone at restart.
+    app.state.discovery = ModelDiscoveryService(
+        settings, app.state.credentials, transport=discovery_transport
     )
 
     # M03 D11: off at every start, never persisted; turns read it once each.
