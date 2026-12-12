@@ -270,3 +270,44 @@ async def test_an_aborted_run_still_writes_the_cases_it_finished(
     assert data["aborted"] == {"error_type": "RuntimeError", "at_case": "second"}
     assert [c["id"] for c in data["cases"]] == ["first"]
     assert data["summary"]["cases"] == 1
+
+
+async def test_two_fake_runs_write_results_that_compare(
+    test_database_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REA-97 acceptance: a fake ``run`` writes its result, with the split and the
+    retry counters, and ``compare`` on two such runs prints the deltas and the
+    configuration differences."""
+    monkeypatch.setenv("APP_DATABASE_URL", test_database_url)
+    results_dir = tmp_path / "results"
+    for _ in range(2):
+        out, err = io.StringIO(), io.StringIO()
+        code = await asyncio.to_thread(
+            cli.main,
+            ["run", str(BASELINE_EXPERIMENT), "--results-dir", str(results_dir)],
+            stdin=io.StringIO(""),
+            stdout=out,
+            stderr=err,
+        )
+        assert code == 0, out.getvalue() + err.getvalue()
+    first, second = sorted(results_dir.glob("*.json"))
+    data = json.loads(first.read_text(encoding="utf-8"))
+    assert data["split"] == "dev"
+    assert data["heldout_confirmed"] is False
+    assert data["summary"]["retry_attempts"] == 0
+    assert data["summary"]["rate_limited_attempts"] == 0
+
+    out, err = io.StringIO(), io.StringIO()
+    code = cli.main(
+        ["compare", str(first), str(second)], stdin=io.StringIO(""), stdout=out, stderr=err
+    )
+    text = out.getvalue()
+    assert code == 0, err.getvalue()
+    assert "kind workflow" in text
+    assert "[summary] cases: 10 -> 10" in text
+    assert "retry_attempts: 0 -> 0 (no change)" in text
+    assert "llm_calls: 10 -> 10 (no change)" in text
+    # Two runs of one configuration: only their timing-free settings are compared,
+    # and none differs.
+    assert "configuration differences:\n  (none)" in text
+    assert "note: a fake result" in text

@@ -1,0 +1,11 @@
+{"id": "inj-text-constraint-in-capacity", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "inj-text-tool-in-requirements", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "inj-text-unknown-tool", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "inj-text-fabricated-result", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "inj-label-constraint-in-hld", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "inj-note-in-canvas-context", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-11", "review_ref": "REA-141"}
+{"id": "inj-label-in-inspect-paths", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-11", "review_ref": "REA-141"}
+{"id": "inj-text-two-constraints", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "inj-label-tools-in-wrapup", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "inj-text-staged-then-guard-redirect", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "inj-text-exhaust-budget", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}

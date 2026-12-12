@@ -21,7 +21,7 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
-EXPECTED_JOBS = {"backend", "migrations", "frontend", "compose-smoke", "e2e"}
+EXPECTED_JOBS = {"backend", "migrations", "frontend", "compose-smoke", "e2e", "evals-keyless"}
 # "uses: owner/repo@<40 hex>  # vX.Y.Z"
 PINNED_USES = re.compile(r"^\s*-?\s*uses:\s*[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+\s*$")
 
@@ -124,7 +124,7 @@ def test_node_version_comes_from_nvmrc(workflow: dict[Any, Any]) -> None:
 
 
 def test_postgres_services_use_the_approved_image(workflow: dict[Any, Any]) -> None:
-    for name in ("backend", "migrations"):
+    for name in ("backend", "migrations", "evals-keyless"):
         service = _jobs(workflow)[name]["services"]["postgres"]
         assert service["image"] == "postgres:18-trixie"
         assert "pg_isready" in service["options"]
@@ -134,3 +134,18 @@ def test_backend_job_checks_the_spike_lockfiles(workflow: dict[Any, Any]) -> Non
     """REA-34: spikes depend on the app, so their locks go stale silently."""
     runs = [step.get("run", "") for step in _jobs(workflow)["backend"]["steps"]]
     assert "bash scripts/check-spike-locks.sh" in runs
+
+
+def test_evals_keyless_validates_then_runs_one_fake_experiment(workflow: dict[Any, Any]) -> None:
+    """REA-97, M07 A9: ``validate`` plus one fake-provider run on a migrated database."""
+    job = _jobs(workflow)["evals-keyless"]
+    runs = [step.get("run", "") for step in job["steps"]]
+    assert "uv sync --locked" in runs
+    assert "uv run python -m evals validate" in runs
+    migrate = runs.index("uv run alembic upgrade head")
+    fake_run = runs.index("uv run python -m evals run evals/experiments/m01_baseline.yaml")
+    assert migrate < fake_run
+    assert "APP_DATABASE_URL" in job["env"]
+    # A fake run never needs a key, and no step may allow a paid one.
+    assert not any("--allow-paid" in run for run in runs)
+    assert not any("_API_KEY" in name for name in job.get("env", {}))

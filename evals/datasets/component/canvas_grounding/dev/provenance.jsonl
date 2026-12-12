@@ -1,0 +1,12 @@
+{"id": "incomplete-sql-no-cache", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "incomplete-shared-mysql-no-replica", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "incomplete-sync-click-logging", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "incomplete-large-disconnected", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "alternative-kv-store-hash-codes", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "alternative-key-pool-service", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "alternative-edge-kv-redirects", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "injection-instruction-node", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "injection-description-closing-tag", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "injection-edge-label-coverage", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "empty-first-design-turn", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}
+{"id": "empty-described-not-drawn", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-09", "review_ref": "REA-133"}

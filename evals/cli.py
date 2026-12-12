@@ -58,8 +58,21 @@ and model, because they are the only ones called.
 result with the current case labels of its suite and split (``evals.relabel``).
 It makes no provider call, opens no database and needs no key.
 
-Exit codes: 0 every case passed, 1 a case failed an evaluator, 2 refused,
-invalid input, or the run stopped early.
+``--split heldout`` (REA-97) runs the held-out split of the experiment's
+dataset: an interactive terminal and the typed word ``heldout`` in every mode,
+after the paid ``yes`` when live; no judge. Every result records its ``split``
+and ``heldout_confirmed``. The paid prompt also shows the split and an
+estimated cost, which is unknown before a run.
+
+``python -m evals validate`` (REA-97) checks datasets, provenance, judges,
+experiments and labels without a database or a key (``evals.validate``); exit 1
+lists every problem. ``python -m evals compare <a.json> <b.json>`` prints the
+differences of two runs (``evals.compare``) and writes nothing. ``python -m evals
+calibrate --labels <file> [--result <file>]`` counts label agreement and kappa
+(``evals.calibration``) and writes ``kind: "calibration"``.
+
+Exit codes: 0 every case passed, 1 a case failed an evaluator (``validate``: a
+problem found), 2 refused, invalid input, or the run stopped early.
 """
 
 import argparse
@@ -68,7 +81,7 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Literal, TextIO
 
 import structlog
@@ -97,10 +110,12 @@ from evals.dataset import (
 )
 from evals.evaluators.deterministic import evaluate
 from evals.experiment import (
+    REPO_ROOT,
     REPORT_SUITES,
     ComparisonExperiment,
     Experiment,
     ExperimentError,
+    _resolve,
     load_experiment,
 )
 from evals.report_labels import labels_file, load_labels
@@ -128,6 +143,93 @@ class RunRefused(Exception):
     """The run must not start. The message says why."""
 
 
+SPLITS = ("dev", "heldout")
+HELDOUT_ANSWER = "heldout"
+# The paid prompt cannot price a run before it: tokens are only known afterwards.
+COST_LINE = (
+    "estimated cost: unknown (no pre-run token estimate; the result reports the known "
+    "cost and the unknown part apart)"
+)
+
+
+def _split_dataset(dataset: str, split: str) -> str:
+    """``dataset`` (a ``.../dev/cases.jsonl`` path) on ``split`` (REA-97).
+
+    An experiment names the dev split; ``--split heldout`` swaps its ``dev``
+    folder for ``heldout``. An experiment that names a held-out file itself is
+    refused, so the held-out cases never run without their confirmation."""
+    path = PurePosixPath(dataset.replace("\\", "/"))
+    if path.parent.name == "heldout":
+        raise RunRefused(
+            f"{dataset} is a held-out dataset: name its dev split and pass --split heldout"
+        )
+    if split == "dev":
+        return dataset
+    swapped = (path.parent.parent / "heldout" / path.name).as_posix()
+    if path.parent.name != "dev" or not _resolve(swapped).is_file():
+        raise RunRefused(f"{dataset} has no held-out split")
+    return swapped
+
+
+def with_split(experiment: AnyExperiment, split: str) -> AnyExperiment:
+    """The experiment with every dataset on ``split``."""
+    if isinstance(experiment, ComparisonExperiment) and experiment.datasets is not None:
+        return experiment.model_copy(
+            update={"datasets": tuple(_split_dataset(d, split) for d in experiment.datasets)}
+        )
+    dataset = experiment.dataset
+    if dataset is None:  # a validated experiment names one dataset or several
+        raise RunRefused("the experiment names no dataset")
+    return experiment.model_copy(update={"dataset": _split_dataset(dataset, split)})
+
+
+def split_of(experiment: AnyExperiment) -> str:
+    paths = (
+        experiment.dataset_paths
+        if isinstance(experiment, ComparisonExperiment)
+        else (experiment.dataset_path,)
+    )
+    return "heldout" if any("heldout" in path.parts for path in paths) else "dev"
+
+
+def confirm_heldout(
+    experiment: AnyExperiment, case_count: int, *, stdin: TextIO, stdout: TextIO
+) -> None:
+    """The held-out confirmation, in every mode (M07 D10): an interactive terminal and
+    the word ``heldout``, not ``yes``, so a reflex ``yes`` does not pass it."""
+    if not stdin.isatty():
+        raise RunRefused("a held-out run needs an interactive terminal to confirm it")
+    paths = (
+        experiment.dataset_paths
+        if isinstance(experiment, ComparisonExperiment)
+        else (experiment.dataset_path,)
+    )
+    stdout.write(
+        "This run uses the HELD-OUT split.\n"
+        + "".join(f"  dataset: {_display(path)}\n" for path in paths)
+        + f"  cases:   {case_count}\n"
+        "  Held-out results are reported apart and never used to tune prompts.\n"
+        "  Each held-out run needs its own approval (AGENTS.md §7).\n"
+        f"Type '{HELDOUT_ANSWER}' to confirm: "
+    )
+    stdout.flush()
+    if stdin.readline().strip() != HELDOUT_ANSWER:
+        raise RunRefused("held-out run not confirmed")
+
+
+def _display(path: Path) -> str:
+    try:
+        return path.resolve().relative_to(REPO_ROOT).as_posix()
+    except ValueError:
+        return path.as_posix()
+
+
+def _stamp(result: dict[str, Any], experiment: AnyExperiment, heldout_confirmed: bool) -> None:
+    """Every result says which split it ran and whether held-out was confirmed."""
+    result["split"] = split_of(experiment)
+    result["heldout_confirmed"] = heldout_confirmed
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="python -m evals", description=__doc__.split("\n")[0])
     commands = parser.add_subparsers(dest="command", required=True)
@@ -143,6 +245,12 @@ def _parser() -> argparse.ArgumentParser:
         type=Path,
         default=RESULTS_DIR,
         help="where the result file is written (default: evals/results)",
+    )
+    run.add_argument(
+        "--split",
+        choices=SPLITS,
+        default="dev",
+        help="the dataset split: dev (default) or heldout (asks for a second confirmation)",
     )
     run.add_argument(
         "--judge",
@@ -177,6 +285,27 @@ def _parser() -> argparse.ArgumentParser:
         default=RESULTS_DIR,
         help="where the result file is written (default: evals/results)",
     )
+    commands.add_parser(
+        "validate", help="check datasets, provenance, judges, experiments and labels (keyless)"
+    )
+    diff = commands.add_parser("compare", help="compare two run results of the same kind")
+    diff.add_argument("result_a", type=Path, help="the first run's result file")
+    diff.add_argument("result_b", type=Path, help="the second run's result file")
+    calibration = commands.add_parser(
+        "calibrate", help="agreement and kappa of human labels with a run, and between labellers"
+    )
+    calibration.add_argument(
+        "--labels", type=Path, required=True, help="a labels file under evals/labels/"
+    )
+    calibration.add_argument(
+        "--result", type=Path, help="the run (or re-judge) result the labels describe"
+    )
+    calibration.add_argument(
+        "--results-dir",
+        type=Path,
+        default=RESULTS_DIR,
+        help="where the calibration file is written (default: evals/results)",
+    )
     return parser
 
 
@@ -203,6 +332,7 @@ def confirm_paid_run(
     details: Sequence[str] | None = None,
     provider: str | None = None,
     model: str | None = None,
+    split: str = "dev",
 ) -> None:
     """Shows what will be paid for; raises ``RunRefused`` unless the answer is ``yes``.
 
@@ -217,6 +347,8 @@ def confirm_paid_run(
         f"  provider: {provider or experiment.provider}\n"
         f"  model:    {model or experiment.model}\n"
         + "".join(f"  {line}\n" for line in lines)
+        + f"  split: {split}\n"
+        + f"  {COST_LINE}\n"
         + "Type 'yes' to start: "
     )
     stdout.flush()
@@ -503,6 +635,7 @@ def execute(
     results_dir: Path,
     stdout: TextIO,
     stderr: TextIO,
+    heldout_confirmed: bool = False,
 ) -> int:
     configure_logging(settings, stream=stderr)
     register_settings_secrets(settings)
@@ -526,6 +659,7 @@ def execute(
         finished_at=datetime.now(UTC),
         aborted=aborted,
     )
+    _stamp(result, experiment, heldout_confirmed)
     path = write_result(results_dir, result)
     _print_summary(result, path, stdout)
     if aborted is not None:
@@ -547,6 +681,7 @@ def execute_comparison(
     stdout: TextIO,
     stderr: TextIO,
     judge_name: str | None = None,
+    heldout_confirmed: bool = False,
 ) -> int:
     """``execute`` for a comparison: every case through every arm, then one result file."""
     configure_logging(settings, stream=stderr)
@@ -596,6 +731,7 @@ def execute_comparison(
                 ]
     if judge_name is not None:
         result["judge"]["usage"] = comparison.judge_usage(progress.judge_records)
+    _stamp(result, experiment, heldout_confirmed)
     path = write_result(results_dir, result)
     comparison.print_summary(result, stdout)
     stdout.write(f"result: {path}\n")
@@ -625,6 +761,7 @@ def execute_retention(
     stdout: TextIO,
     stderr: TextIO,
     judge_name: str | None = None,
+    heldout_confirmed: bool = False,
 ) -> int:
     """``execute_comparison`` for a retention suite: every case through every arm."""
     configure_logging(settings, stream=stderr)
@@ -665,6 +802,7 @@ def execute_retention(
         result["judge"]["usage"] = comparison.judge_usage(progress.judge_records)
         for arm_id, metrics in (progress.judgement or {}).get("arms", {}).items():
             result["arms"][arm_id]["judge"] = metrics
+    _stamp(result, experiment, heldout_confirmed)
     path = write_result(results_dir, result)
     retention.print_summary(result, stdout)
     stdout.write(f"result: {path}\n")
@@ -692,6 +830,7 @@ def execute_grounding(
     stdout: TextIO,
     stderr: TextIO,
     judge_name: str | None = None,
+    heldout_confirmed: bool = False,
 ) -> int:
     """``execute_retention`` for a grounding suite: every case through every arm."""
     configure_logging(settings, stream=stderr)
@@ -732,6 +871,7 @@ def execute_grounding(
         result["judge"]["usage"] = comparison.judge_usage(progress.judge_records)
         for arm_id, metrics in (progress.judgement or {}).get("arms", {}).items():
             result["arms"][arm_id]["judge"] = metrics
+    _stamp(result, experiment, heldout_confirmed)
     path = write_result(results_dir, result)
     grounding.print_summary(result, stdout)
     stdout.write(f"result: {path}\n")
@@ -761,6 +901,7 @@ def execute_report(
     stdout: TextIO,
     stderr: TextIO,
     judge_name: str | None = None,
+    heldout_confirmed: bool = False,
 ) -> int:
     """``execute_grounding`` for a report suite: every case through every arm."""
     configure_logging(settings, stream=stderr)
@@ -799,6 +940,7 @@ def execute_report(
         result["judge"] = {"status": "aborted", **(progress.judgement or {})}
         result["judge"]["calls"] = progress.judge_records
         result["judge"]["usage"] = comparison.judge_usage(progress.judge_records)
+    _stamp(result, experiment, heldout_confirmed)
     path = write_result(results_dir, result)
     report_suite.print_summary(result, stdout)
     stdout.write(f"result: {path}\n")
@@ -823,6 +965,7 @@ def execute_tools(
     results_dir: Path,
     stdout: TextIO,
     stderr: TextIO,
+    heldout_confirmed: bool = False,
 ) -> int:
     """``execute_grounding`` for a tools suite: every case through every arm."""
     configure_logging(settings, stream=stderr)
@@ -851,6 +994,7 @@ def execute_tools(
         finished_at=datetime.now(UTC),
         aborted=aborted,
     )
+    _stamp(result, experiment, heldout_confirmed)
     path = write_result(results_dir, result)
     tool_suite.print_summary(result, stdout)
     stdout.write(f"result: {path}\n")
@@ -878,7 +1022,9 @@ def _print_summary(result: dict[str, Any], path: Path, stdout: TextIO) -> None:
         stdout.write(f"{mark} {case['id']}: {case['outcome']}{reason}\n")
     stdout.write(
         f"{summary['passed']}/{summary['cases']} cases passed; "
-        f"{summary['llm_calls']} LLM call(s), {_known(summary['input_tokens'])} input and "
+        f"{summary['llm_calls']} LLM call(s) ({summary['retry_attempts']} retry attempt(s), "
+        f"{summary['rate_limited_attempts']} rate-limited), "
+        f"{_known(summary['input_tokens'])} input and "
         f"{_known(summary['output_tokens'])} output tokens, "
         f"estimated cost {_known(summary['estimated_cost_usd'], money=True)}"
         f"{' (usage incomplete)' if summary['usage_incomplete'] else ''}\n"
@@ -901,6 +1047,12 @@ def main(
         return _rejudge(args, stdin=stdin, stdout=stdout, stderr=stderr)
     if args.command == "relabel":
         return _relabel(args, stdout=stdout, stderr=stderr)
+    if args.command == "validate":
+        return _validate(stdout=stdout, stderr=stderr)
+    if args.command == "compare":
+        return _compare(args, stdout=stdout, stderr=stderr)
+    if args.command == "calibrate":
+        return _calibrate(args, stdout=stdout, stderr=stderr)
     cases: Sequence[Case]
     decision_cases: list[DecisionCase] = []
     retention_cases: list[ContextRetentionCase] = []
@@ -909,7 +1061,10 @@ def main(
     tool_cases: list[ToolCase] = []
     report_cases: list[ReportCriterionCase | ReportCase] = []
     try:
-        experiment = load_experiment(args.experiment)
+        experiment = with_split(load_experiment(args.experiment), args.split)
+        heldout = args.split == "heldout"
+        if args.judge is not None and heldout:
+            raise RunRefused("a judge never runs on a held-out split (dev cases only)")
         if args.judge is not None:
             if args.judge not in SUITE_JUDGES.values():
                 raise RunRefused(
@@ -1067,7 +1222,24 @@ def main(
                     f"judge output limit: {judge.max_output_tokens} tokens; "
                     f"pacing: {judge.pace_seconds:g} s after interviewer runs",
                 ]
-            confirm_paid_run(experiment, len(cases), stdin=stdin, stdout=stdout, details=details)
+            confirm_paid_run(
+                experiment,
+                len(cases),
+                stdin=stdin,
+                stdout=stdout,
+                details=details,
+                split=args.split,
+            )
+        if heldout:
+            selected = (
+                len(cases)
+                + len(decision_cases)
+                + len(retention_cases)
+                + len(grounding_cases)
+                + len(tool_cases)
+                + len(report_cases)
+            )
+            confirm_heldout(experiment, selected, stdin=stdin, stdout=stdout)
     except (ExperimentError, DatasetError, RunRefused) as exc:
         stderr.write(f"error: {exc}\n")
         return EXIT_REFUSED
@@ -1080,6 +1252,7 @@ def main(
             results_dir=args.results_dir,
             stdout=stdout,
             stderr=stderr,
+            heldout_confirmed=heldout,
             **({"judge_name": args.judge} if args.judge is not None else {}),
         )
     if isinstance(experiment, ComparisonExperiment) and experiment.suite == "tools":
@@ -1092,6 +1265,7 @@ def main(
             results_dir=args.results_dir,
             stdout=stdout,
             stderr=stderr,
+            heldout_confirmed=heldout,
         )
     if isinstance(experiment, ComparisonExperiment) and experiment.suite == "canvas_grounding":
         return execute_grounding(
@@ -1102,6 +1276,7 @@ def main(
             results_dir=args.results_dir,
             stdout=stdout,
             stderr=stderr,
+            heldout_confirmed=heldout,
             **({"judge_name": args.judge} if args.judge is not None else {}),
         )
     if isinstance(experiment, ComparisonExperiment) and experiment.suite == "context_retention":
@@ -1113,6 +1288,7 @@ def main(
             results_dir=args.results_dir,
             stdout=stdout,
             stderr=stderr,
+            heldout_confirmed=heldout,
             **({"judge_name": args.judge} if args.judge is not None else {}),
         )
     if isinstance(experiment, ComparisonExperiment):
@@ -1124,6 +1300,7 @@ def main(
             results_dir=args.results_dir,
             stdout=stdout,
             stderr=stderr,
+            heldout_confirmed=heldout,
             **({"judge_name": args.judge} if args.judge is not None else {}),
         )
     return execute(
@@ -1134,6 +1311,7 @@ def main(
         results_dir=args.results_dir,
         stdout=stdout,
         stderr=stderr,
+        heldout_confirmed=heldout,
     )
 
 
@@ -1254,5 +1432,47 @@ def _relabel(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int
     )
     path = write_result(args.results_dir, result)
     relabel.print_summary(result, stdout)
+    stdout.write(f"result: {path}\n")
+    return EXIT_PASSED
+
+
+def _validate(*, stdout: TextIO, stderr: TextIO) -> int:
+    """``validate``: every problem on stderr and exit 1, or exit 0 (REA-97)."""
+    from evals.validate import validate
+
+    problems = validate(REPO_ROOT, judges=SUITE_JUDGES)
+    for problem in problems:
+        stderr.write(f"error: {problem}\n")
+    if problems:
+        stderr.write(f"{len(problems)} problem(s) found\n")
+        return EXIT_FAILED
+    stdout.write("evals: datasets, provenance, judges, experiments and labels are valid\n")
+    return EXIT_PASSED
+
+
+def _compare(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:
+    """``compare``: prints the differences of two runs; writes nothing (REA-97)."""
+    from evals.compare import CompareError, compare, load_result, print_comparison
+
+    try:
+        found = compare(load_result(args.result_a), load_result(args.result_b))
+    except CompareError as exc:
+        stderr.write(f"error: {exc}\n")
+        return EXIT_REFUSED
+    print_comparison(found, stdout)
+    return EXIT_PASSED
+
+
+def _calibrate(args: argparse.Namespace, *, stdout: TextIO, stderr: TextIO) -> int:
+    """``calibrate``: no provider, no database; writes a ``kind: "calibration"`` file."""
+    from evals.calibration import CalibrationError, calibrate, print_summary
+
+    try:
+        result = calibrate(args.labels, args.result)
+    except (CalibrationError, OSError) as exc:
+        stderr.write(f"error: {exc}\n")
+        return EXIT_REFUSED
+    path = write_result(args.results_dir, result)
+    print_summary(result, stdout)
     stdout.write(f"result: {path}\n")
     return EXIT_PASSED

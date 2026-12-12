@@ -1,0 +1,10 @@
+{"id": "arg-cap-exact-numbers", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-cap-derived-write-rate", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-cap-retention-in-years", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-cap-peak-ratio", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-cap-replication-in-words", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-dd-kilobyte-response", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-hld-path-node-ids", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-hld-dependencies-node-id", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-dd-available-constraint", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}
+{"id": "arg-dd-path-to-replica", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-10", "review_ref": "REA-92"}

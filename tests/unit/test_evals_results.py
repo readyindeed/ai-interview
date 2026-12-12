@@ -75,6 +75,38 @@ def test_no_known_cost_at_all_is_unknown_everywhere() -> None:
     assert summary["usage_incomplete"] is True
 
 
+def test_retries_are_counted_as_in_every_other_result() -> None:
+    """REA-119 (via REA-97): the workflow result has the comparison suites' counters.
+
+    Case 1: one call, rate-limited once, then succeeded (attempts 1 and 2).
+    Case 2: one call that needed three attempts. Case 3: one clean attempt.
+    """
+    limited = _call(status="failed", error_code="provider_rate_limited", input_tokens=None)
+    summary = _summary(
+        [
+            _run(limited, _call(attempt=2)),
+            _run(
+                _call(status="failed", error_code="provider_timeout"),
+                _call(attempt=2),
+                _call(attempt=3),
+            ),
+            _run(_call()),
+        ],
+        3,
+    )
+    assert summary["llm_calls"] == 6
+    assert summary["retry_attempts"] == 3
+    assert summary["retried_calls"] == 2
+    assert summary["rate_limited_attempts"] == 1
+
+
+def test_no_retries_is_a_known_zero() -> None:
+    summary = _summary([_run(_call())], 1)
+    assert summary["retry_attempts"] == 0
+    assert summary["retried_calls"] == 0
+    assert summary["rate_limited_attempts"] == 0
+
+
 def test_no_calls_means_no_totals() -> None:
     summary = _summary([_run()], 0)
     assert summary["llm_calls"] == 0

@@ -174,6 +174,10 @@ Backend commands, run from the repository root:
 | Live eval run (PAID: needs approval, `--allow-paid`, a key and an interactive `yes`) | `APP_DATABASE_URL=<url> uv run python -m evals run evals/experiments/m01_baseline_baseten_live.yaml --allow-paid` |
 | Re-judge the stored decisions of a canvas grounding run, no interviewer calls (PAID for a live experiment, same gate) | `APP_DATABASE_URL=<url> uv run python -m evals rejudge evals/experiments/m04_canvas_grounding.yaml evals/results/<run>.json --judge canvas_grounding@3` |
 | Compare a stored report run with the current human labels (no provider call, no database, no key) | `uv run python -m evals relabel evals/results/<run>.json` |
+| Check datasets, provenance, judges, experiments and labels (keyless, no database; CI `evals-keyless`) | `uv run python -m evals validate` |
+| Compare two stored runs of the same kind: metric and retry deltas, configuration differences (writes nothing) | `uv run python -m evals compare evals/results/<a>.json evals/results/<b>.json` |
+| Label agreement and kappa against a run, or between labellers (no provider call, no database, no key) | `uv run python -m evals calibrate --labels evals/labels/<format>/<file>.jsonl [--result evals/results/<run>.json]` |
+| Run the held-out split (needs approval and the typed `heldout` confirmation; PAID gate too when live) | `APP_DATABASE_URL=<url> uv run python -m evals run <experiment.yaml> --split heldout` |
 
 Frontend commands, run from `frontend/`:
 

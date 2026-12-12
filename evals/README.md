@@ -13,7 +13,13 @@ uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml         #
 uv run python -m evals run evals/experiments/m05_tools.yaml                    # M05 tool use
 uv run python -m evals rejudge evals/experiments/m04_canvas_grounding.yaml evals/results/<run>.json --judge canvas_grounding@3
 uv run python -m evals relabel evals/results/<report run>.json                 # report labels, no calls
+uv run python -m evals validate                                                # keyless data checks (CI)
+uv run python -m evals compare evals/results/<run a>.json evals/results/<run b>.json
+uv run python -m evals calibrate --labels evals/labels/<format>/<file>.jsonl [--result evals/results/<run>.json]
+uv run python -m evals run <experiment.yaml> --split heldout                  # held-out: approval + confirmation
 ```
+
+`validate`, `compare` and `calibrate` open no database, call no provider and need no key.
 
 Each case runs as a real interview session in the database named by `APP_DATABASE_URL`, and the runner leaves
 those sessions there. Use the disposable test database, not the one you use for real interviews.
@@ -55,6 +61,10 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `report.py`, `report_labels.py` | Runs a `suite: report_criterion` or `suite: report` comparison and writes its result; label loading and agreement (REA-79) |
 | `rejudge.py` | Judges the stored decisions of a grounding run again, without interviewer calls, and writes its own result (REA-136) |
 | `relabel.py` | Compares a stored report result with the current case labels, with no provider call and no database, and writes its own result (REA-148) |
+| `datasets/**/provenance.jsonl` | Beside every `cases.jsonl`: one line per case with `origin`, `reviewed_by`, `reviewed_at` and `review_ref` (REA-97, `evals/provenance.py`); see Provenance below |
+| `validate.py` | `python -m evals validate`: the keyless checks CI runs (REA-97) |
+| `compare.py` | `python -m evals compare`: two runs of one kind, side by side (REA-97) |
+| `calibration.py` | `python -m evals calibrate`: labels against a run or between labellers, with kappa (REA-97) |
 | `labels/` | Human labels for judge calibration; the format is in `labels/README.md` |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |
 
@@ -245,13 +255,95 @@ A live provider may rate-limit a run: in the first Baseten comparisons, most cas
 
 A rate-limited attempt reports no usage, so the arm's cost stays incomplete; it is never counted as 0.
 
+The M01 workflow result has the same three counters in its `summary` since REA-97. A workflow
+experiment has no pacing.
+
+## Provenance and `validate` (REA-97, M07 D10, A8)
+
+Each split folder has a `provenance.jsonl` beside `cases.jsonl`, joined by case id:
+
+| Field | Value |
+|---|---|
+| `origin` | `synthetic` (drafted by an agent or a model) or `curated` (written by a developer). `real_session` is refused: real interviews never become cases |
+| `reviewed_by` | the reviewer's role, `developer` or `developer-<n>`, never a name. Required for a synthetic case |
+| `reviewed_at` | the review date. Required with `reviewed_by` |
+| `review_ref` | where the review is recorded, e.g. `REA-45` |
+
+The provenance lives beside the cases, not in them, because stored results name their dataset by
+SHA-256 and `relabel` and `rejudge` refuse a changed dataset: fields inside `cases.jsonl` would have
+orphaned every stored run. Every case committed before REA-97 is `synthetic`, reviewed as recorded
+in `docs/development/experiments/` (M01 to M06). Those records say "a developer", so `reviewed_by`
+is `developer`.
+
+`python -m evals validate` exits 1 and lists every problem when:
+
+- a case does not load as its dataset's model, or a dataset has no model (`DATASET_MODELS`);
+- a case has no provenance line, or a line names no case;
+- a synthetic case is not reviewed, or a case is a `real_session`;
+- a case id, or a case's content (its SHA-256 without id and description), is in both dev and
+  held-out;
+- a judge a suite may run has no `judges/<name>.v<N>.md`;
+- an experiment does not load, or names a held-out dataset;
+- a labels file with a calibration format does not load.
+
+CI runs it in the `evals-keyless` job, with one fake `run` of `m01_baseline.yaml`.
+
+## Held-out runs (`--split heldout`)
+
+An experiment names the dev split. `run --split heldout` swaps its `dev` folder for `heldout` and:
+
+- asks for an interactive terminal and the word `heldout` (not `yes`), in fake mode too; a live run
+  asks for `yes` first and then `heldout`;
+- refuses a judge (judges run on dev cases only), a dataset without a held-out split, and an
+  experiment's `cases` list (those are dev ids);
+- records `split: "heldout"` and `heldout_confirmed: true` in the result. Every result now says its
+  `split`.
+
+An experiment file that names a held-out dataset itself is refused, so the default dev run can never
+run held-out cases unconfirmed. Each held-out run still needs its own approval, and its results are
+never used to tune prompts.
+
+## `compare` (REA-97)
+
+`python -m evals compare a.json b.json` reads two run results of the same kind (and report suite)
+and writes nothing. It prints:
+
+- the configuration differences: `mode`, `adapter`, `split`, every `experiment` and `versions` value
+  (provider, models, prompt, workflow, dataset SHA-256, pacing, `effective_reasoning_effort` per
+  task, ...) and the judge id. A value one file lacks is `unknown`: older files lack newer fields
+  (REA-121);
+- per arm (an M01 result has one group, `summary`): the case counts, the retry counters (REA-119)
+  and every numeric metric as `a -> b (delta)`. `null` stays unknown, and so does its delta;
+- the judge's retries apart from the arms (REA-117).
+
+It refuses (exit 2) different kinds, and re-judge, relabel and calibration files, which describe
+another run.
+
+## `calibrate` (REA-97)
+
+`python -m evals calibrate --labels <file> [--result <file>]` compares human labels with a run, and
+labellers with each other. The labels file's folder names its format:
+
+| Labels | Compared with | Measures |
+|---|---|---|
+| `report/<suite>-<split>.jsonl` | a `report` result of that suite and split (its dataset unchanged) | status: exact and Cohen's kappa; score 0-4: exact, within 1, quadratic-weighted kappa. The M06 rates stay as `agreement` |
+| `canvas_grounding/<run_id>.jsonl` | that run's result, or a re-judge of it | `design_relevance` 0-2: exact, within 1, quadratic-weighted kappa and "2 vs not 2"; `alternative_accepted`: exact and Cohen's kappa |
+| `report_evidence/<run_id>.jsonl` | that judged report run | pass/fail: exact and Cohen's kappa |
+
+- `uncertain` on either side is left out of the counts and reported as `uncertain`.
+- Every measure gives its `n` and the list of disagreements. There is no pass threshold.
+- A kappa is `null` when it is undefined: no pairs, or both sides always gave one value.
+- Without `--result`, only labellers are compared.
+- It writes `kind: "calibration"` to the results folder.
+- `context_retention` and `response_quality` have no label format yet and are refused.
+
 ## Modes
 
 - **`fake`**: plays fixtures from `tests/fixtures/llm_streams/` through the real gateway: each M01 case's `fake_fixture`, or each decision case's `fake_decision` with the synthetic reply in `decision_eval_reply.yaml`. The adapter is always `fake`, whatever `APP_LLM_ADAPTER` says, so this mode never needs a key and never calls a provider. It checks the runner, the guards and the evaluators, not model quality.
 - **`live`**: calls the provider and **costs money**. It needs:
   - `--allow-paid`;
   - a key in `APP_<PROVIDER>_API_KEY`;
-  - an interactive terminal, where you type `yes` after the run's provider, model and cases (for a comparison: arms, cases and the least number of calls) are shown.
+  - an interactive terminal, where you type `yes` after the run's provider, model and cases (for a comparison: arms, cases and the least number of calls), its split and its estimated cost are shown. The cost is `unknown` before a run: tokens are only known afterwards, and the result reports the known cost and the unknown part apart (REA-97).
 
   Without a terminal it refuses. The terminal check stops scripts and CI, but it is not a sandbox. On Windows the null device counts as a terminal; the run still stops at the prompt, because no `yes` arrives. Every live run needs explicit developer approval (AGENTS.md §2, §7), and CI never runs one.
 

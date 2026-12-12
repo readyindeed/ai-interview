@@ -97,11 +97,23 @@ async def test_create_session_snapshots_the_scenario_and_freezes_the_models(
     assert stored.scenario_content_hash == scenario.content_hash
     assert stored.snapshot_schema_version == 4  # REA-16, REA-63 (constraints), REA-21 (rubric)
     assert stored.provider == "openai"
-    assert stored.model_config == {
+    # REA-77 S1: v2 stores the three models and the capability snapshot. In fake
+    # mode nothing is checked: empty capabilities, no LiteLLM version.
+    model_config = dict(stored.model_config)
+    snapshot_config = model_config.pop("capability_snapshot")
+    assert model_config == {
+        "schema_version": 2,
         "fast": "gpt-5.4-mini",
         "balanced": "gpt-5.4-mini",
         "quality": "gpt-5.4-mini",
     }
+    assert snapshot_config["profiles"] == {
+        profile: {"model": "gpt-5.4-mini", "capabilities": {}}
+        for profile in ("fast", "balanced", "quality")
+    }
+    assert snapshot_config["warnings"] == []
+    assert snapshot_config["litellm_version"] is None
+    assert snapshot_config["checked_at"]
     assert stored.status == "active"
     assert stored.state_version == 1
     assert stored.app_version
