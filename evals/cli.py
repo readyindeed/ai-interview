@@ -377,7 +377,16 @@ def report_details(
         f"calls: at least {calls} report call(s) on the Quality model "
         "(transient retries may add calls)",
         _pacing(experiment, len(cases) * len(experiment.arms)),
+        _call_pacing(experiment),
     ]
+
+
+def _call_pacing(experiment: ComparisonExperiment) -> str:
+    """The pacing line inside a run (REA-145, ``evals.pacing``)."""
+    pace = experiment.call_pace_seconds
+    if not pace:
+        return "call pacing: none"
+    return f"call pacing: {pace:g} s between call starts inside a run"
 
 
 def retention_details(

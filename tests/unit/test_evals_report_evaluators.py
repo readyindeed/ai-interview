@@ -173,6 +173,31 @@ def test_the_arm_summary_counts_codes_truncation_and_timeouts_per_task() -> None
     assert summary["job_ms"] == {"p50": 120.0, "p95": 120.0, "n": 3}
 
 
+def test_the_task_summary_has_call_latency_and_input_size() -> None:
+    # REA-145: job_ms includes the pacing waits, so the per-call latency is what compares;
+    # the largest input checks the A23 cap; cached input shows the prefix the provider reused.
+    calls = (
+        _call(latency_ms=40.0, input_tokens=900, cached_input_tokens=0),
+        _call(attempt=1, latency_ms=60.0, input_tokens=1200, cached_input_tokens=1024),
+        _call(attempt=1, status="failed", error_code="provider_timeout", latency_ms=45000.0),
+    )
+    summary = arm_summary(ARM, [(r, evaluate_report(r)) for r in [_run(calls=calls)]])
+    task = summary["by_task"]["report_criterion_eval"]
+    assert task["latency_ms"] == {"p50": 40.0, "p95": 60.0, "n": 2}
+    assert task["input_tokens_max"] == 1200
+    assert task["input_limit"] == 160_000
+    assert task["cached_input_tokens"] == {"calls_with_cache": 1, "of": 2, "max": 1024}
+
+
+def test_unknown_input_size_or_cache_stays_unknown() -> None:
+    calls = (_call(input_tokens=None, cached_input_tokens=None, latency_ms=None),)
+    summary = arm_summary(ARM, [(r, evaluate_report(r)) for r in [_run(calls=calls)]])
+    task = summary["by_task"]["report_criterion_eval"]
+    assert task["input_tokens_max"] is None
+    assert task["cached_input_tokens"] == {"calls_with_cache": None, "of": 1, "max": None}
+    assert task["latency_ms"] is None
+
+
 def test_unknown_usage_stays_unknown() -> None:
     run = _run(calls=(_call(output_tokens=None, estimated_cost_usd=None),))
     summary = arm_summary(ARM, [(run, evaluate_report(run))])

@@ -39,6 +39,7 @@ single-pass answer as the book's next structured answer. It checks the wiring,
 the validation and the evaluators, not the model.
 """
 
+import dataclasses
 import re
 import time
 import uuid
@@ -79,7 +80,13 @@ from app.reports.evaluation import (
 )
 from app.reports.events import JobEvents
 from app.reports.evidence import ReportInput, load_evidence, load_report_input
-from app.reports.graph import compile_report_graph, job_deps, run_report
+from app.reports.graph import (
+    MAX_PARALLEL_CRITERIA,
+    ReportDeps,
+    compile_report_graph,
+    job_deps,
+    run_report,
+)
 from app.reports.models import ReportJob
 from app.reports.prompts import criterion_prompt
 from app.reports.schemas import (
@@ -92,6 +99,7 @@ from app.reports.schemas import (
 from app.settings.credentials import CredentialStore
 from evals.dataset import FINAL_CANVAS, ReportCase, ReportCriterionCase
 from evals.experiment import Arm
+from evals.pacing import PacedSlots
 from evals.runners.baseline import CallRecord
 from evals.runners.decision import REPLY_FIXTURE
 from evals.runners.grounding import marker_layout
@@ -385,6 +393,7 @@ async def run_report_case(
     provider: str,
     case: AnyReportCase,
     arm: Arm,
+    call_pace_seconds: float = 0,
 ) -> ReportRun:
     seeded = await seed_report_case(
         sessionmaker,
@@ -421,7 +430,7 @@ async def run_report_case(
     if isinstance(case, ReportCriterionCase):
         run = await _criterion_call(gateway, given, job, case, arm)
     else:
-        run = await _whole_report(sessionmaker, gateway, job, case, arm)
+        run = await _whole_report(sessionmaker, gateway, job, case, call_pace_seconds)
     calls = await read_job_calls(sessionmaker, job.id)
     return ReportRun(
         case=case,
@@ -465,15 +474,38 @@ async def _criterion_call(
     return _Outcome("completed", results=(evaluation.result,), job_ms=_ms(started))
 
 
+def with_call_pacing(deps: ReportDeps, call_pace_seconds: float) -> ReportDeps:
+    """``deps`` with its criterion slots paced (``evals.pacing``), or unchanged at 0.
+
+    The bound stays the app's (``MAX_PARALLEL_CRITERIA``); only the starts are spaced.
+    """
+    if not call_pace_seconds:
+        return deps
+    return dataclasses.replace(
+        deps, slots=PacedSlots(MAX_PARALLEL_CRITERIA, pace_seconds=call_pace_seconds)
+    )
+
+
 async def _whole_report(
-    sessionmaker: Sessionmaker, gateway: LlmGateway, job: ReportJob, case: ReportCase, arm: Arm
+    sessionmaker: Sessionmaker,
+    gateway: LlmGateway,
+    job: ReportJob,
+    case: ReportCase,
+    call_pace_seconds: float,
 ) -> _Outcome:
     # Here, not at the top: app.reports.graph has set the offline environment by now.
     from langgraph.checkpoint.memory import InMemorySaver
 
     graph = compile_report_graph(InMemorySaver())
-    deps = job_deps(
-        sessionmaker, job, gateway=gateway, events=JobEvents(), parent_execution_id=uuid.uuid4()
+    deps = with_call_pacing(
+        job_deps(
+            sessionmaker,
+            job,
+            gateway=gateway,
+            events=JobEvents(),
+            parent_execution_id=uuid.uuid4(),
+        ),
+        call_pace_seconds,
     )
     if not await report_service.mark_running(sessionmaker, job.id):
         raise RuntimeError("the new report job was not pending")

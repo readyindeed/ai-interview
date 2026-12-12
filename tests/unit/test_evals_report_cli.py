@@ -153,6 +153,7 @@ def test_a_live_report_run_shows_its_calls_and_judge_before_the_yes(
     assert f"at least {sessions * (criteria + 1) + sessions * 2} report call(s)" in out
     assert f"judge: {JUDGE}" in out
     assert f"at most {_worst_case(WORKFLOW_LIVE)} logical calls" in out
+    assert "call pacing: 4 s between call starts inside a run" in out
     assert "not confirmed" in err
 
 

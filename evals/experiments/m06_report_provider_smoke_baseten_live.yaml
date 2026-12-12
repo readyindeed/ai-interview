@@ -1,0 +1,30 @@
+# REA-145: provider acceptance smoke for the report calls on Baseten. PAID:
+# needs the developers' explicit approval, then --allow-paid, a key and an
+# interactive "yes". 9 calls without retries: 6 criterion + 1 synthesis
+# (parallel), 1 single-pass + 1 synthesis (single-pass). No judge. Same case
+# and arms as m06_report_provider_smoke.yaml.
+id: m06-report-provider-smoke-baseten-live
+description: >-
+  One whole report job per strategy on one case, to see whether the provider
+  accepts the report calls as built: the criterion as a second system message
+  after the evidence (M06 A23) and the anyOf evidence references (A21).
+suite: report
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/workflow/report/dev/cases.jsonl
+cases:
+  - strong-full-interview
+mode: live
+# The M02 value (REA-119): Baseten's unverified tier allows 15 requests a minute.
+pace_seconds: 8
+# One call start every 4 s inside a run (evals/pacing.py).
+call_pace_seconds: 4
+arms:
+  - id: parallel
+    workflow_version: report@1
+    prompt: report_criterion_eval@1+report_single_pass_eval@1+report_synthesis@1
+    strategy: parallel
+  - id: single-pass
+    workflow_version: report@1
+    prompt: report_criterion_eval@1+report_single_pass_eval@1+report_synthesis@1
+    strategy: single_pass

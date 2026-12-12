@@ -37,6 +37,11 @@ ANCHORED = (
     "m06_report_anchored_vs_unanchored.yaml",
     "m06_report_anchored_vs_unanchored_baseten_live.yaml",
 )
+# REA-145: one report job per strategy, to see whether the provider accepts the calls.
+SMOKE = (
+    "m06_report_provider_smoke.yaml",
+    "m06_report_provider_smoke_baseten_live.yaml",
+)
 
 
 def _arm(**fields: Any) -> Arm:
@@ -157,7 +162,7 @@ def _arms(path: Path) -> list[dict[str, Any]]:
     return [arm.model_dump(exclude={"id"}) for arm in experiment.arms]
 
 
-@pytest.mark.parametrize("name", [*SINGLE_VS_PARALLEL, *ANCHORED])
+@pytest.mark.parametrize("name", [*SINGLE_VS_PARALLEL, *ANCHORED, *SMOKE])
 def test_the_committed_experiments_load(name: str) -> None:
     experiment = load_experiment(EXPERIMENTS_DIR / name)
     assert isinstance(experiment, ComparisonExperiment)
@@ -165,7 +170,7 @@ def test_the_committed_experiments_load(name: str) -> None:
     assert "heldout" not in str(experiment.dataset_path)
 
 
-@pytest.mark.parametrize("name", SINGLE_VS_PARALLEL)
+@pytest.mark.parametrize("name", [*SINGLE_VS_PARALLEL, *SMOKE])
 def test_single_vs_parallel_differs_in_the_strategy_only(name: str) -> None:
     experiment = load_experiment(EXPERIMENTS_DIR / name)
     assert isinstance(experiment, ComparisonExperiment)
@@ -185,7 +190,7 @@ def test_anchored_vs_unanchored_differs_in_the_anchors_only(name: str) -> None:
     assert first == second
 
 
-@pytest.mark.parametrize(("fake", "live"), [SINGLE_VS_PARALLEL, ANCHORED])
+@pytest.mark.parametrize(("fake", "live"), [SINGLE_VS_PARALLEL, ANCHORED, SMOKE])
 def test_a_live_variant_matches_its_fake_experiment(fake: str, live: str) -> None:
     keyless = load_experiment(EXPERIMENTS_DIR / fake)
     paid = load_experiment(EXPERIMENTS_DIR / live)
@@ -198,3 +203,37 @@ def test_a_live_variant_matches_its_fake_experiment(fake: str, live: str) -> Non
         keyless.provider,
         keyless.model,
     )
+
+
+def test_the_smoke_runs_one_case_with_no_judge() -> None:
+    keyless, paid = (load_experiment(EXPERIMENTS_DIR / name) for name in SMOKE)
+    assert isinstance(keyless, ComparisonExperiment)
+    assert isinstance(paid, ComparisonExperiment)
+    assert keyless.cases == paid.cases == ("strong-full-interview",)
+    assert keyless.judge is None and paid.judge is None
+
+
+def test_call_pacing_is_for_live_runs() -> None:
+    with pytest.raises(ValidationError, match="call_pace_seconds is for live runs"):
+        _experiment("report", REPORT_DEV, {"id": "p"}, call_pace_seconds=4)
+
+
+def test_call_pacing_is_for_the_report_suite_only() -> None:
+    with pytest.raises(ValidationError, match="call_pace_seconds is for the report suite"):
+        _experiment(
+            "report_criterion", CRITERION_DEV, {"id": "p"}, mode="live", call_pace_seconds=4
+        )
+
+
+def test_a_live_report_run_may_pace_its_calls() -> None:
+    experiment = _experiment("report", REPORT_DEV, {"id": "p"}, mode="live", call_pace_seconds=4)
+    assert experiment.call_pace_seconds == 4
+    assert _experiment("report", REPORT_DEV, {"id": "p"}).call_pace_seconds == 0
+
+
+@pytest.mark.parametrize("name", ["m06_report_single_vs_parallel_baseten_live.yaml", SMOKE[1]])
+def test_live_report_runs_pace_their_calls_to_baseten_s_tier(name: str) -> None:
+    # 15 requests a minute: one call start every 4 s (REA-145).
+    experiment = load_experiment(EXPERIMENTS_DIR / name)
+    assert isinstance(experiment, ComparisonExperiment)
+    assert experiment.call_pace_seconds == 4

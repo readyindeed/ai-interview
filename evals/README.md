@@ -205,8 +205,13 @@ phases, turns, canvases, coverage and constraints, and the answers the fake adap
 - **Fake mode** scripts each criterion's answer (`load_fake_script(..., reports=...)`). Canvas
   evidence is written `$canvas:<phase>` or `$canvas:final` and resolved from the job's evidence.
 - **Checks and metrics** (`evaluators/report.py`): the four checks, the invalid-output rate,
-  `decision_truncated` and `provider_timeout` per task, the largest output against the task's
-  limit, statuses, job latency p50/p95, usage, arm agreement and label agreement.
+  `decision_truncated` and `provider_timeout` per task, the largest output and input against the
+  task's limits, cached input tokens and call latency p50/p95 per task, statuses, job latency
+  p50/p95, usage, arm agreement and label agreement.
+- **Provider smoke** (`m06_report_provider_smoke`, REA-145): one case, one report job per
+  strategy, no judge. Run it before the paid comparisons: it shows whether the provider accepts
+  the criterion as a second `system` message after the evidence (A23) and the `anyOf` evidence
+  references (A21).
 - **Labels** (`labels/report/<suite>-<split>.jsonl`): status and score per case and criterion.
   Without them the result says `labels: pending`.
 - **Judge.** `--judge report_evidence_support@1`, dev only: one call per cited evidence item. The
@@ -220,6 +225,7 @@ phases, turns, canvases, coverage and constraints, and the answers the fake adap
 A live provider may rate-limit a run: in the first Baseten comparisons, most cases got at least one `429`.
 
 - **Pacing.** `pace_seconds` (0 to 60, default 0) makes a live comparison wait that long before each run (one case through one arm). There is no wait before the first run, before a skipped run, or after a run that made no attempt. It is a fixed wait, not a rate limiter: the two calls of a decision-first turn, and the gateway's retries, keep their timing. A fake comparison may not set it. The paid prompt shows the pace and the least total wait.
+- **Call pacing inside a run** (REA-145). `call_pace_seconds` (0 to 60, default 0; live `report` suite only) spaces the call starts inside one report run, which starts up to three criterion calls at once. The report graph's semaphore is swapped for `PacedSlots` (`evals/pacing.py`): still at most three calls at once, each starting at least that long after the previous one. Without it, 429 retries would fall on the parallel arm only. A run's `job_ms` then includes the waits; compare the per-task call latency instead. The paid prompt shows it.
 - **The runtime retry policy does not change.** Retries stay in the gateway (M01 D10); pacing lives in the eval runner only (`evals/comparison.py`, `run_paced`).
 - **Retries are reported per arm.** Each arm's `usage`, and each task in `usage.by_task`, has:
 
@@ -253,6 +259,9 @@ Live experiment configurations (each new run needs its own approval):
 | `m03_context_retention_baseten_live.yaml` | full history vs phase summaries on the retention dev cases, decision calls and summary calls, with the optional `context_retention@1` judge |
 | `m04_canvas_grounding_baseten_live.yaml` | canvas grounding on the dev cases, one decision call per case, with the optional `canvas_grounding@3` judge; also the configuration of a live `rejudge` of a stored dev run (judge calls only) |
 | `m05_tools_baseten_live.yaml` | tool use on the dev cases, with tools and with tools disabled; 1 to 4 decision calls per tool-enabled run, `pace_seconds: 12` |
+| `m06_report_provider_smoke_baseten_live.yaml` | one report job per strategy on one case (9 calls without retries), to see whether Baseten accepts the report calls; no judge |
+| `m06_report_single_vs_parallel_baseten_live.yaml` | whole report jobs, parallel vs single-pass, on the workflow dev cases, `call_pace_seconds: 4`, with the optional `report_evidence_support@1` judge |
+| `m06_report_anchored_vs_unanchored_baseten_live.yaml` | one criterion call per component dev case, with and without the score anchors, with the optional judge |
 
 ## Response-quality judge (REA-117)
 
