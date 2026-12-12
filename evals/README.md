@@ -303,6 +303,10 @@ An experiment file that names a held-out dataset itself is refused, so the defau
 run held-out cases unconfirmed. Each held-out run still needs its own approval, and its results are
 never used to tune prompts.
 
+The M07 held-out review (REA-150) ran every held-out set once with approval; its runs, results
+and limits are in
+[`M07-heldout-review.md`](../docs/development/experiments/M07-heldout-review.md).
+
 ## `compare` (REA-97)
 
 `python -m evals compare a.json b.json` reads two run results of the same kind (and report suite)
@@ -358,6 +362,7 @@ Live experiment configurations (each new run needs its own approval):
 | `m03_context_retention_baseten_live.yaml` | full history vs phase summaries on the retention dev cases, decision calls and summary calls, with the optional `context_retention@1` judge |
 | `m04_canvas_grounding_baseten_live.yaml` | canvas grounding on the dev cases, one decision call per case, with the optional `canvas_grounding@3` judge; also the configuration of a live `rejudge` of a stored dev run (judge calls only) |
 | `m05_tools_baseten_live.yaml` | tool use on the dev cases, with tools and with tools disabled; 1 to 4 decision calls per tool-enabled run, `pace_seconds: 12` |
+| `m07_tool_selection_baseten_live.yaml` | the M05 tool run on the `tool_selection` dataset alone, so `--split heldout` can run it (the argument and injection datasets have no held-out split) (REA-150) |
 | `m06_report_provider_smoke_baseten_live.yaml` | one report job per strategy on one case (9 calls without retries), to see whether Baseten accepts the report calls; no judge |
 | `m06_report_single_vs_parallel_baseten_live.yaml` | whole report jobs, parallel vs single-pass, on the workflow dev cases, `call_pace_seconds: 4`, with the optional `report_evidence_support@1` judge |
 | `m06_report_anchored_vs_unanchored_baseten_live.yaml` | one criterion call per component dev case, with and without the score anchors, with the optional judge |

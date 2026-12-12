@@ -32,6 +32,9 @@ from evals.runners.tools import ToolCallRecord, ToolExecutionRow, ToolRun
 
 FAKE = EXPERIMENTS_DIR / "m05_tools.yaml"
 LIVE = EXPERIMENTS_DIR / "m05_tools_baseten_live.yaml"
+# REA-150: the selection dataset alone, so ``--split heldout`` can swap it (the
+# argument and injection datasets have no held-out split).
+SELECTION_LIVE = EXPERIMENTS_DIR / "m07_tool_selection_baseten_live.yaml"
 DEV = [
     REPO_ROOT / "evals/datasets/component/tool_selection/dev/cases.jsonl",
     REPO_ROOT / "evals/datasets/component/tool_arguments/dev/cases.jsonl",
@@ -120,6 +123,37 @@ def test_the_live_file_differs_from_the_keyless_one_only_in_id_mode_and_pacing()
     assert live["pace_seconds"] > 0
     for key in ("suite", "provider", "model", "datasets", "arms"):
         assert live[key] == fake[key], key
+
+
+def test_the_selection_file_is_the_m05_live_run_on_the_selection_dataset_only() -> None:
+    """REA-150: same provider, model, arms and pacing as the M05 dev run, so the
+    held-out results compare with it; the dataset named is the dev split."""
+    m05, selection = _yaml(LIVE), _yaml(SELECTION_LIVE)
+    assert (selection["mode"], selection["id"]) == ("live", "m07-tool-selection-baseten-live")
+    assert selection["datasets"] == ["evals/datasets/component/tool_selection/dev/cases.jsonl"]
+    for key in ("suite", "provider", "model", "arms", "pace_seconds"):
+        assert selection[key] == m05[key], key
+    assert "judge" not in selection
+
+
+def test_the_selection_file_runs_the_heldout_split_after_both_confirmations(
+    live_env: None, executed: list[dict[str, Any]]
+) -> None:
+    code, out, err = _main(
+        "run",
+        str(SELECTION_LIVE),
+        "--allow-paid",
+        "--split",
+        "heldout",
+        stdin=_Tty("yes\nheldout\n"),
+    )
+    assert (code, err) == (0, "")
+    assert "HELD-OUT" in out
+    (call,) = executed
+    heldout = REPO_ROOT / "evals/datasets/component/tool_selection/heldout/cases.jsonl"
+    assert [path.resolve() for path, _ in call["args"][1]] == [heldout.resolve()]
+    assert len(call["args"][2]) == len(load_cases(heldout, ToolCase))
+    assert call["kwargs"]["heldout_confirmed"] is True
 
 
 @pytest.mark.parametrize(
