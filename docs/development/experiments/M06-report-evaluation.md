@@ -332,7 +332,7 @@ resumed; its finished runs are in the result file, and running it again bills ag
 ## Next steps
 
 1. REA-147: raise the synthesis limit, then re-run the report comparison with approval.
-2. Developers label the dev results (`evals/labels/report/`), starting with
+2. REA-148: developers label the dev results (`evals/labels/report/`), starting with
    `insufficient-scaling-stopped-at-deep-dive`; then decide on per-citation labels for the judge.
 3. With approval: a judged run (`--judge report_evidence_support@1`) for evidence support.
 4. Only then: a held-out run (its own approval) and the 0.5 threshold recommendation, with
