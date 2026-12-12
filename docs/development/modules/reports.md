@@ -307,7 +307,8 @@ tied to the request: closing the client, or an SSE stream, does not stop it. One
 **Each attempt** gets a new gateway from `app.state.gateway_factory` for the session's provider and
 frozen models, the report recorder, and a new `parent_execution_id`. Its log lines carry
 `report_job_id` (bound inside the task): `report_job_started`, `report_job_resumed`,
-`report_job_completed`, `report_job_failed`, `report_job_interrupted`. Debug traces are not written
+`report_job_completed`, `report_job_failed`, `report_job_interrupted`, and after a completion
+`report_checkpoint_deleted` or `report_checkpoint_delete_failed` (§11). Debug traces are not written
 for report calls yet.
 
 **Failure.** `running → failed` with the error's code and a fixed message by code (never exception or
@@ -341,7 +342,7 @@ checkpoints do not give exactly-once billing.
 **Startup** (lifespan, before any job can start): `pending | running → interrupted`. Best effort, with
 the 2 s budget of the turn sweep: if it fails, `report_startup_sweep_failed` is logged, the app starts,
 and such a job stays `running` and cannot be resumed until a later startup sweeps it. Nothing resumes
-on its own.
+on its own. Once the checkpointer is open, the checkpoint sweep runs (§11).
 
 **Shutdown:** new requests and resumes get 503 `shutting_down`; the tasks are cancelled, given 10 s, and
 their jobs marked `interrupted` under `asyncio.shield`. A job that did not get its task is left for the
@@ -363,11 +364,31 @@ after `alembic upgrade head`; the integration tests' database fixture does the s
 calls `setup()`, and Alembic never touches these tables. They hold recovery state only; the report
 never depends on them.
 
-**Retention.** No code deletes checkpoint threads, not even after the job completes, and the tables
-have no foreign key to `report_jobs`. V1 has no session delete either, so every job's rows stay. They
-hold criterion results and synthesis text written about the candidate, never keys, the DSN or the
-transcript (the state holds ids only, §9). D13 says they are deleted with the session; the
-follow-up REA-146 is to delete a job's thread when the job completes.
+**Retention (REA-146).** The rows hold criterion results and synthesis text written about the
+candidate, never keys, the DSN or the transcript (the state holds ids only, §9). A thread is kept only
+while a resume can use it:
+
+| Job | Its thread `report:{job_id}` |
+|---|---|
+| `completed` | Deleted by the job's task once the run has ended, after `job.completed` is published. The report reads only the report tables. |
+| `failed`, resumable code (§10) | Kept: the resume continues from it. |
+| `failed`, not resumable (`job_not_retryable`) | Deleted by the next startup's checkpoint sweep. |
+| `interrupted`, `pending`, `running` | Kept. |
+
+- **When.** The delete runs after the graph's stream has ended, not inside `persist`: with
+  `durability="sync"` LangGraph writes one more checkpoint after `persist`, which would bring the rows
+  back. It uses the saver's `adelete_thread`, three `DELETE`s on an autocommit connection, so not
+  one transaction.
+- **A failed delete** is logged as `report_checkpoint_delete_failed` with the error's type only (its
+  text could quote the DSN). The job stays `completed`.
+- **Checkpoint sweep.** At startup, after the checkpointer opens, `threads_to_delete` finds the threads
+  of `completed` jobs and of failed jobs that cannot be resumed that still have rows in any of the three
+  tables, and deletes each. It cleans up after a failed delete, a shutdown that cancelled the delete,
+  a crash between the report's commit and the delete, and rows left before REA-146. Best effort, with
+  the 2 s startup budget: `report_checkpoint_sweep_failed` (type only) or `report_checkpoint_sweep_done`
+  (`deleted_threads`); what is left waits for the next startup.
+- **No session delete in V1**, so the threads of resumable `failed` and `interrupted` jobs stay until
+  the job completes. The tables still have no foreign key to `report_jobs`.
 
 **Windows host:** psycopg's async mode refuses the default `ProactorEventLoop`. Run uvicorn with
 `--loop asyncio:SelectorEventLoop`; the integration tests and `setup_checkpointer` select it

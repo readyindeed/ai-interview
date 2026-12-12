@@ -25,7 +25,7 @@ from typing import Literal
 
 import structlog
 from pydantic import ValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import column, exists, func, or_, select, table, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -259,6 +259,41 @@ async def interrupt_jobs(
         query = query.where(ReportJob.id.in_(list(job_ids)))
     async with sessionmaker() as db, db.begin():
         return list((await db.execute(query)).scalars())
+
+
+# LangGraph's checkpoint tables (``setup_checkpointer``), read only to find threads
+# that still have rows. Every one of them is keyed by ``thread_id``.
+_CHECKPOINT_TABLES = tuple(
+    table(name, column("thread_id"))
+    for name in ("checkpoints", "checkpoint_blobs", "checkpoint_writes")
+)
+
+
+async def threads_to_delete(sessionmaker: Sessionmaker) -> list[str]:
+    """The checkpoint threads that still have rows but that no resume can use (REA-146).
+
+    Those of ``completed`` jobs, whose report is stored, and of ``failed`` jobs whose
+    code is not resumable (``job_not_retryable``). A thread is normally deleted when
+    its job completes; this finds what a failed delete, a shutdown during the delete
+    or an earlier version left behind. Threads of ``interrupted`` and resumable
+    ``failed`` jobs stay: a resume continues from them.
+    """
+    has_rows = or_(
+        *(
+            exists().where(checkpoints.c.thread_id == ReportJob.thread_id)
+            for checkpoints in _CHECKPOINT_TABLES
+        )
+    )
+    query = select(ReportJob.thread_id, ReportJob.status, ReportJob.error_code).where(
+        ReportJob.status.in_(("completed", "failed")), has_rows
+    )
+    async with sessionmaker() as db:
+        rows = (await db.execute(query)).all()
+    return [
+        thread_id
+        for thread_id, status, code in rows
+        if status == "completed" or not failure_resumable(code)
+    ]
 
 
 async def mark_running(sessionmaker: Sessionmaker, job_id: uuid.UUID) -> bool:

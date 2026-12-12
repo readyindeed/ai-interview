@@ -13,6 +13,11 @@ The tasks are held in a registry (``app.state.report_runner``). Single process o
 * **End.** Success: ``save_report`` completed the job in the report's transaction.
   Failure: ``failed`` with the error's code and a fixed message (A8). A cancellation
   is re-raised; the shutdown marks the job.
+* **Checkpoint thread (REA-146).** After ``job.completed`` the task deletes the
+  job's thread: the report never reads it again. A failed delete is logged with
+  the error's type only and fails nothing; the next startup's checkpoint sweep
+  deletes what is left (``service.threads_to_delete``). A ``failed`` or
+  ``interrupted`` job keeps its thread for the resume.
 * **Shutdown.** New jobs and resumes get 503 ``shutting_down``; the tasks are
   cancelled, given ``SHUTDOWN_GRACE_SECONDS`` to stop, then their jobs are marked
   ``interrupted`` under ``asyncio.shield``. A job whose task did not start is left
@@ -34,7 +39,7 @@ from app.reports import service
 from app.reports.errors import ReportRunError, failure_message, failure_resumable
 from app.reports.evaluation import report_recorder
 from app.reports.events import JobEvents
-from app.reports.graph import ReportGraph, has_checkpoint, job_deps, run_report
+from app.reports.graph import ReportGraph, delete_thread, has_checkpoint, job_deps, run_report
 from app.reports.models import ReportJob
 from app.reports.prompts import report_prompt_versions
 
@@ -66,6 +71,11 @@ class ReportRunner:
     @property
     def shutting_down(self) -> bool:
         return self._shutting_down
+
+    @property
+    def graph(self) -> ReportGraph:
+        """The compiled graph; the startup's checkpoint sweep deletes with its saver."""
+        return self._graph
 
     def running_jobs(self) -> set[uuid.UUID]:
         return set(self._tasks.values())
@@ -139,6 +149,17 @@ class ReportRunner:
         )
         logger.info("report_job_completed", report_id=str(report_id), attempt=job.attempt)
         self._events.publish(job.id, "job.completed", {"report_id": str(report_id)})
+        await self._delete_thread(job.thread_id)
+
+    async def _delete_thread(self, thread_id: str) -> None:
+        """The report is stored: its thread is no longer recovery state (REA-146)."""
+        try:
+            await delete_thread(self._graph, thread_id)
+        except Exception as exc:
+            # The type only: the text could quote the DSN. The job stays completed.
+            logger.error("report_checkpoint_delete_failed", error_type=type(exc).__name__)
+            return
+        logger.info("report_checkpoint_deleted")
 
     async def _fail(self, job: ReportJob, code: str) -> None:
         try:
