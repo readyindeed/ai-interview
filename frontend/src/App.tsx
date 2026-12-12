@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react'
 import {
+  type ModelChoices,
   type ProviderStatus,
   type SessionStateView,
   getProviders,
@@ -48,6 +49,8 @@ export default function App() {
   const [view, setView] = useState<View>(viewFromHash)
   const [scenarioId, setScenarioId] = useState<string | null>(null)
   const [providers, setProviders] = useState<ProviderStatus[]>([])
+  // M07 D7: per-profile models picked in the settings view, per provider.
+  const [modelChoices, setModelChoices] = useState<ModelChoices>({})
   const [providersError, setProvidersError] = useState<string | null>(null)
   // In the chat view the settings are hidden until a configure_key error asks for them.
   const [showSettings, setShowSettings] = useState(false)
@@ -106,7 +109,15 @@ export default function App() {
   const settings = (
     <>
       {providersError !== null && <p role="alert">{providersError}</p>}
-      <ProviderSettings providers={providers} onChanged={loadProviders} />
+      <ProviderSettings
+        providers={providers}
+        onChanged={loadProviders}
+        choices={modelChoices}
+        onChoicesChange={(provider, next) => {
+          // The functional update keeps the other provider's choices.
+          setModelChoices((all) => ({ ...all, [provider]: next }))
+        }}
+      />
     </>
   )
 
@@ -124,6 +135,7 @@ export default function App() {
           <StartSession
             scenarioId={scenarioId}
             providers={providers}
+            choices={modelChoices}
             onStarted={openChat}
           />
           <ReportHistory scenarioId={scenarioId} onOpen={openReport} />

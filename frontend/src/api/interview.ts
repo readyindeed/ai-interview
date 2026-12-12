@@ -23,6 +23,25 @@ export interface ScenarioDetail {
   problem_markdown: string
 }
 
+/**
+ * M07 D4 (REA-77): `verified` only after a smoke run; `unverified` when some
+ * source says the model can do it; `unknown` without data; `known_incompatible`
+ * when the provider says it cannot (such a model is refused).
+ */
+export type CapabilityStatus =
+  'verified' | 'unverified' | 'known_incompatible' | 'unknown'
+
+export type Capability =
+  | 'structured_output'
+  | 'tool_calling'
+  | 'tools_with_structured_output'
+  | 'streaming'
+  | 'streaming_usage'
+  | 'cost_known'
+  | 'parallel_tool_calls'
+
+export type ModelProfile = 'fast' | 'balanced' | 'quality'
+
 export interface ProviderStatus {
   provider: Provider
   key_configured: boolean
@@ -30,8 +49,32 @@ export interface ProviderStatus {
   key_required: boolean
   key_source: 'memory' | 'env' | null
   models: { fast: string; balanced: string; quality: string } | null
-  capability_status: 'verified' | 'unverified' | null
+  /** The worst status among the default model's required capabilities. */
+  capability_status: CapabilityStatus | null
 }
+
+/** One model from `POST .../models/discover` (M07 D6). */
+export interface DiscoveredModel {
+  model_id: string
+  display_name: string
+  max_input_tokens: number | null
+  max_output_tokens: number | null
+  /** Empty when nothing was checked (fake mode). */
+  capabilities: Partial<Record<Capability, CapabilityStatus>>
+  eligible: boolean
+  warnings: string[]
+}
+
+export interface DiscoveryResult {
+  provider: Provider
+  discovered_at: string
+  models: DiscoveredModel[]
+  warnings: string[]
+}
+
+/** The per-profile models the user picked; a missing profile uses the default. */
+export type ModelConfigRequest = Partial<Record<ModelProfile, string>>
+export type ModelChoices = Partial<Record<Provider, ModelConfigRequest>>
 
 export interface SessionInfo {
   id: string
@@ -41,6 +84,8 @@ export interface SessionInfo {
   status: string
   state_version: number
   created_at: string
+  /** M07 D7: what the session runs on unverified or unknown capabilities. */
+  capability_warnings?: string[]
 }
 
 export interface Message {
@@ -180,14 +225,35 @@ export async function deleteProviderKey(provider: Provider): Promise<void> {
   await sendJson('DELETE', `/api/settings/providers/${provider}/key`)
 }
 
+/** Lists the models the key can reach: one outbound call, to this provider only. */
+export async function discoverModels(
+  provider: Provider,
+): Promise<DiscoveryResult> {
+  const path = `/api/settings/providers/${provider}/models/discover`
+  return object(
+    path,
+    await sendJson('POST', path),
+  ) as unknown as DiscoveryResult
+}
+
+/**
+ * Starts a session. `modelConfig` is sent only when it names a model: without
+ * it the backend uses the provider's default for every profile (M07 D7).
+ */
 export async function createSession(
   scenarioId: string,
   provider: Provider,
+  modelConfig: ModelConfigRequest = {},
 ): Promise<SessionInfo> {
   const path = '/api/sessions'
+  // An empty string is the select's "Default" option: not sent.
+  const chosen = Object.fromEntries(
+    Object.entries(modelConfig).filter(([, model]) => model !== ''),
+  )
   const body = await sendJson('POST', path, {
     scenario_id: scenarioId,
     provider,
+    ...(Object.keys(chosen).length > 0 ? { model_config: chosen } : {}),
   })
   return object(path, body) as unknown as SessionInfo
 }

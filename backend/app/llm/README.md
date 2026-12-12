@@ -11,10 +11,13 @@ domain code ──> LlmGateway ──> LlmAdapter (port) <── OpenAIAdapter �
 
 | Module | Role | Importable outside `app.llm`? |
 |---|---|---|
-| `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord`. Decision steps (M05): `ToolDefinition`, `NormalizedToolCall`, `ModelCapabilities`, `DecisionStep`; `ChatMessage` carries `tool_calls` (assistant) and `tool_call_id` (`tool`) | yes |
+| `contracts.py` | Frozen Pydantic shapes. Request: `LlmRequest` (provider, model, task, profile, `max_output_tokens`, `prompt_ref`, `correlation`). Stream: `TextDelta`, `UsageReport`, `StreamEnd`. Metadata: `AttemptRecord`. Decision steps (M05): `ToolDefinition`, `NormalizedToolCall`, `DecisionStep`; capabilities (M07 D4): `Capability`, `CapabilityStatus`, `ModelCapabilities` (one status per capability, plus warnings); `ChatMessage` carries `tool_calls` (assistant) and `tool_call_id` (`tool`) | yes |
 | `errors.py` | `LlmError` with a D10 `code`, `retryable`, `user_action`, `transient`, `retry_after`; the code table `ERROR_TABLE`; `ProviderMismatchError`; `AdapterError` | yes |
-| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `complete_structured(request, output)` and `structured_output_support(model)` (M02 D9), `complete_decision_step(request, output)` and `model_capabilities(model)` (M05 D14), `fits_context(request)` (D16 pre-check; `None` = unknown window), `count_tokens(model, messages)` and `model_window(model)` (M03 D8, D9: local token estimate and `max_input_tokens`/`max_output_tokens`) | yes |
-| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records; `stream(request)`, `invoke_structured(request, schema)` and `invoke_decision_step(request, schema, tools=..., parallel_tool_calls=...)` (M05) share one attempt loop. `check_context_fit(request)` raises `context_too_large` before any call (D16). `count_input_tokens(model=..., messages=...)` and `model_window(model)` serve the M03 context budget for the session's models only (local, no attempt record). `GatewayFactory` is the type the app builds a gateway per turn attempt with: `(provider, model_config, recorder, tracer)`, where `tracer` is `None` unless debug tracing was on when the attempt started (M03 D11). `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capability(...)` gives the settings page a model's capability status without loading LiteLLM in fake mode | yes |
+| `ports.py` | `LlmAdapter` Protocol: `provider`, `name`, `stream(request)` (an async generator), `complete_structured(request, output)` (M02 D9), `complete_decision_step(request, output)` (M05 D14), `model_capabilities(model)` (M07 D4: records, then a local table), `fits_context(request)` (D16 pre-check; `None` = unknown window), `count_tokens(model, messages)` and `model_window(model)` (M03 D8, D9: local token estimate and `max_input_tokens`/`max_output_tokens`) | yes |
+| `gateway.py` | `LlmGateway`: isolation, retries, timeouts, attempt records; `stream(request)`, `invoke_structured(request, schema)` and `invoke_decision_step(request, schema, tools=..., parallel_tool_calls=...)` (M05) share one attempt loop. `check_context_fit(request)` raises `context_too_large` before any call (D16). `count_input_tokens(model=..., messages=...)` and `model_window(model)` serve the M03 context budget for the session's models only (local, no attempt record). `GatewayFactory` is the type the app builds a gateway per turn attempt with: `(provider, model_config, recorder, tracer)`, where `tracer` is `None` unless debug tracing was on when the attempt started (M03 D11). `create_gateway(...)` builds one per session (in fake mode without a script it plays the built-in demo answer, REA-66); `model_capabilities(settings, provider, model)` and `model_metadata(...)` give session creation, reports, settings and discovery a model's D4 statuses (and limits and mode) without loading LiteLLM in fake mode | yes |
+| `capabilities/` | M07 D4, D5 (REA-77): the Git-versioned capability records (`openai.yaml`, `baseten.yaml`, Pydantic, `schema_version: 1`; an invalid file stops startup), `resolve_capabilities` (records first, then LiteLLM's map by the A1 table) and `check_eligibility` with `required_for_task` / `required_for_profile` | yes |
+| `discovery.py` | M07 D6 (REA-77): `ModelDiscoveryService`, the explicit model-list call per provider (`httpx`, `trust_env=False`, 10 s, 10 pages, one attempt) and its one-hour in-memory cache | yes |
+| `model_ids.py` | M07 D1: `check_model_id`, the model ID pattern and the refused LiteLLM provider prefixes | yes |
 | `profiles.py`, `retry.py` | Task → profile table (D9, D11); `RetryPolicy` (D10) | no, used by the gateway |
 | `usage.py` | `estimate_cost(usage, pricing)`: the D13 cost rule (REA-74) | no, used by the gateway |
 | `structured.py` | `strict_json_schema(model)`: a Pydantic model as a strict JSON schema, `$ref` inlined (M02 D9) | no, used by the gateway |
@@ -100,10 +103,10 @@ these APIs (architecture: no resumable token stream).
 `schema`'s strict JSON schema, and returns the parsed model. The M02 decision call uses it with
 `InterviewDecision`.
 
-1. **Before any call:** the session's provider and model (as `stream`), then the adapter's
-   `structured_output_support(model)` from LiteLLM's local map (`supports_response_schema`):
-   `unsupported` raises `model_capability_missing` (not retryable, no record), `unknown` is allowed
-   with the warning `llm_structured_output_unverified`.
+1. **Before any call:** the session's provider and model (as `stream`), then the model's
+   `structured_output` capability through `check_eligibility` (M07 D5, A1): `known_incompatible`
+   raises `model_capability_missing` (not retryable, no record), `unverified` is allowed, `unknown`
+   is allowed with the warning `llm_capability_unverified`.
 2. **The schema** comes from `structured.strict_json_schema`: every field required (an optional value is
    `null`), `additionalProperties: false` everywhere, `$ref` inlined, limits (`maxLength`, `maxItems`)
    kept. The adapter sends `response_format={"type": "json_schema", ..., "strict": true}`. There is no
@@ -162,24 +165,24 @@ argument string) or a `decision` validated against `schema`, never both. The T07
 per iteration and once more to finalize; parsing the arguments is the T07 executor's job.
 
 1. **Before any call.** The session's provider, model and profile; task `decision` only. Then
-   `adapter.model_capabilities(model)`: three statuses read from LiteLLM's local map (`true` →
-   `verified`, `false` → `unsupported`, missing → `unverified`). LiteLLM's `supports_*` helpers are
-   not used: they turn a missing value into `False`, so "unknown" would look like "unsupported".
+   `adapter.model_capabilities(model)` (M07 D4, A1; see "Capabilities" below) through
+   `check_eligibility`:
 
-   | Capability (map key) | Checked when | `unsupported` | `unverified` |
-   |---|---|---|---|
-   | `supports_structured_output` (`supports_response_schema`) | always | `model_capability_missing` | allowed |
-   | `supports_tools` (`supports_function_calling`) | tools offered | `model_capability_missing` | allowed |
-   | `supports_parallel_flag` (`supports_parallel_function_calling`) | tools offered | flag not sent | allowed, flag not sent |
+   | Capability | Checked when | `known_incompatible` | `unverified` | `unknown` |
+   |---|---|---|---|---|
+   | `structured_output` | always | `model_capability_missing` | allowed | allowed, warned |
+   | `tool_calling`, `tools_with_structured_output` | tools offered | `model_capability_missing` | allowed | allowed, warned |
+   | `parallel_tool_calls` (optional) | tools offered | flag not sent | flag sent | flag not sent |
 
    `model_capability_missing` is not retryable, writes no `llm_calls` row and logs
-   `llm_capability_missing`. Every `unverified` capability of a step goes into one
+   `llm_capability_missing`. Every `unknown` capability of a step goes into one
    `llm_capability_unverified` warning. Nothing is switched: no other profile, model or provider.
+   Until M07 (M05 D14) LiteLLM's map saying "no" refused the step; since A1 it is `unknown`.
 2. **What is sent.** `tools` replaces any on the request. An empty list sends no `tools` key
    (tool-less phases, finalization). Each tool goes out as an OpenAI `function` with `strict: true`.
-   `parallel_tool_calls` is sent only with tools and only where the map **verifies** the flag
-   (REA-70, D4 read literally): `gpt-5.4-mini` gets `false`, the Baseten default model gets nothing
-   (its map has no value; REA-40). If a provider sends several calls anyway, they come back in
+   `parallel_tool_calls` is sent only with tools and only when its status is `verified` or
+   `unverified` (M07 A1; REA-70): `gpt-5.4-mini` gets `false` (its map says yes), the Baseten
+   default model gets nothing (no source says yes; REA-40). If a provider sends several calls anyway, they come back in
    order. `tool_choice` is never sent: the model decides.
 3. **Retries and records.** The M01 attempt loop, unchanged: a retried step is still one step, each
    attempt is one `llm_calls` row. Its `params` add `tools_offered`, `parallel_tool_calls` (as sent)
@@ -268,7 +271,7 @@ fixtures in `tests/fixtures/llm_streams/`. In fake mode LiteLLM is never importe
 with `tool_calls=(NormalizedToolCall(...),)` scripts a tool step (add content for a mixed answer, a
 cut-off `arguments_raw` for malformed arguments, `finish_reason="length"` for a cut-off call); an
 `LlmError` entry scripts a transient or permanent failure. `complete_structured` ignores scripted tool
-calls. `capabilities=` sets what `model_capabilities` answers (all `verified` by default). The YAML
+calls. `capabilities=` sets what `model_capabilities` answers (every capability `verified` by default; a test sets `known_incompatible` to see a refusal). The YAML
 fixtures cannot script tool calls yet.
 
 Fake mode needs no key: `GET /api/settings/providers` reports `key_required: false`, and the UI
@@ -304,3 +307,56 @@ retry moves on to `capacity_estimation`.
   `app.context.compression.fit_for_gateway` can compute the D8 budget. `LlmRequest.context_meta`
   is a plain JSON object the gateway never reads: it copies it into every `AttemptRecord` of the
   call (`app.llm` does not import `app.context`).
+
+## Capabilities, eligibility and discovery (M07 D4-D7, REA-77)
+
+**Status vocabulary (D4, A1).** Every capability (`structured_output`, `tool_calling`,
+`tools_with_structured_output`, `streaming`, `streaming_usage`, `cost_known`, `parallel_tool_calls`)
+has one of four statuses:
+
+| Evidence | Status |
+|---|---|
+| A capability record from a smoke run (M07-T10 only), on the installed LiteLLM | `verified` |
+| The same record on another LiteLLM version | `unverified`, warning "verified on LiteLLM <v>" |
+| A record from an approved experiment (`source: experiment`), or LiteLLM's map says yes | `unverified` |
+| LiteLLM's map says no | `unknown`, with a warning (the map is not authoritative) |
+| Nothing | `unknown` |
+| A provider API reports it missing (a record, `source: provider_api`) | `known_incompatible` |
+
+**Why this shape.** The bundled LiteLLM map is a convenient local hint, not evidence about the
+user's provider account, so it can never prove (`verified`) or disprove (`known_incompatible`)
+anything. Alternatives considered: keeping the M05 refusal on the map's "no" (rejected in A1:
+it refused models the provider can serve), and a hand-maintained catalog (rejected by the
+architecture: records with evidence, not a catalog). Trade-off: a model that really cannot do
+something now fails at call time with the existing controlled errors, instead of before the
+session; the warnings in the settings page and the session header make that risk visible.
+
+**Records.** `capabilities/<provider>.yaml`, validated with `extra="forbid"` and
+`schema_version: 1`; read at startup (`capability_records_invalid` stops the app). A record names
+its evidence (`evidence_ref`, a repository path), the LiteLLM and app versions and the date. Only
+`smoke_test` may say `verified`. The V1 seeds are `unverified` and point at the M01, M02 and M05
+experiment reports.
+
+**Eligibility (D5).** `check_eligibility(capabilities, required)` returns `eligible`,
+`eligible_with_warnings` or `incompatible`. Required per task: decisions, summaries and reports need
+`structured_output`; a decision step with tools also needs `tool_calling` and
+`tools_with_structured_output`; responses need `streaming`. Per profile: Fast needs the decision-with-
+tools set, Balanced `streaming`, Quality `structured_output`. The gateway (call time), session
+creation, the report request and discovery all call it; only `incompatible` refuses, with
+`model_capability_missing` (A2).
+
+**Discovery (D6).** `ModelDiscoveryService.discover(provider)` is the only outbound call outside a
+turn: `GET` the provider's OpenAI-compatible model list with the key in a header, one attempt,
+10 s per request, at most 10 pages (`has_more`/`after`, unverified for both providers). It hides
+non-chat models by name and by LiteLLM's `mode`, and models with a `known_incompatible` required
+capability. Errors: `provider_key_missing` (409), and 502 for `provider_auth_failed`,
+`provider_permission_denied`, `provider_quota_exhausted` and `discovery_failed`. Baseten, whose
+list endpoint is unverified, falls back to the configured model with a warning for any failure
+that is not a key problem. Fake mode lists the configured model without any request. The result is
+cached in memory per provider for one hour, and cleared when that provider's key changes.
+
+**Session models (D7).** `POST /api/sessions` takes an optional `model_config {fast, balanced,
+quality}`; each model is the default or in the session provider's current discovery result. The
+stored `interview_sessions.model_config` is v2 (`app.interview.model_config`): the three IDs plus a
+`capability_snapshot` (required statuses per profile, warnings, LiteLLM version, time). v1 rows
+(no `schema_version`) stay readable.

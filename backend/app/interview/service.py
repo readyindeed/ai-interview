@@ -28,9 +28,9 @@ takes a caller's transaction.
 
 import asyncio
 import uuid
-from collections.abc import Coroutine
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from importlib import metadata
 from typing import Any, Literal
 
@@ -52,6 +52,7 @@ from app.content.projection import (
 )
 from app.interview import session_constraints
 from app.interview.domain.state import DomainState
+from app.interview.model_config import ProfileSnapshot, parse_model_config, stored_model_config
 from app.interview.models import (
     ONE_RUNNING_TURN_INDEX,
     InterviewSession,
@@ -59,7 +60,10 @@ from app.interview.models import (
     PhaseTransition,
     Turn,
 )
-from app.llm.contracts import ModelConfig
+from app.llm.capabilities import check_eligibility, required_for_profile
+from app.llm.contracts import ModelCapabilities, ModelConfig, Profile
+from app.llm.gateway import model_capabilities
+from app.llm.model_ids import check_model_id
 from app.settings.credentials import PROVIDERS, CredentialStore
 
 logger = structlog.stdlib.get_logger(__name__)
@@ -106,6 +110,10 @@ type ErrorCode = Literal[
     "state_conflict",
     # M04 D10: the turn's ``canvas_version`` is not the draft's version.
     "canvas_out_of_sync",
+    # M07 D7, A2 (REA-77): a requested model the session cannot use.
+    "provider_not_supported",
+    "model_not_discovered",
+    "model_capability_missing",
 ]
 
 _MESSAGES: dict[ErrorCode, str] = {
@@ -126,6 +134,12 @@ _MESSAGES: dict[ErrorCode, str] = {
     "session_completed": "This session has ended.",
     "state_conflict": "The session changed in the meantime. Reload its state and try again.",
     "canvas_out_of_sync": "The canvas changed since it was last saved. Save it and submit again.",
+    "provider_not_supported": "A model ID must not name a provider. Use the provider's own "
+    "model ID.",
+    "model_not_discovered": "This model is not in the provider's discovered model list. "
+    "Discover the provider's models first, or use the default model.",
+    "model_capability_missing": "This model cannot do what the interview needs. "
+    "Choose another model.",
 }
 
 
@@ -275,12 +289,28 @@ def _clean_content(content: str) -> str:
 
 def _model_config(row: InterviewSession) -> ModelConfig:
     try:
-        return ModelConfig.model_validate(row.model_config)
+        return parse_model_config(row.model_config)[0]
     except ValidationError:
         raise StoredDataError("interview_sessions.model_config failed validation") from None
 
 
 # --- Sessions ---------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class RequestedModels:
+    """``POST /api/sessions`` ``model_config`` (M07 D7): ``None`` is the provider default."""
+
+    fast: str | None = None
+    balanced: str | None = None
+    quality: str | None = None
+
+
+_PROFILES: tuple[Profile, ...] = ("fast", "balanced", "quality")
+
+
+def _never_discovered(provider: str, model: str) -> bool:
+    return False
 
 
 async def create_session(
@@ -291,21 +321,32 @@ async def create_session(
     credentials: CredentialStore,
     scenario_id: str,
     provider: str,
+    requested: RequestedModels | None = None,
+    is_discovered: Callable[[str, str], bool] = _never_discovered,
 ) -> InterviewSession:
-    """Snapshots the scenario and freezes the provider and its models (D4, D11).
+    """Snapshots the scenario and freezes the provider, its models and what was known
+    about their capabilities (D4, D11; M07 D7).
 
     The key check is skipped in ``fake`` mode, where no provider is called (D15).
+    Each requested model must pass the D1 ID rule (``provider_not_supported``,
+    ``validation_error``) and be the provider's default or in ``is_discovered``,
+    the session provider's current discovery result (``model_not_discovered``).
+    Then each profile's required capabilities (D5) are checked: a
+    ``known_incompatible`` one refuses (``model_capability_missing``, A2);
+    unverified or unknown ones are stored as warnings. Nothing is switched.
     """
     if provider not in PROVIDERS:
         raise InterviewError("validation_error")
     scenario = catalog.get(scenario_id)
     if scenario is None:
         raise InterviewError("scenario_not_found")
-    model = settings.model_for(provider)
-    if model is None:
+    default = settings.model_for(provider)
+    if default is None:
         raise InterviewError("model_not_configured")
     if settings.llm_adapter != "fake" and credentials.key(provider) is None:
         raise InterviewError("provider_key_missing")
+    models = _resolve_models(provider, default, requested or RequestedModels(), is_discovered)
+    stored_models = await _checked_model_config(settings, provider, models)
 
     snapshot = ScenarioSnapshot.from_scenario(scenario)
     row = InterviewSession(
@@ -315,7 +356,7 @@ async def create_session(
         scenario_snapshot=snapshot.model_dump(mode="json"),
         snapshot_schema_version=snapshot.snapshot_schema_version,
         provider=provider,
-        model_config=ModelConfig.single(model).model_dump(),
+        model_config=stored_models,
         app_version=app_version(),
     )
     async with sessionmaker() as db, db.begin():
@@ -323,6 +364,66 @@ async def create_session(
     async with sessionmaker() as db:
         # Re-read for the server defaults (status, state_version, timestamps).
         return await _get_session(db, row.id)
+
+
+def _resolve_models(
+    provider: str,
+    default: str,
+    requested: RequestedModels,
+    is_discovered: Callable[[str, str], bool],
+) -> ModelConfig:
+    chosen: dict[Profile, str] = {}
+    for profile in _PROFILES:
+        model = getattr(requested, profile)
+        if model is None:
+            chosen[profile] = default
+            continue
+        check = check_model_id(model)
+        if check == "provider_prefix":
+            raise InterviewError("provider_not_supported")
+        if check == "invalid":
+            raise InterviewError("validation_error")
+        if model != default and not is_discovered(provider, model):
+            raise InterviewError("model_not_discovered")
+        chosen[profile] = model
+    return ModelConfig(**chosen)
+
+
+async def _checked_model_config(
+    settings: Settings, provider: str, models: ModelConfig
+) -> dict[str, Any]:
+    """The v2 ``model_config`` (``app.interview.model_config``), after the D5 check.
+
+    In fake mode nothing is checked: the snapshot holds no statuses."""
+    profiles: dict[Profile, ProfileSnapshot] = {}
+    extra_warnings: list[str] = []
+    checked: dict[str, ModelCapabilities | None] = {}
+    for profile in _PROFILES:
+        model = models.model_for(profile)
+        if model not in checked:
+            # Local records and LiteLLM's map, no network; the first call imports
+            # LiteLLM, so it runs off the event loop.
+            checked[model] = await asyncio.to_thread(model_capabilities, settings, provider, model)
+        capabilities = checked[model]
+        if capabilities is None:
+            profiles[profile] = ProfileSnapshot(model=model, capabilities={})
+            continue
+        required = required_for_profile(profile)
+        if check_eligibility(capabilities, required).verdict == "incompatible":
+            logger.info("session_model_refused", provider=provider, model=model, profile=profile)
+            raise InterviewError("model_capability_missing")
+        profiles[profile] = ProfileSnapshot(
+            model=model, capabilities={c: capabilities.status(c) for c in required}
+        )
+        extra_warnings.extend(capabilities.warnings)
+    litellm_version = None if settings.llm_adapter == "fake" else metadata.version("litellm")
+    return stored_model_config(
+        models,
+        profiles=profiles,
+        extra_warnings=extra_warnings,
+        litellm_version=litellm_version,
+        checked_at=datetime.now(UTC),
+    )
 
 
 async def _get_session(

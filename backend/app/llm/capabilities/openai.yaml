@@ -1,0 +1,38 @@
+# Capability records for OpenAI (M07 D4, REA-77). Loaded at startup; an invalid
+# file stops the app. Only an M07-T10 smoke run may set ``verified``. Seeds come
+# from recorded, approved paid runs (source ``experiment``): unverified only.
+# A capability without a record is read from LiteLLM's bundled map (A1).
+schema_version: 1
+records:
+  - provider: openai
+    model_id: gpt-5.4-mini
+    litellm_model: openai/gpt-5.4-mini
+    capability: structured_output
+    status: unverified
+    source: experiment
+    # REA-118: the real strict InterviewDecision schema accepted in one call.
+    evidence_ref: docs/development/experiments/M02-decision-first.md
+    litellm_version: 1.111.0
+    app_version: 0.1.0
+    checked_at: 2026-12-03
+  - provider: openai
+    model_id: gpt-5.4-mini
+    litellm_model: openai/gpt-5.4-mini
+    capability: tool_calling
+    status: unverified
+    source: experiment
+    # REA-40 spike: valid tool calls with tools and the strict schema in one call.
+    evidence_ref: docs/development/experiments/M05-tool-spike.md
+    litellm_version: 1.111.0
+    app_version: 0.1.0
+    checked_at: 2026-12-09
+  - provider: openai
+    model_id: gpt-5.4-mini
+    litellm_model: openai/gpt-5.4-mini
+    capability: tools_with_structured_output
+    status: unverified
+    source: experiment
+    evidence_ref: docs/development/experiments/M05-tool-spike.md
+    litellm_version: 1.111.0
+    app_version: 0.1.0
+    checked_at: 2026-12-09

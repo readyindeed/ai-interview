@@ -33,7 +33,7 @@ from app.interview.context_policy import summary_pack
 from app.interview.domain.phases import Phase
 from app.interview.service import TranscriptEntry
 from app.interview.workflow.prompts import render_pack, summary_prompt_ref
-from app.llm.contracts import Correlation, ModelConfig, ModelWindow
+from app.llm.contracts import Correlation, ModelCapabilities, ModelConfig, ModelWindow
 from app.llm.errors import LlmError, ProviderMismatchError
 from app.llm.fake import FakeLlmAdapter, FakeStructured
 from app.llm.gateway import LlmGateway
@@ -341,7 +341,11 @@ async def test_a_failed_summary_has_its_d14_code_and_logs_the_gateway_code(
 
 
 async def test_a_model_without_structured_output_is_a_controlled_error_before_any_call() -> None:
-    subject, fake = summarizer(FakeStructured(answer()), structured_support="unsupported")
+    # M07 A1: ``known_incompatible`` (was ``unsupported`` from the map) refuses.
+    subject, fake = summarizer(
+        FakeStructured(answer()),
+        capabilities=ModelCapabilities(structured_output="known_incompatible"),
+    )
     with structlog.testing.capture_logs() as logs, pytest.raises(LlmError) as raised:
         await subject.summarize(session_id=SESSION, phase=PHASE.value, pack=pack())
     assert (raised.value.code, raised.value.retryable) == ("model_capability_missing", False)

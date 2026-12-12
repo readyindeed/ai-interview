@@ -28,7 +28,7 @@ from app.interview import phase_summaries, service
 from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase
 from app.interview.models import InterviewSession, Message, PhaseTransition, Turn
 from app.interview.phase_summaries import ensure_phase_summaries
-from app.llm.contracts import Correlation, LlmRequest, ModelConfig
+from app.llm.contracts import Correlation, LlmRequest, ModelCapabilities, ModelConfig
 from app.llm.errors import LlmError, ProviderMismatchError
 from app.llm.fake import FakeLlmAdapter, FakeStructured
 from app.llm.gateway import LlmGateway
@@ -680,7 +680,13 @@ async def test_a_model_without_structured_output_is_a_controlled_error(
 ) -> None:
     seeded = await new_session(sessionmaker, test_settings, catalog)
     await seed(sessionmaker, seeded, {INTRO: two_turns(INTRO)}, current=REQUIREMENTS)
-    gateway, fake = gateway_for(sessionmaker, seeded, answer(), structured_support="unsupported")
+    # M07 A1: ``known_incompatible`` refuses (was ``unsupported`` from the map).
+    gateway, fake = gateway_for(
+        sessionmaker,
+        seeded,
+        answer(),
+        capabilities=ModelCapabilities(structured_output="known_incompatible"),
+    )
     with pytest.raises(LlmError) as raised:
         await ensure_phase_summaries(sessionmaker, gateway, session_id=seeded.session_id)
     assert (raised.value.code, raised.value.retryable) == ("model_capability_missing", False)

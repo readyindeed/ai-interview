@@ -1638,3 +1638,58 @@ describe('ChatView', () => {
     expect(screen.queryByRole('textbox', { name: 'Your message' })).toBeNull()
   })
 })
+
+// M07 D5, D7 (REA-77): the session header names what runs unverified.
+describe('ChatView capability warnings', () => {
+  function serve(warnings: string[] | undefined) {
+    const loaded = detail()
+    const session =
+      warnings === undefined
+        ? loaded.session
+        : { ...loaded.session, capability_warnings: warnings }
+    fetchMock.mockImplementation((input) => {
+      const url = input as string
+      if (url.endsWith('/state')) {
+        return Promise.resolve(jsonResponse(stateView()))
+      }
+      return Promise.resolve(jsonResponse({ ...loaded, session }))
+    })
+  }
+
+  const fetchMock = vi.fn<typeof fetch>()
+
+  beforeEach(() => {
+    vi.stubGlobal('fetch', fetchMock)
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    fetchMock.mockReset()
+    cleanup()
+  })
+
+  it('shows the stored warnings in the session header', async () => {
+    serve(['Fast (gpt-5.4-mini): structured output unverified.'])
+    render(<ChatView sessionId={SESSION} onConfigureKey={() => undefined} />)
+    const note = await screen.findByRole('note', {
+      name: 'Model capability warnings',
+    })
+    expect(
+      within(note).getByText(
+        'Fast (gpt-5.4-mini): structured output unverified.',
+      ),
+    ).toBeDefined()
+  })
+
+  it('shows nothing when there is no warning or no snapshot', async () => {
+    for (const warnings of [[], undefined]) {
+      serve(warnings)
+      render(<ChatView sessionId={SESSION} onConfigureKey={() => undefined} />)
+      await screen.findByRole('textbox', { name: 'Your message' })
+      expect(
+        screen.queryByRole('note', { name: 'Model capability warnings' }),
+      ).toBeNull()
+      cleanup()
+    }
+  })
+})

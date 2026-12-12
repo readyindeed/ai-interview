@@ -650,9 +650,26 @@ export default function ChatView({
     (notice?.kind === 'stopped' ||
       (notice?.kind === 'error' && notice.error.retryable))
 
+  // M07 D5, D7: stored at creation; a session from before REA-77 has none.
+  const capabilityWarnings = detail.session.capability_warnings ?? []
+
   return (
     <div className="chat">
       {reloadAlert}
+      {capabilityWarnings.length > 0 && (
+        <div
+          role="note"
+          aria-label="Model capability warnings"
+          className="warning"
+        >
+          <p>This session runs on model capabilities that are not verified:</p>
+          <ul>
+            {capabilityWarnings.map((warning) => (
+              <li key={warning}>{warning}</li>
+            ))}
+          </ul>
+        </div>
+      )}
       {sessionState !== null && <PhaseStepper phases={sessionState.phases} />}
       {sessionState !== null && !completed && (
         <SessionControls

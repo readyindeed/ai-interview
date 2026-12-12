@@ -98,13 +98,13 @@ import structlog
 from pydantic import BaseModel, ValidationError
 
 from app.config import Settings
+from app.llm.capabilities import check_eligibility, required_for_task
 from app.llm.contracts import (
     AdapterStreamEvent,
     AttemptRecord,
     AttemptStatus,
     AttemptTrace,
     CallParams,
-    CapabilityStatus,
     ChatMessage,
     Correlation,
     DecisionStep,
@@ -123,7 +123,6 @@ from app.llm.contracts import (
     StructuredAnswer,
     StructuredOutput,
     StructuredResult,
-    StructuredSupport,
     Task,
     TextDelta,
     TokenCount,
@@ -338,6 +337,9 @@ class LlmGateway:
         """
         self._check(request)
         _check_no_tools(request)
+        self._check_capabilities(
+            request, self._adapter.model_capabilities(request.model), tools=False
+        )
         params = self._stream_params(request)
         run = functools.partial(self._stream_attempt, request)
         async with aclosing(self._attempts(request, params, run)) as events:
@@ -348,9 +350,10 @@ class LlmGateway:
         """One structured, non-streamed call, parsed into ``schema`` (M02 D9).
 
         * Before any call: the session's provider and model (as ``stream``), then
-          the model's structured-output support. ``unsupported`` raises
-          ``model_capability_missing`` (not retryable) and nothing is recorded;
-          ``unknown`` is allowed with a logged warning.
+          the model's ``structured_output`` capability (M07 D5).
+          ``known_incompatible`` raises ``model_capability_missing`` (not
+          retryable) and nothing is recorded; ``unverified`` is allowed,
+          ``unknown`` with a logged warning (A1).
         * The schema sent is strict (``strict_json_schema``). There is never a
           fallback to JSON mode or to prompt-only JSON.
         * The same attempt loop as ``stream``: retries, the recorded attempt,
@@ -374,7 +377,9 @@ class LlmGateway:
         """``invoke_structured``, with the id of the call that answered (M06 D6)."""
         self._check(request)
         _check_no_tools(request)
-        self._check_structured_support(request)
+        self._check_capabilities(
+            request, self._adapter.model_capabilities(request.model), tools=False
+        )
         output = StructuredOutput(name=schema.__name__, json_schema=strict_json_schema(schema))
         params = self._structured_params(request)
         run = functools.partial(self._structured_attempt, request, output, schema)
@@ -398,14 +403,17 @@ class LlmGateway:
 
         * **Before any call.** The session's provider, model and profile (as
           ``invoke_structured``), task ``decision`` only. Then the model's
-          capabilities (``LlmAdapter.model_capabilities``): structured output
-          always, tools when ``tools`` is not empty. ``unsupported`` raises
+          capabilities (``LlmAdapter.model_capabilities``, M07 D5): structured
+          output always; tool calling and tools with structured output when
+          ``tools`` is not empty. ``known_incompatible`` raises
           ``model_capability_missing`` (not retryable, no record); nothing is
-          switched. ``unverified`` is allowed with one warning per step.
+          switched. ``unverified`` is allowed, ``unknown`` with one warning per
+          step (A1).
         * **What is sent.** ``tools`` replaces any on the request; none means no
           ``tools`` parameter (tool-less phases, finalization). The parallel
           flag (``parallel_tool_calls``, false in D4) is sent with tools only
-          when the model's map verifies it (REA-70 S1): Baseten gets none.
+          when its capability is ``verified`` or ``unverified`` (M07 A1; REA-70
+          S1): Baseten's default model, which no source supports, gets none.
         * **Retries and records.** The attempt loop of ``invoke_structured``:
           a retried step is still one step, each attempt one ``llm_calls`` row
           whose ``params`` hold the tools offered, the flag as sent and the
@@ -427,8 +435,11 @@ class LlmGateway:
                 "a decision step must use the decision task", code="internal_error", retryable=False
             )
         capabilities = self._adapter.model_capabilities(request.model)
-        self._check_step_capabilities(request, capabilities, tools=bool(tools))
-        send_parallel = bool(tools) and capabilities.supports_parallel_flag == "verified"
+        self._check_capabilities(request, capabilities, tools=bool(tools))
+        send_parallel = bool(tools) and capabilities.parallel_tool_calls in (
+            "verified",
+            "unverified",
+        )
         request = request.model_copy(
             update={
                 "tools": list(tools),
@@ -450,56 +461,39 @@ class LlmGateway:
             raise LlmError("the decision step gave no single answer", code="internal_error")
         return steps[0]
 
-    def _check_step_capabilities(
+    def _check_capabilities(
         self, request: LlmRequest, capabilities: ModelCapabilities, *, tools: bool
     ) -> None:
-        needed = ["supports_structured_output"]
-        if tools:
-            needed += ["supports_tools", "supports_parallel_flag"]
-        unverified: list[str] = []
-        for name in needed:
-            status = getattr(capabilities, name)
-            if status == "unsupported" and name != "supports_parallel_flag":
-                # The flag is optional: an unsupported one is simply not sent.
-                logger.warning(
-                    "llm_capability_missing",
-                    capability=name,
-                    provider=request.provider,
-                    model=request.model,
-                )
-                raise LlmError(
-                    "the session's model lacks a capability the decision needs; "
-                    "start a new session with another model",
-                    code="model_capability_missing",
-                    before_call=True,
-                )
-            if status == "unverified":
-                unverified.append(name)
-        if unverified:
+        """The call-time check (M07 D5, A1, A2): what ``request.task`` needs, through
+        the one eligibility function. A ``known_incompatible`` capability refuses
+        the call before it is made; the model is never switched. Unverified and
+        unknown ones are allowed; only ``unknown`` ones (no source says the model
+        can do it) are logged, once per call, as before A1. ``unverified`` is the
+        normal V1 state, shown in the UI and the session snapshot instead."""
+        required = required_for_task(request.task, tools=tools)
+        result = check_eligibility(capabilities, required)
+        if result.verdict == "incompatible":
             logger.warning(
-                "llm_capability_unverified",
-                capabilities=unverified,
+                "llm_capability_missing",
+                capabilities=list(result.incompatible),
                 provider=request.provider,
                 model=request.model,
-            )
-
-    def _check_structured_support(self, request: LlmRequest) -> None:
-        support = self._adapter.structured_output_support(request.model)
-        if support == "unsupported":
-            logger.warning(
-                "llm_structured_output_unsupported",
-                provider=request.provider,
-                model=request.model,
+                task=request.task,
             )
             raise LlmError(
-                "the session's model cannot answer with a strict JSON schema",
+                "the session's model cannot do what this call needs; "
+                "start a new session with another model",
                 code="model_capability_missing",
                 before_call=True,
             )
-        if support == "unknown":
-            # D9: unverified is allowed, with a warning (re-validated at milestone start).
+        unknown = [c for c in result.uncertain if capabilities.status(c) == "unknown"]
+        if unknown:
             logger.warning(
-                "llm_structured_output_unverified", provider=request.provider, model=request.model
+                "llm_capability_unverified",
+                capabilities=unknown,
+                provider=request.provider,
+                model=request.model,
+                task=request.task,
             )
 
     async def _attempts[T](
@@ -1032,39 +1026,44 @@ def _litellm_adapter(provider: str, key_provider: KeyProvider) -> OpenAIAdapter 
     return BasetenAdapter(key_provider=key_provider)
 
 
-def model_capability(settings: Settings, provider: str, model: str) -> CapabilityStatus | None:
-    """What the settings page shows for a model: ``verified``, ``unverified`` or unknown.
+def model_capabilities(settings: Settings, provider: str, model: str) -> ModelCapabilities | None:
+    """``model``'s D4 status per capability (M07 D4, A1): the capability records,
+    then LiteLLM's local map. ``None`` in fake mode, where LiteLLM is not loaded
+    and there is nothing to check.
 
-    ``None`` when no check exists: in fake mode (LiteLLM is not loaded). The check reads
-    LiteLLM's local model map and makes no network call. The first call imports
-    LiteLLM, which takes seconds; callers on the event loop run it in a thread.
-
-    A model the map marks as unable to stream is reported ``unverified`` here.
-    Session creation does not refuse it yet: D11 requires that, and it is still
-    open (REA-111 records the gap).
+    No network and no key. The first call imports LiteLLM, which takes seconds;
+    callers on the event loop run it in a thread. Session creation, the report
+    request, the settings page and discovery use it with
+    ``app.llm.capabilities.check_eligibility``, the same rule as the gateway.
     """
     if provider not in SUPPORTED_PROVIDERS:
         raise ValueError(f"unsupported provider {provider!r}")
     if settings.llm_adapter == "fake":
         return None
-    try:
-        # No key is needed: the check never calls the provider.
-        return _litellm_adapter(provider, lambda: None).capability_status(model)
-    except LlmError:
-        return "unverified"
+    return _litellm_adapter(provider, lambda: None).model_capabilities(model)
 
 
-def structured_output_support(
-    settings: Settings, provider: str, model: str
-) -> StructuredSupport | None:
-    """Whether ``model`` can answer with a strict JSON schema (M06 A22), so a report
-    request can be refused before any paid call. ``None`` in fake mode.
-
-    Like ``model_capability``: LiteLLM's local map, no network, and a slow first call.
-    """
+def model_metadata(settings: Settings, provider: str, model: str) -> ModelMetadata | None:
+    """What discovery merges from LiteLLM's map for one listed model (M07 D6): its
+    capabilities, its limits and what the map says it is for. ``None`` in fake mode.
+    No network; a slow first call, like ``model_capabilities``."""
     if provider not in SUPPORTED_PROVIDERS:
         raise ValueError(f"unsupported provider {provider!r}")
     if settings.llm_adapter == "fake":
         return None
-    # No key is needed: the check never calls the provider.
-    return _litellm_adapter(provider, lambda: None).structured_output_support(model)
+    from app.llm.adapters.litellm_common import model_mode
+
+    adapter = _litellm_adapter(provider, lambda: None)
+    return ModelMetadata(
+        capabilities=adapter.model_capabilities(model),
+        window=adapter.model_window(model),
+        mode=model_mode(adapter.litellm_model(model)),
+    )
+
+
+@dataclass(frozen=True)
+class ModelMetadata:
+    capabilities: ModelCapabilities
+    window: ModelWindow
+    # LiteLLM's ``mode`` (``chat``, ``embedding``...); ``None`` when unknown.
+    mode: str | None

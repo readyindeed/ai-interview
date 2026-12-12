@@ -10,6 +10,9 @@ dependencies = [
     "alembic>=1.20.1,<2",
     "asyncpg>=0.32.0,<1",
     "fastapi>=0.165.0,<1",
+    # M07 D6 (REA-77): model discovery's HTTP client, approved as a runtime
+    # dependency on 2026-11-27 (M07 user-approved decisions). Dev-only before (M00 D3).
+    "httpx>=0.29.0,<1",
     # Exact pins (M02 D14, REA-19): the latest patches at least 7 days old on
     # 2026-12-02. tests/unit/test_supply_chain.py checks the pins and the lock.
     "langchain-core==1.8.4",
@@ -36,7 +39,6 @@ dev = [
     "mypy>=2.4.1,<3",
     "pytest>=9.2.0,<10",
     "pytest-asyncio>=1.5.0,<2",
-    "httpx>=0.29.0,<1",
 ]
 
 [build-system]

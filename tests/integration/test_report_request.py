@@ -19,7 +19,7 @@ from app.canvas.repository import CanvasRevisionRow
 from app.config import Settings
 from app.factory import create_app
 from app.interview.models import Message
-from app.llm.contracts import ModelConfig
+from app.llm.contracts import ModelCapabilities, ModelConfig
 from app.llm.fake import FakeStructured
 from app.llm.gateway import AttemptRecorder, AttemptTracer, LlmGateway
 from app.observability.models import LlmCall
@@ -274,22 +274,25 @@ async def test_a_key_is_needed(sessionmaker: Maker, test_settings: Settings) -> 
 
 
 @pytest.mark.parametrize(
-    ("support", "expected"), [("unsupported", 422), ("unknown", 202), ("supported", 202)]
+    # M07 A1 (was unsupported 422 / unknown 202 / supported 202): only
+    # ``known_incompatible`` refuses; a map that says no is ``unknown``.
+    ("status", "expected"),
+    [("known_incompatible", 422), ("unknown", 202), ("unverified", 202), ("verified", 202)],
 )
 async def test_the_quality_model_must_support_structured_output(
     sessionmaker: Maker,
     test_settings: Settings,
     monkeypatch: pytest.MonkeyPatch,
-    support: str,
+    status: str,
     expected: int,
 ) -> None:
     asked: list[str] = []
 
-    def supports(model: str) -> str:
-        asked.append(model)
-        return support
+    def capabilities(provider: str, model: str, litellm_model: str) -> ModelCapabilities:
+        asked.append(litellm_model)
+        return ModelCapabilities(structured_output=status)  # type: ignore[arg-type]
 
-    monkeypatch.setattr("app.llm.adapters.openai.structured_output_support", supports)
+    monkeypatch.setattr("app.llm.adapters.openai.model_capabilities", capabilities)
     session_id = await finished_session(sessionmaker, test_settings)
     await set_session(
         sessionmaker,

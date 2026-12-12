@@ -313,24 +313,35 @@ def test_plain_messages_keep_their_wire_shape() -> None:
 
 
 def test_the_default_models_capabilities_in_the_pinned_map() -> None:
-    """REA-40: both verified for tools and schema; Baseten's parallel flag unverified."""
+    """M07 A1 (was ``verified`` from the map, REA-40): the records and the pinned map.
+    The parallel flag keeps its REA-70 behaviour: OpenAI's map says yes
+    (``unverified``, sent), Baseten's says nothing (``unknown``, not sent)."""
     assert OPENAI.adapter().model_capabilities(OPENAI.model) == ModelCapabilities(
-        supports_tools="verified",
-        supports_parallel_flag="verified",
-        supports_structured_output="verified",
+        structured_output="unverified",
+        tool_calling="unverified",
+        tools_with_structured_output="unverified",
+        streaming="unverified",
+        streaming_usage="unknown",
+        cost_known="unverified",
+        parallel_tool_calls="unverified",
     )
     assert BASETEN.adapter().model_capabilities(BASETEN.model) == ModelCapabilities(
-        supports_tools="verified",
-        supports_parallel_flag="unverified",
-        supports_structured_output="verified",
+        structured_output="unverified",
+        tool_calling="unverified",
+        tools_with_structured_output="unverified",
+        streaming="unverified",
+        streaming_usage="unverified",
+        cost_known="unverified",
+        parallel_tool_calls="unknown",
     )
 
 
 @pytest.mark.parametrize(
     ("value", "status"),
-    [(True, "verified"), (False, "unsupported"), (None, "unverified"), ("yes", "unverified")],
+    # M07 A1 (was verified / unsupported / unverified / unverified).
+    [(True, "unverified"), (False, "unknown"), (None, "unknown"), ("yes", "unknown")],
 )
-def test_a_map_value_gives_one_of_three_statuses(
+def test_a_map_value_gives_an_a1_status(
     monkeypatch: pytest.MonkeyPatch, value: object, status: str
 ) -> None:
     info = {
@@ -339,21 +350,28 @@ def test_a_map_value_gives_one_of_three_statuses(
         "supports_response_schema": value,
     }
     monkeypatch.setattr(litellm_common.litellm, "get_model_info", lambda model: info)
-    capabilities = OPENAI.adapter().model_capabilities(OPENAI.model)
-    assert set(capabilities.model_dump().values()) == {status}
+    # A model without capability records, so only the map speaks.
+    capabilities = OPENAI.adapter().model_capabilities("model-without-records")
+    read = (
+        capabilities.tool_calling,
+        capabilities.parallel_tool_calls,
+        capabilities.structured_output,
+    )
+    assert set(read) == {status}
 
 
-def test_a_model_missing_from_the_map_is_unverified_everywhere(
+def test_a_model_missing_from_the_map_is_unknown_everywhere(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """M07 A1 (was ``unverified``): no data is ``unknown``, never incompatible. One
+    reading serves every check, so structured output and tools cannot disagree."""
+
     def unknown(model: str) -> dict[str, Any]:
         raise Exception("not mapped")
 
     monkeypatch.setattr(litellm_common.litellm, "get_model_info", unknown)
-    capabilities = OPENAI.adapter().model_capabilities(OPENAI.model)
-    assert set(capabilities.model_dump().values()) == {"unverified"}
-    # The M02 check reads the same value, so the two cannot disagree.
-    assert OPENAI.adapter().structured_output_support(OPENAI.model) == "unknown"
+    capabilities = OPENAI.adapter().model_capabilities("model-without-records")
+    assert set(capabilities.statuses().values()) == {"unknown"}
 
 
 # --- Retries, keys and logs -------------------------------------------------------------------

@@ -1,0 +1,61 @@
+# Capability records for Baseten (M07 D4, REA-77). Loaded at startup; an invalid
+# file stops the app. Only an M07-T10 smoke run may set ``verified``. Seeds come
+# from recorded, approved paid runs (source ``experiment``): unverified only.
+# A capability without a record is read from LiteLLM's bundled map (A1).
+schema_version: 1
+records:
+  - provider: baseten
+    model_id: deepseek-ai/DeepSeek-V4.1-Flash-1017
+    litellm_model: baseten/deepseek-ai/DeepSeek-V4.1-Flash-1017
+    capability: structured_output
+    status: unverified
+    source: experiment
+    # REA-16 paid run 2: strict schemas, including the M02 decision's shapes.
+    evidence_ref: docs/development/experiments/M01-baseten-eligibility.md
+    litellm_version: 1.111.0
+    app_version: 0.1.0
+    checked_at: 2026-11-30
+  - provider: baseten
+    model_id: deepseek-ai/DeepSeek-V4.1-Flash-1017
+    litellm_model: baseten/deepseek-ai/DeepSeek-V4.1-Flash-1017
+    capability: streaming
+    status: unverified
+    source: experiment
+    evidence_ref: docs/development/experiments/M01-baseten-eligibility.md
+    litellm_version: 1.111.0
+    app_version: 0.1.0
+    checked_at: 2026-11-30
+  - provider: baseten
+    model_id: deepseek-ai/DeepSeek-V4.1-Flash-1017
+    litellm_model: baseten/deepseek-ai/DeepSeek-V4.1-Flash-1017
+    capability: streaming_usage
+    status: unverified
+    source: experiment
+    # Usage, reasoning tokens included, in the stream of every paid-run call.
+    evidence_ref: docs/development/experiments/M01-baseten-eligibility.md
+    litellm_version: 1.111.0
+    app_version: 0.1.0
+    checked_at: 2026-11-30
+  - provider: baseten
+    model_id: deepseek-ai/DeepSeek-V4.1-Flash-1017
+    litellm_model: baseten/deepseek-ai/DeepSeek-V4.1-Flash-1017
+    capability: tool_calling
+    status: unverified
+    source: experiment
+    # A forced tool call with valid arguments; with tool_choice=auto the model
+    # did not call the tool (M05 spike B1), so tool selection stays unverified.
+    evidence_ref: docs/development/experiments/M01-baseten-eligibility.md
+    litellm_version: 1.111.0
+    app_version: 0.1.0
+    checked_at: 2026-11-30
+  - provider: baseten
+    model_id: deepseek-ai/DeepSeek-V4.1-Flash-1017
+    litellm_model: baseten/deepseek-ai/DeepSeek-V4.1-Flash-1017
+    capability: tools_with_structured_output
+    status: unverified
+    source: experiment
+    # REA-40 spike: 5/5 calls with tools and the strict schema, no error.
+    evidence_ref: docs/development/experiments/M05-tool-spike.md
+    litellm_version: 1.111.0
+    app_version: 0.1.0
+    checked_at: 2026-12-09

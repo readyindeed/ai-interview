@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ApiError } from '../api/http'
 import {
+  type ModelChoices,
   type Provider,
   type ProviderStatus,
   createSession,
@@ -25,12 +26,15 @@ function blocker(
 interface Props {
   scenarioId: string | null
   providers: ProviderStatus[]
+  /** Per-profile models from the settings view; none means the defaults (M07 D7). */
+  choices?: ModelChoices
   onStarted: (sessionId: string) => void
 }
 
 export default function StartSession({
   scenarioId,
   providers,
+  choices = {},
   onStarted,
 }: Props) {
   const [provider, setProvider] = useState<Provider>('openai')
@@ -46,7 +50,11 @@ export default function StartSession({
     setBusy(true)
     setError(null)
     try {
-      const session = await createSession(scenarioId, provider)
+      const session = await createSession(
+        scenarioId,
+        provider,
+        choices[provider] ?? {},
+      )
       onStarted(session.id)
     } catch (caught) {
       setError(

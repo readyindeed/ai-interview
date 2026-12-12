@@ -6,8 +6,8 @@ check what is specific to it:
 
 * how an answer is read: tool calls, a decision, both, neither, and the
   REA-122 causes (refusal, filter, cut-off), in the agreed order;
-* the capability check before any call (``unsupported`` refused,
-  ``unverified`` allowed with one warning);
+* the capability check before any call (M07 A1: ``known_incompatible``
+  refused, ``unverified`` or ``unknown`` allowed with one warning);
 * what the adapter receives (tools, the parallel flag) and what each attempt
   records (``llm_calls.params``);
 * the shared attempt loop: a retried step is still one step.
@@ -60,9 +60,13 @@ TOOL = ToolDefinition(
 OTHER_TOOL = TOOL.model_copy(update={"name": "inspect_canvas"})
 
 ALL_VERIFIED = ModelCapabilities(
-    supports_tools="verified",
-    supports_parallel_flag="verified",
-    supports_structured_output="verified",
+    structured_output="verified",
+    tool_calling="verified",
+    tools_with_structured_output="verified",
+    streaming="verified",
+    streaming_usage="verified",
+    cost_known="verified",
+    parallel_tool_calls="verified",
 )
 
 
@@ -311,16 +315,21 @@ async def test_without_tools_neither_tools_nor_the_parallel_flag_are_sent() -> N
     assert output.name == "Answer", "the schema goes with every decision step"
 
 
-@pytest.mark.parametrize("status", ["unverified", "unsupported"])
-async def test_the_parallel_flag_is_sent_only_when_the_model_verifiably_supports_it(
-    status: str,
+@pytest.mark.parametrize(
+    ("status", "sent"),
+    [("verified", False), ("unverified", False), ("unknown", None), ("known_incompatible", None)],
+)
+async def test_the_parallel_flag_is_sent_only_when_some_source_supports_it(
+    status: str, sent: bool | None
 ) -> None:
-    """D4 read literally (REA-70 S1): Baseten's map has no value, so it gets no flag."""
-    capabilities = ALL_VERIFIED.model_copy(update={"supports_parallel_flag": status})
+    """M07 A1 (was: only ``verified``, REA-70 S1): ``verified`` or ``unverified`` sends
+    the flag, as before for a map that says yes; Baseten's map says nothing, so its
+    default model still gets none."""
+    capabilities = ALL_VERIFIED.model_copy(update={"parallel_tool_calls": status})
     adapter = fake(tool_answer(CALL), capabilities=capabilities)
     await step(make_gateway(adapter))
     ((request, _),) = adapter.structured_requests
-    assert request.parallel_tool_calls is None
+    assert request.parallel_tool_calls is sent
     assert request.tools == [TOOL]
 
 
@@ -375,12 +384,15 @@ async def test_streams_and_plain_structured_calls_never_carry_tools() -> None:
 # --- Capability check (D4, D14) ---------------------------------------------------------
 
 
-@pytest.mark.parametrize("missing", ["supports_tools", "supports_structured_output"])
-async def test_an_unsupported_capability_is_refused_before_any_provider_request(
+@pytest.mark.parametrize(
+    "missing", ["tool_calling", "structured_output", "tools_with_structured_output"]
+)
+async def test_a_known_incompatible_capability_is_refused_before_any_provider_request(
     missing: str,
 ) -> None:
+    """M07 A1 (was ``unsupported`` from the map): only ``known_incompatible`` refuses."""
     records: list[AttemptRecord] = []
-    capabilities = ALL_VERIFIED.model_copy(update={missing: "unsupported"})
+    capabilities = ALL_VERIFIED.model_copy(update={missing: "known_incompatible"})
     adapter = fake(tool_answer(CALL), capabilities=capabilities)
     gateway = make_gateway(adapter, records=records)
     with structlog.testing.capture_logs() as logs, pytest.raises(LlmError) as raised:
@@ -395,24 +407,27 @@ async def test_an_unsupported_capability_is_refused_before_any_provider_request(
     assert adapter.structured_requests == (), "no provider request"
     assert records == [], "not a provider attempt (REA-113)"
     (log,) = [entry for entry in logs if entry["event"] == "llm_capability_missing"]
-    assert (log["capability"], log["model"]) == (missing, "fast-model")
+    assert (log["capabilities"], log["model"]) == ([missing], "fast-model")
 
 
-async def test_unsupported_tools_do_not_block_a_step_without_tools() -> None:
+async def test_incompatible_tools_do_not_block_a_step_without_tools() -> None:
     """Finalization and tool-less phases ask for no tools, so they need none."""
-    capabilities = ALL_VERIFIED.model_copy(update={"supports_tools": "unsupported"})
+    capabilities = ALL_VERIFIED.model_copy(update={"tool_calling": "known_incompatible"})
     result = await step(
         make_gateway(fake(FakeStructured.of(VALID), capabilities=capabilities)), tools=[]
     )
     assert result.decision == VALID
 
 
-async def test_an_unverified_capability_proceeds_with_one_warning_and_is_recorded() -> None:
+async def test_an_unknown_capability_proceeds_with_one_warning_and_is_recorded() -> None:
+    """M07 A1: ``unknown`` (no source says yes) is logged; ``unverified`` is not."""
     records: list[AttemptRecord] = []
-    capabilities = ModelCapabilities(
-        supports_tools="unverified",
-        supports_parallel_flag="unverified",
-        supports_structured_output="verified",
+    capabilities = ALL_VERIFIED.model_copy(
+        update={
+            "tool_calling": "unknown",
+            "tools_with_structured_output": "unknown",
+            "structured_output": "unverified",
+        }
     )
     adapter = fake(tool_answer(CALL), capabilities=capabilities)
     gateway = make_gateway(adapter, records=records)
@@ -421,7 +436,7 @@ async def test_an_unverified_capability_proceeds_with_one_warning_and_is_recorde
     assert result.tool_calls == (CALL,)
     warnings = [entry for entry in logs if entry["event"] == "llm_capability_unverified"]
     assert len(warnings) == 1
-    assert warnings[0]["capabilities"] == ["supports_tools", "supports_parallel_flag"]
+    assert warnings[0]["capabilities"] == ["tool_calling", "tools_with_structured_output"]
     (record,) = records
     assert record.params.capabilities == capabilities
     # The session's provider and model, unchanged: no switch for an unverified model.
@@ -431,6 +446,19 @@ async def test_an_unverified_capability_proceeds_with_one_warning_and_is_recorde
         "fast-model",
         "fast-model",
     )
+
+
+async def test_a_model_the_map_says_cannot_do_tools_runs_with_a_warning() -> None:
+    """M07 A1 changes M05 D14: LiteLLM's "no" is ``unknown``, not a refusal."""
+    capabilities = ALL_VERIFIED.model_copy(update={"tool_calling": "unknown"})
+    adapter = fake(tool_answer(CALL), capabilities=capabilities)
+    with structlog.testing.capture_logs() as logs:
+        result = await step(make_gateway(adapter))
+    assert result.tool_calls == (CALL,)
+    assert len(adapter.structured_requests) == 1
+    assert [e["capabilities"] for e in logs if e["event"] == "llm_capability_unverified"] == [
+        ["tool_calling"]
+    ]
 
 
 async def test_a_fully_verified_model_logs_no_capability_warning() -> None:
@@ -484,10 +512,16 @@ async def test_each_attempt_records_the_prompt_and_the_tool_parameters() -> None
         "total_timeout_s": 45,
         "tools_offered": 2,
         "parallel_tool_calls": False,
+        # M07 A1 (approved for REA-77): one D4 status per capability, and warnings.
         "capabilities": {
-            "supports_tools": "verified",
-            "supports_parallel_flag": "verified",
-            "supports_structured_output": "verified",
+            "structured_output": "verified",
+            "tool_calling": "verified",
+            "tools_with_structured_output": "verified",
+            "streaming": "verified",
+            "streaming_usage": "verified",
+            "cost_known": "verified",
+            "parallel_tool_calls": "verified",
+            "warnings": [],
         },
     }
 
@@ -518,7 +552,7 @@ async def test_raw_arguments_never_reach_a_log_line_or_a_record() -> None:
     secret_call = NormalizedToolCall(
         id="call_9", name="estimate_capacity", arguments_raw=json.dumps({"x": SENTINEL_ARGUMENT})
     )
-    capabilities = ALL_VERIFIED.model_copy(update={"supports_tools": "unverified"})
+    capabilities = ALL_VERIFIED.model_copy(update={"tool_calling": "unknown"})
     adapter = fake(
         _transient(),
         tool_answer(secret_call),

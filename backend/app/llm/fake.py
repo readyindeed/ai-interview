@@ -32,8 +32,7 @@ script, separate from the stream script: a decision-first turn makes one
 structured call and one stream, and each list is read in its own order. An
 entry is a ``FakeStructured`` (the answer's raw text, so a test can script
 output that does not parse, plus how it ended: ``finish_reason`` and ``refused``,
-REA-122) or an ``LlmError``. ``structured_support`` is what
-``structured_output_support`` answers, ``supported`` by default. The demo
+REA-122) or an ``LlmError``. The demo
 decision (``DEMO_DECISION_JSON``, synthetic) answers once a book's ``decisions``
 run out, so fake mode can run a decision-first turn without a fixture.
 
@@ -45,7 +44,8 @@ mix plain decisions and tool steps in the order a turn makes them. A
 answer), with malformed ``arguments_raw`` or an unknown tool name. Transient
 errors are ``LlmError`` entries, as for any call. ``complete_structured``
 ignores scripted tool calls: an M02 call offers no tools. ``capabilities`` is
-what ``model_capabilities`` answers, all ``verified`` by default.
+what ``model_capabilities`` answers, every one ``verified`` by default (the fake
+can do everything; a test sets ``known_incompatible`` to see a refusal).
 
 **Summary calls (M03 D5, REA-31).** The first turn of a new phase makes a
 structured call with task ``summary``. In book and demo mode (the running app)
@@ -109,7 +109,6 @@ from app.llm.contracts import (
     StreamEnd,
     StructuredOutput,
     StructuredResult,
-    StructuredSupport,
     TextDelta,
     TokenCount,
     Usage,
@@ -123,11 +122,15 @@ FAKE_PRICING_SOURCE = "fake-fixture"
 # M03 D8, D9: the fake's model window and token estimate (see the module docstring).
 FAKE_MODEL_WINDOW = ModelWindow(max_input_tokens=128_000, max_output_tokens=16_384)
 FAKE_TOKENS_PER_MESSAGE = 4
-# M05 D14: the fake's model can do everything a decision step needs.
+# M07 D4: the fake's model can do everything; fake mode never reads LiteLLM's map.
 FAKE_CAPABILITIES = ModelCapabilities(
-    supports_tools="verified",
-    supports_parallel_flag="verified",
-    supports_structured_output="verified",
+    structured_output="verified",
+    tool_calling="verified",
+    tools_with_structured_output="verified",
+    streaming="verified",
+    streaming_usage="verified",
+    cost_known="verified",
+    parallel_tool_calls="verified",
 )
 
 # The demo answer, split into deltas so the UI sees a stream. Synthetic text.
@@ -316,7 +319,6 @@ class FakeLlmAdapter:
         fits_context: bool | None = None,
         pricing: ModelPricing | None = None,
         structured: Iterable[StructuredEntry] | None = None,
-        structured_support: StructuredSupport = "supported",
         window: ModelWindow = FAKE_MODEL_WINDOW,
         capabilities: ModelCapabilities = FAKE_CAPABILITIES,
         responder: Responder | None = None,
@@ -349,7 +351,6 @@ class FakeLlmAdapter:
         self.closed_streams = 0
         self._structured = structured_entries
         self._next_structured = 0
-        self._structured_support: StructuredSupport = structured_support
         self._structured_requests: list[tuple[LlmRequest, StructuredOutput]] = []
         self._capabilities = capabilities
         self._responder = responder
@@ -371,9 +372,6 @@ class FakeLlmAdapter:
     def structured_requests(self) -> tuple[tuple[LlmRequest, StructuredOutput], ...]:
         """Every structured call and decision step received (request and schema), in order."""
         return tuple(self._structured_requests)
-
-    def structured_output_support(self, model: str) -> StructuredSupport:
-        return self._structured_support
 
     def model_capabilities(self, model: str) -> ModelCapabilities:
         return self._capabilities

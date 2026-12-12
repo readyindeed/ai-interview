@@ -31,10 +31,12 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.canvas import service as canvas_service
 from app.config import Settings
+from app.interview.model_config import parse_model_config
 from app.interview.models import InterviewSession
 from app.interview.service import StoredDataError
-from app.llm.contracts import ModelConfig, StructuredSupport
-from app.llm.gateway import structured_output_support
+from app.llm.capabilities import Eligibility, check_eligibility, required_for_profile
+from app.llm.contracts import ModelConfig
+from app.llm.gateway import model_capabilities
 from app.reports.errors import failure_message, failure_resumable
 from app.reports.evidence import build_evidence, load_scenario
 from app.reports.models import (
@@ -109,7 +111,7 @@ async def request_report(
     session_id: uuid.UUID,
 ) -> ReportJob:
     """Creates the session's report job (``pending``) with its frozen evidence."""
-    support = await _quality_model_support(sessionmaker, settings, credentials, session_id)
+    eligibility = await _quality_model_eligibility(sessionmaker, settings, credentials, session_id)
     try:
         async with sessionmaker() as db, db.begin():
             session = await _get_session(db, session_id, lock=True)
@@ -123,7 +125,7 @@ async def request_report(
                 raise ReportError("report_job_exists")
             if _key_missing(settings, credentials, session.provider):
                 raise ReportError("provider_key_missing")
-            if support == "unsupported":
+            if eligibility == "incompatible":
                 raise ReportError("model_capability_missing")
 
             scenario = load_scenario(session)
@@ -175,22 +177,26 @@ async def request_report(
     return job
 
 
-async def _quality_model_support(
+async def _quality_model_eligibility(
     sessionmaker: Sessionmaker,
     settings: Settings,
     credentials: CredentialStore,
     session_id: uuid.UUID,
-) -> StructuredSupport | None:
-    """Whether the session's Quality model can answer with a strict JSON schema, from
-    LiteLLM's local map. ``None`` when there is nothing to check: in fake mode, or
-    without a key, which is refused anyway."""
+) -> Eligibility | None:
+    """Whether the session's Quality model may write a report (M07 D5, A1): only a
+    ``known_incompatible`` structured output refuses. Local records and LiteLLM's
+    map, no network. ``None`` when there is nothing to check: in fake mode, or
+    without a key, which is refused anyway. The model is never switched (D7)."""
     async with sessionmaker() as db:
         session = await _get_session(db, session_id)
     if settings.llm_adapter == "fake" or _key_missing(settings, credentials, session.provider):
         return None
-    return await asyncio.to_thread(
-        structured_output_support, settings, session.provider, _quality_model(session)
+    capabilities = await asyncio.to_thread(
+        model_capabilities, settings, session.provider, _quality_model(session)
     )
+    if capabilities is None:
+        return None
+    return check_eligibility(capabilities, required_for_profile("quality")).verdict
 
 
 def _key_missing(settings: Settings, credentials: CredentialStore, provider: str) -> bool:
@@ -199,7 +205,7 @@ def _key_missing(settings: Settings, credentials: CredentialStore, provider: str
 
 def _quality_model(session: InterviewSession) -> str:
     try:
-        return ModelConfig.model_validate(session.model_config).model_for("quality")
+        return parse_model_config(session.model_config)[0].model_for("quality")
     except ValidationError:
         raise StoredDataError("interview_sessions.model_config failed validation") from None
 
@@ -375,7 +381,7 @@ async def session_model_config(sessionmaker: Sessionmaker, session_id: uuid.UUID
     async with sessionmaker() as db:
         session = await _get_session(db, session_id)
     try:
-        return ModelConfig.model_validate(session.model_config)
+        return parse_model_config(session.model_config)[0]
     except ValidationError:
         raise StoredDataError("interview_sessions.model_config failed validation") from None
 

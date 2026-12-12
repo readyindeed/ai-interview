@@ -32,7 +32,7 @@ from app.llm.contracts import (
     TextDelta,
 )
 from app.llm.errors import LlmError, ProviderMismatchError
-from app.llm.gateway import LlmGateway, Timeouts, create_gateway, model_capability
+from app.llm.gateway import LlmGateway, Timeouts, create_gateway, model_capabilities
 from tests.conftest import SENTINEL_DATABASE_URL
 from tests.fake_openai import (
     FakeOpenAI,
@@ -323,10 +323,16 @@ def test_fake_mode_serves_baseten_with_the_fake_adapter() -> None:
     assert (gateway.session_provider, gateway.adapter_name) == ("baseten", "fake")
 
 
-def test_capability_of_the_default_model_is_verified_offline(no_outbound: OutboundGuard) -> None:
-    assert model_capability(_settings(), "baseten", MODEL) == "verified"
-    assert model_capability(_settings(), "baseten", "org/not-in-the-map") == "unverified"
-    assert model_capability(_settings(llm_adapter="fake"), "baseten", MODEL) is None
+def test_capabilities_of_the_default_model_are_read_offline(no_outbound: OutboundGuard) -> None:
+    """M07 A1 (was ``verified`` / ``unverified``): records first, then the local map."""
+    default = model_capabilities(_settings(), "baseten", MODEL)
+    assert default is not None
+    assert default.structured_output == "unverified"  # the REA-16 record
+    assert default.parallel_tool_calls == "unknown"  # no source says it
+    unknown = model_capabilities(_settings(), "baseten", "org/not-in-the-map")
+    assert unknown is not None
+    assert set(unknown.statuses().values()) == {"unknown"}
+    assert model_capabilities(_settings(llm_adapter="fake"), "baseten", MODEL) is None
 
 
 def test_fits_context_with_the_real_token_counter_runs_offline(no_outbound: OutboundGuard) -> None:

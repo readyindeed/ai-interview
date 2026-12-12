@@ -1,10 +1,12 @@
 """Import boundary of the AI port (Architecture §§2-3, REA-9).
 
 Code outside ``app.llm`` may import only ``app.llm.contracts``, ``errors``,
-``ports`` and ``gateway``: never an adapter implementation (such as
-``app.llm.fake``) and never a provider SDK. LangChain core and LangGraph are
-not listed as a whole: the M02 workflow uses them outside ``app.llm``, and that
-boundary is decided there. Only their chat-model entry points are forbidden.
+``ports`` and ``gateway``, and since M07 (REA-77) ``capabilities`` (records and
+eligibility), ``discovery`` and ``model_ids``, which import no SDK: never an
+adapter implementation (such as ``app.llm.fake``) and never a provider SDK.
+LangChain core and LangGraph are not listed as a whole: the M02 workflow uses
+them outside ``app.llm``, and that boundary is decided there. Only their
+chat-model entry points are forbidden.
 
 Inside ``app.llm`` only ``app.llm.adapters.litellm_common`` may import a provider
 SDK (REA-34): it sets the offline environment before ``import litellm``, and an
@@ -23,7 +25,9 @@ import app
 
 APP_ROOT = Path(app.__file__).parent
 LLM_PACKAGE = "app.llm"
-PUBLIC_LLM_MODULES = frozenset({"contracts", "errors", "ports", "gateway"})
+PUBLIC_LLM_MODULES = frozenset(
+    {"contracts", "errors", "ports", "gateway", "capabilities", "discovery", "model_ids"}
+)
 SDK_IMPORTER = "app.llm.adapters.litellm_common"
 PROVIDER_SDK_ROOTS = frozenset(
     {
