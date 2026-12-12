@@ -394,6 +394,48 @@ async def test_early_finish(
     assert await _report_records(sessionmaker) == [0, 0, 0]
 
 
+@pytest.mark.parametrize(
+    ("resume", "expected_ms"), [(True, 90_000), (False, 60_000)], ids=["active", "paused"]
+)
+async def test_early_finish_stores_the_active_time_of_the_phase_it_ends(
+    client: httpx.AsyncClient, sessionmaker: Maker, resume: bool, expected_ms: int
+) -> None:
+    """REA-144: the row keeps the phase's active time; paused time never counts.
+
+    60 s active, an hour paused, then (if resumed) 30 s active before the finish.
+    """
+    session_id = await new_session(client)
+    await _set(sessionmaker, session_id, active_since=T0)
+    await lifecycle.pause(
+        sessionmaker, session_id=session_id, expected_state_version=1, now=T0 + timedelta(minutes=1)
+    )
+    version = 2
+    finish_at = T0 + timedelta(hours=1, minutes=1)
+    if resume:
+        await lifecycle.resume(
+            sessionmaker, session_id=session_id, expected_state_version=2, now=finish_at
+        )
+        version, finish_at = 3, finish_at + timedelta(seconds=30)
+
+    await lifecycle.finish(
+        sessionmaker, session_id=session_id, expected_state_version=version, now=finish_at
+    )
+
+    async with sessionmaker() as db:
+        (transition,) = (
+            await db.execute(
+                select(PhaseTransition).where(PhaseTransition.session_id == session_id)
+            )
+        ).scalars()
+    assert (transition.from_phase, transition.exit_reason, transition.active_ms) == (
+        "problem_introduction",
+        "early_finish",
+        expected_ms,
+    )
+    # The session's own counter is reset, as on every phase change.
+    assert (await _row(sessionmaker, session_id)).phase_active_ms == 0
+
+
 @pytest.mark.parametrize("confirm", [False, "true", 1, None])
 async def test_finish_needs_confirm_true(client: httpx.AsyncClient, confirm: Any) -> None:
     session_id = await new_session(client)

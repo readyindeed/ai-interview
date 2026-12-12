@@ -120,8 +120,9 @@ async def finish(
     """``active | paused`` -> ``completed`` with ``completion_kind = early_finish``.
 
     Writes one ``phase_transitions`` row from the current phase, with that
-    phase's unmet required items and its coverage. Phases never reached get no
-    row. The phase counters are reset, as on every phase change.
+    phase's unmet required items, its coverage and its active time (REA-144).
+    Phases never reached get no row. The phase counters are reset, as on every
+    phase change.
     """
     async with sessionmaker() as db, db.begin():
         row = await _session(db, session_id, lock="update")
@@ -130,6 +131,8 @@ async def finish(
         phase = Phase(row.current_phase)
         statuses = _domain_state(row).statuses(phase)
         config = _snapshot(row).scenario.phases.for_phase(content_phase(phase))
+        # Read before the reset below; paused time is not in it (D5).
+        ended_ms = active_ms(row.phase_active_ms, row.active_since, now)
         row = await _compare_and_set(
             db,
             row,
@@ -152,6 +155,7 @@ async def finish(
                 exit_reason="early_finish",
                 unmet_item_ids=unmet_required_ids(config, statuses),
                 coverage_snapshot=statuses,
+                active_ms=ended_ms,
             )
         )
         await db.flush()

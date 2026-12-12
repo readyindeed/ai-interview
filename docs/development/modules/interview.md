@@ -163,7 +163,10 @@ phase a 4th turn whose only job is to leave.
 - `phase_active_ms` holds the active time of the current phase up to the last pause. While active,
   the live value is `phase_active_ms + (now - active_since)`.
 - A phase change resets `phase_active_ms` to 0 and `phase_started_at` and `active_since` to the
-  commit time.
+  commit time. Just before the reset, the ended phase's live active time
+  (`phase_active_ms + (now - active_since)`, or `phase_active_ms` while paused) is written to the
+  phase's `phase_transitions.active_ms` (REA-144, migration `0010_phase_active_time`). Rows written
+  before that migration keep `NULL`: unknown, not zero.
 - **Exception: full completion (approved 2026-12-02, REA-23).** The turn that leaves
   `tradeoffs_wrapup` for `completed` sets `active_since = NULL` and `completed_at` to the commit
   time: the clock stops, and `ck_sessions_lifecycle` allows `active_since` only while the session is
@@ -502,7 +505,7 @@ over random decisions.
 
 A phase ends in one of four ways. Each writes one `phase_transitions` row (D6): `from_phase`,
 `to_phase`, `exit_reason`, `unmet_item_ids`, `coverage_snapshot` (the phase's coverage at exit),
-`turn_id` (`null` for early finish).
+`active_ms` (the phase's active time at exit, §4; REA-144), `turn_id` (`null` for early finish).
 
 | `exit_reason` | Trigger | Written by |
 |---|---|---|

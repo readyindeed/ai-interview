@@ -1,7 +1,7 @@
 import { render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import type { CriterionResult, Report } from './api'
-import { formatScore } from './labels'
+import { formatActiveTime, formatScore } from './labels'
 import ReportView from './ReportView'
 
 const SESSION = '11111111-1111-4111-8111-111111111111'
@@ -111,6 +111,15 @@ function report(over: Partial<Report> = {}): Report {
           to_phase: 'capacity_estimation',
           exit_reason: 'candidate_request',
           unmet_item_ids: ['scale'],
+          active_ms: 451_250,
+        },
+        {
+          from_phase: 'capacity_estimation',
+          to_phase: 'completed',
+          exit_reason: 'early_finish',
+          unmet_item_ids: [],
+          // Recorded before REA-144: unknown, never zero.
+          active_ms: null,
         },
       ],
       checklist_labels: {
@@ -157,6 +166,23 @@ describe('formatScore (D4: 1 decimal, half-up)', () => {
 
   it('null is "Not enough evidence"', () => {
     expect(formatScore(null)).toBe('Not enough evidence')
+  })
+})
+
+describe('formatActiveTime (REA-144: whole seconds, rounded down)', () => {
+  it.each([
+    [0, '0 s'],
+    [999, '0 s'],
+    [45_900, '45 s'],
+    [60_000, '1 min 0 s'],
+    [451_250, '7 min 31 s'],
+    [5_400_000, '90 min 0 s'],
+  ])('%d ms → %s', (ms, shown) => {
+    expect(formatActiveTime(ms)).toBe(shown)
+  })
+
+  it('null is "unknown"', () => {
+    expect(formatActiveTime(null)).toBe('unknown')
   })
 })
 
@@ -229,6 +255,10 @@ describe('ReportView (M06 D3, D4, D8)', () => {
     expect(coverage.textContent).toContain('Expected scale: not met')
     expect(coverage.textContent).toContain('moved on at your request')
     expect(coverage.textContent).toContain('Unmet: Expected scale')
+    // REA-144: each phase's active time, or "unknown" for an older session.
+    const ended = within(coverage).getAllByRole('listitem').slice(-2)
+    expect(ended[0].textContent).toContain('Active time: 7 min 31 s')
+    expect(ended[1].textContent).toContain('Active time: unknown')
     expect(coverage.textContent).toMatch(/not a score/)
     expect(container.textContent).toContain('report@1')
     expect(container.textContent).toContain('gpt-5.5')

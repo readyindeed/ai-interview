@@ -16,7 +16,7 @@ import json
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -24,7 +24,7 @@ from sqlalchemy import func, select, update
 
 from app.config import Settings
 from app.factory import create_app
-from app.interview import service, turn_commit
+from app.interview import lifecycle, service, turn_commit
 from app.interview.domain.decision import DECISION_SCHEMA_VERSION, InterviewDecision
 from app.interview.models import InterviewSession, Message, PhaseTransition, Turn
 from app.interview.workflow import turn_graph
@@ -329,6 +329,46 @@ async def test_leaving_the_last_phase_completes_the_session_in_full(
 
     assert refused.status_code == 409
     assert refused.json()["error"]["code"] == "session_completed"
+
+
+@pytest.mark.parametrize("phase", ["problem_introduction", "tradeoffs_wrapup"])
+async def test_a_phase_change_stores_the_active_time_of_the_phase_it_ends(
+    sessionmaker: Maker, test_settings: Settings, phase: str
+) -> None:
+    """REA-144: the transition row keeps the ended phase's active time, paused
+    time excluded, also when the commit completes the session.
+
+    The phase ran 60 s, was paused for 13.5 min and resumed 30 s before the turn.
+    The API commits with the wall clock, so the upper bound allows for the turn
+    itself; paused time would add 810 s.
+    """
+    adapters = Adapters([adapter(FakeStructured.of(MOVE_ON))])
+    async with serve(app_for(test_settings, adapters)) as client:
+        session_id = await new_session(client)
+        await set_session(sessionmaker, session_id, current_phase=phase)
+        now = datetime.now(UTC)
+        await set_session(sessionmaker, session_id, active_since=now - timedelta(minutes=15))
+        await lifecycle.pause(
+            sessionmaker,
+            session_id=session_id,
+            expected_state_version=1,
+            now=now - timedelta(minutes=14),
+        )
+        await lifecycle.resume(
+            sessionmaker,
+            session_id=session_id,
+            expected_state_version=2,
+            now=now - timedelta(seconds=30),
+        )
+        events = parse_sse((await post_turn(client, session_id, "Let's move on.")).text)
+
+    assert "phase_changed" in types(events)
+    (transition,) = await transitions(sessionmaker, session_id)
+    assert transition.from_phase == phase
+    assert transition.active_ms is not None
+    assert 90_000 <= transition.active_ms < 150_000
+    after = await session_state(sessionmaker, session_id)
+    assert after.phase_active_ms == 0
 
 
 async def test_an_approved_hint_is_counted(sessionmaker: Maker, test_settings: Settings) -> None:
