@@ -1,0 +1,34 @@
+# M06-T08 (REA-79): anchored vs unanchored criterion evaluation, keyless (M06
+# D16, A15). Each case seeds a completed interview and makes one
+# report_criterion_eval call for its criterion. The unanchored arm drops the
+# score anchors from the criterion block only (an eval-only renderer); the rules
+# still mention anchors, a limit of this comparison. Fake replay plays each
+# case's scripted result: wiring and evaluators only. No key, no cost.
+id: m06-report-anchored-vs-unanchored
+description: >-
+  One criterion evaluation per case, with and without the rubric's score
+  anchors. Same transcript, evidence, criterion and model; parallel strategy.
+  Dev cases only.
+suite: report_criterion
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/component/report_criterion/dev/cases.jsonl
+mode: fake
+arms:
+  - id: anchored
+    workflow_version: report@1
+    prompt: report_criterion_eval@1+report_single_pass_eval@1+report_synthesis@1
+    rubric_anchors: included
+  - id: unanchored
+    workflow_version: report@1
+    prompt: report_criterion_eval@1+report_single_pass_eval@1+report_synthesis@1
+    rubric_anchors: omitted
+# Opt in with --judge report_evidence_support@1; a fake judge checks the contract only.
+judge:
+  provider: baseten
+  model: zai-org/GLM-5.3-Flash
+  # One call per cited evidence item; the worst case is 8 per criterion result:
+  # 13 cases x 1 criterion x 2 arms x 8. A run that could need more is refused before any call.
+  max_calls: 208
+  # The judge model reasons by default; 1024 cut a retention answer (REA-130).
+  max_output_tokens: 2048

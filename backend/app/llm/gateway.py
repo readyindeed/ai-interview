@@ -85,6 +85,7 @@ from collections.abc import (
     Awaitable,
     Callable,
     Iterable,
+    Mapping,
     Sequence,
 )
 from contextlib import aclosing
@@ -134,6 +135,7 @@ from app.llm.contracts import (
 from app.llm.errors import ErrorCode, LlmError, ProviderMismatchError
 from app.llm.fake import (
     FakeLlmAdapter,
+    FakeReportAnswers,
     FakeScriptBook,
     FakeStructured,
     ScriptEntry,
@@ -924,6 +926,18 @@ class ScriptedStep:
             raise ValueError("a scripted tool-call step needs at least one tool call")
 
 
+@dataclass(frozen=True)
+class ScriptedReports:
+    """Report answers for ``load_fake_script`` (REA-79, the report eval): raw
+    answers per criterion id and for the synthesis. They replace the fixture's
+    ``reports``; a criterion without one gets the demo ``insufficient_evidence``
+    answer. A single-pass call is not matched by criterion: a book plays it from
+    its ordered ``decisions``."""
+
+    criteria: Mapping[str, str] = field(default_factory=dict)
+    synthesis: str | None = None
+
+
 def _scripted_decision(answer: str | ScriptedStep) -> StructuredEntry:
     if isinstance(answer, str):
         return FakeStructured(answer)
@@ -931,7 +945,11 @@ def _scripted_decision(answer: str | ScriptedStep) -> StructuredEntry:
 
 
 def load_fake_script(
-    path: Path, *, decisions: Iterable[str | ScriptedStep] = (), summaries: Iterable[str] = ()
+    path: Path,
+    *,
+    decisions: Iterable[str | ScriptedStep] = (),
+    summaries: Iterable[str] = (),
+    reports: ScriptedReports | None = None,
 ) -> ScriptBook:
     """The ``APP_FAKE_SCRIPT`` fixture as a book; raises if it is invalid.
 
@@ -941,7 +959,8 @@ def load_fake_script(
     ``ScriptedStep`` a decision step that asks for tools, with
     ``finish_reason="tool_calls"`` (REA-92, the tool eval).
     ``summaries`` are raw answers for summary calls, in order (REA-126: each
-    retention case's fake summaries). The app passes neither.
+    retention case's fake summaries). ``reports`` replaces the fixture's report
+    answers (REA-79: each report eval case's own). The app passes none of them.
     """
     fixture = load_fixture(path)
     scripted = [_scripted_decision(answer) for answer in decisions]
@@ -950,7 +969,14 @@ def load_fake_script(
         fixture.pricing,
         [*scripted, *fixture.decisions],
         summaries=[FakeStructured(content) for content in summaries],
-        reports=fixture.reports,
+        reports=fixture.reports if reports is None else _report_answers(reports),
+    )
+
+
+def _report_answers(reports: ScriptedReports) -> FakeReportAnswers:
+    return FakeReportAnswers(
+        criteria={k: FakeStructured(v) for k, v in reports.criteria.items()},
+        synthesis=None if reports.synthesis is None else FakeStructured(reports.synthesis),
     )
 
 

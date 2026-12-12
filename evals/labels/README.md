@@ -2,7 +2,7 @@
 
 Judge verdicts are not ground truth. Human labels written here are what each judge is calibrated against.
 
-The first labels are for the canvas grounding judge, on the dev run of 2026-12-09: `canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`. `developer-1` labelled it for `canvas_grounding@2` (REA-133); `developer-2` labelled it blind for `canvas_grounding@3` (REA-136). `context_retention@1` (REA-57) has none yet.
+The first labels are for the canvas grounding judge, on the dev run of 2026-12-09: `canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`. `developer-1` labelled it for `canvas_grounding@2` (REA-133); `developer-2` labelled it blind for `canvas_grounding@3` (REA-136). `context_retention@1` (REA-57) has none yet. The report labels (REA-79) have none yet.
 
 ## Rules
 
@@ -45,3 +45,19 @@ One JSON object per line, one line per criterion of one judged run: `design_rele
 | `labeled_at` | ISO 8601 date |
 
 Label from the case, the canvas and the decision's reply brief, before reading the judge's verdict or another labeller's labels. Every labeller of a run labels the same items, so agreement is counted item by item; a test checks it (`tests/unit/test_evals_labels.py`). Compare per criterion and leave `uncertain` out. For `design_relevance`, report agreement on the exact rating and on "2 vs not 2" apart (`evals/judges/README.md`).
+
+## Format: `report/<suite>-<split>.jsonl` (REA-79)
+
+`<suite>` is `report_criterion` or `report`; `<split>` is `dev` or `heldout`. One JSON object per line, one line per case and criterion of the dataset. A label describes the **case**, not a run: what a careful reviewer would conclude from the transcript and the canvas. Every arm and every run of that dataset is compared with the same labels.
+
+| Field | Value |
+|---|---|
+| `case` | the case id |
+| `criterion` | a rubric criterion id (`report_criterion` cases have one, `report` cases all of them) |
+| `status` | `scored`, `not_addressed` or `insufficient_evidence`, as `docs/development/modules/reports.md` defines them |
+| `score` | 0 to 4 for `scored`, `null` otherwise, against the rubric's anchors |
+| `note` | optional, at most 300 characters |
+| `labeler` | `developer-<n>`, never a name or an e-mail address |
+| `labeled_at` | ISO 8601 date |
+
+Label before reading any run's result or another labeller's labels. The latest line per labeller, case and criterion wins. The result compares each labeller with each arm: status agreement over every labelled item, exact score and score within one point over items both scored, per criterion and overall (`evals/report_labels.py`). These labels do not measure the `report_evidence_support@1` judge, which rates single citations.

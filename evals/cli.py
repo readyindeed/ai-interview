@@ -37,6 +37,13 @@ A comparison with ``suite: canvas_grounding`` (M04 D16, REA-94) runs
 ``CanvasGroundingCase``s (``evals.grounding``): one decision call per case and
 arm, with the candidate's canvas. Its judge is ``--judge canvas_grounding@3``.
 
+A comparison with ``suite: report_criterion`` or ``suite: report`` (M06 D16,
+A15; REA-79) runs report cases (``evals.report``): a completed session seeded
+into the database, then one criterion call or a whole report job per case and
+arm. Its judge is ``--judge report_evidence_support@1``, one call per cited
+evidence item; the worst case (8 per result) must fit ``max_calls`` before any
+call.
+
 A comparison with ``suite: tools`` (M05 D17, REA-92) runs ``ToolCase``s
 (``evals.tools``) from several datasets: the bounded decision loop of one turn,
 with the phase's tools or with tools disabled. It has no judge.
@@ -70,6 +77,7 @@ from app.observability.logging import configure_logging, register_settings_secre
 from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
 from evals import comparison, grounding, rejudge, retention
+from evals import report as report_suite
 from evals import tools as tool_suite
 from evals.dataset import (
     CanvasGroundingCase,
@@ -78,11 +86,19 @@ from evals.dataset import (
     DatasetError,
     DecisionCase,
     PhaseCase,
+    ReportCase,
+    ReportCriterionCase,
     ToolCase,
     load_cases,
 )
 from evals.evaluators.deterministic import evaluate
-from evals.experiment import ComparisonExperiment, Experiment, ExperimentError, load_experiment
+from evals.experiment import (
+    REPORT_SUITES,
+    ComparisonExperiment,
+    Experiment,
+    ExperimentError,
+    load_experiment,
+)
 from evals.results import RESULTS_DIR, build_result, write_result
 from evals.runners import baseline as runner
 from evals.runners.baseline import CaseRun
@@ -98,6 +114,8 @@ SUITE_JUDGES = {
     "decision": "response_quality@1",
     "context_retention": "context_retention@1",
     "canvas_grounding": "canvas_grounding@3",
+    "report_criterion": "report_evidence_support@1",
+    "report": "report_evidence_support@1",
 }
 
 
@@ -124,8 +142,8 @@ def _parser() -> argparse.ArgumentParser:
     run.add_argument(
         "--judge",
         metavar="NAME",
-        help="run the configured semantic judge (response_quality@1, context_retention@1 "
-        "or canvas_grounding@3)",
+        help="run the configured semantic judge (response_quality@1, context_retention@1, "
+        "canvas_grounding@3 or report_evidence_support@1)",
     )
     again = commands.add_parser(
         "rejudge", help="judge the stored decisions of a canvas grounding run again"
@@ -228,9 +246,14 @@ def _pacing(experiment: ComparisonExperiment, runs: int) -> str:
     return f"pacing: {pace:g} s between runs (at least {waits * pace:g} s of waiting in all)"
 
 
-def select_cases[C: DecisionCase | ContextRetentionCase | CanvasGroundingCase | ToolCase](
-    experiment: ComparisonExperiment, cases: Sequence[C]
-) -> list[C]:
+def select_cases[
+    C: DecisionCase
+    | ContextRetentionCase
+    | CanvasGroundingCase
+    | ToolCase
+    | ReportCriterionCase
+    | ReportCase
+](experiment: ComparisonExperiment, cases: Sequence[C]) -> list[C]:
     """The experiment's ``cases``, in their order; every case when it names none."""
     if experiment.cases is None:
         return list(cases)
@@ -285,6 +308,43 @@ def check_tool_cases(cases: Sequence[ToolCase], catalog: ScenarioCatalog) -> Non
             )
 
 
+def check_report_cases(
+    cases: Sequence[ReportCriterionCase | ReportCase], catalog: ScenarioCatalog
+) -> None:
+    """Every report case against its scenario (REA-79): the coverage and unmet items
+    are checklist items of their phase, the constraints exist, and the criteria are
+    the rubric's (a ``report`` case scripts every one of them)."""
+    for case in cases:
+        scenario = catalog.get(case.scenario_id)
+        if scenario is None:
+            raise RunRefused(f"unknown scenario in the dataset: {case.scenario_id}")
+        for entry in case.phases:
+            items = {i.id for i in scenario.meta.phases.for_phase(entry.phase).checklist}
+            unknown = sorted((set(entry.coverage) | set(entry.unmet_item_ids)) - items)
+            if unknown:
+                raise RunRefused(
+                    f"case {case.id!r}: no checklist item {', '.join(unknown)} in {entry.phase}"
+                )
+        known = {c.id for c in scenario.meta.constraints}
+        unknown = sorted({c.constraint_id for c in case.constraints} - known)
+        if unknown:
+            raise RunRefused(
+                f"case {case.id!r}: no constraint {', '.join(unknown)} in the scenario"
+            )
+        criteria = [c.id for c in scenario.rubric.criteria]
+        if isinstance(case, ReportCriterionCase):
+            if case.criterion_id not in criteria:
+                raise RunRefused(
+                    f"case {case.id!r}: no criterion {case.criterion_id} in the rubric"
+                )
+        elif sorted(case.fake_results) != sorted(criteria):
+            missing = sorted(set(criteria) ^ set(case.fake_results))
+            raise RunRefused(
+                f"case {case.id!r}: fake_results must script the rubric's criteria "
+                f"({', '.join(missing)})"
+            )
+
+
 def tools_details(experiment: ComparisonExperiment, cases: Sequence[ToolCase]) -> list[str]:
     """What a live tools run will call: arms, cases and the range of decision calls."""
     running = tool_suite.runs_live(cases)
@@ -297,6 +357,26 @@ def tools_details(experiment: ComparisonExperiment, cases: Sequence[ToolCase]) -
         f"{tool_suite.most_calls(experiment, cases)} decision (tool steps and the "
         "finalization; transient retries may add calls)",
         _pacing(experiment, running * len(experiment.arms)),
+    ]
+
+
+def report_details(
+    experiment: ComparisonExperiment,
+    cases: Sequence[ReportCriterionCase | ReportCase],
+    catalog: ScenarioCatalog,
+) -> list[str]:
+    """What a live report run will call: arms, cases and report calls."""
+    calls = report_suite.least_calls(experiment, cases, catalog)
+    split = report_suite.split_of(experiment.dataset_path)
+    arms = ", ".join(
+        f"{arm.id} ({arm.strategy}, anchors {arm.rubric_anchors})" for arm in experiment.arms
+    )
+    return [
+        f"arms: {arms}",
+        f"cases: {len(cases)} ({experiment.suite}, {split})",
+        f"calls: at least {calls} report call(s) on the Quality model "
+        "(transient retries may add calls)",
+        _pacing(experiment, len(cases) * len(experiment.arms)),
     ]
 
 
@@ -647,6 +727,68 @@ def execute_grounding(
     return EXIT_PASSED if grounding.failed_runs(result) == 0 else EXIT_FAILED
 
 
+def execute_report(
+    experiment: ComparisonExperiment,
+    cases: Sequence[ReportCriterionCase | ReportCase],
+    catalog: ScenarioCatalog,
+    settings: Settings,
+    *,
+    results_dir: Path,
+    stdout: TextIO,
+    stderr: TextIO,
+    judge_name: str | None = None,
+) -> int:
+    """``execute_grounding`` for a report suite: every case through every arm."""
+    configure_logging(settings, stream=stderr)
+    register_settings_secrets(settings)
+    progress = report_suite.Progress()
+    aborted: dict[str, str | None] | None = None
+    started_at = datetime.now(UTC)
+    try:
+        asyncio.run(
+            report_suite.run_all(
+                settings,
+                credentials_for(settings),
+                catalog,
+                experiment,
+                cases,
+                progress,
+                judge_enabled=judge_name is not None,
+            )
+        )
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as exc:
+        # The type only: exception text can quote the database URL or request content.
+        current = progress.current or (progress.judgement or {}).get("current")
+        logger.error("eval_run_failed", error_type=type(exc).__name__, case=current)
+        aborted = {"error_type": type(exc).__name__, "at_case": current}
+    result = report_suite.build_report_result(
+        experiment=experiment,
+        adapter=settings.llm_adapter,
+        catalog=catalog,
+        cases=cases,
+        runs=progress.runs,
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
+        aborted=aborted,
+    )
+    if judge_name is not None:
+        result["judge"] = {"status": "aborted", **(progress.judgement or {})}
+        result["judge"]["calls"] = progress.judge_records
+        result["judge"]["usage"] = comparison.judge_usage(progress.judge_records)
+    path = write_result(results_dir, result)
+    report_suite.print_summary(result, stdout)
+    stdout.write(f"result: {path}\n")
+    if aborted is not None:
+        stderr.write(
+            f"error: the run stopped at {aborted['at_case']!r} ({aborted['error_type']}); "
+            f"the {len(progress.runs)} finished run(s) are in {path}\n"
+        )
+        return EXIT_REFUSED
+    if progress.judgement and progress.judgement["failures"]:
+        return EXIT_REFUSED
+    return EXIT_PASSED if report_suite.failed_runs(result) == 0 else EXIT_FAILED
+
+
 def execute_tools(
     experiment: ComparisonExperiment,
     datasets: Sequence[tuple[Path, Sequence[ToolCase]]],
@@ -739,6 +881,7 @@ def main(
     grounding_cases: list[CanvasGroundingCase] = []
     tool_datasets: list[tuple[Path, list[ToolCase]]] = []
     tool_cases: list[ToolCase] = []
+    report_cases: list[ReportCriterionCase | ReportCase] = []
     try:
         experiment = load_experiment(args.experiment)
         if args.judge is not None:
@@ -786,6 +929,28 @@ def main(
                 if runs > experiment.judge.max_calls:
                     raise RunRefused(
                         f"judge call budget {experiment.judge.max_calls} is below {runs} runs"
+                    )
+        elif isinstance(experiment, ComparisonExperiment) and experiment.suite in REPORT_SUITES:
+            cases = []
+            if experiment.suite == "report_criterion":
+                report_cases = list(
+                    select_cases(
+                        experiment, load_cases(experiment.dataset_path, ReportCriterionCase)
+                    )
+                )
+            else:
+                report_cases = list(
+                    select_cases(experiment, load_cases(experiment.dataset_path, ReportCase))
+                )
+            check_report_cases(report_cases, catalog)
+            if args.judge is not None and experiment.judge is not None:
+                from evals.evaluators.report_judge import most_judge_calls
+
+                most = most_judge_calls(experiment, report_cases)
+                if most > experiment.judge.max_calls:
+                    raise RunRefused(
+                        f"judge call budget {experiment.judge.max_calls} is below the "
+                        f"{most} calls the run could need (8 per criterion result)"
                     )
         elif isinstance(experiment, ComparisonExperiment) and experiment.suite == "tools":
             cases = []
@@ -850,6 +1015,8 @@ def main(
                     details = grounding_details(experiment, grounding_cases)
                 elif experiment.suite == "tools":
                     details = tools_details(experiment, tool_cases)
+                elif experiment.suite in REPORT_SUITES:
+                    details = report_details(experiment, report_cases, catalog)
                 else:
                     details = comparison_details(experiment, decision_cases)
             if args.judge is not None and isinstance(experiment, ComparisonExperiment):
@@ -862,6 +1029,10 @@ def main(
                     eligible = len(retention_cases) * len(experiment.arms)
                 if experiment.suite == "canvas_grounding":
                     eligible = grounding.least_calls(experiment, grounding_cases)
+                if experiment.suite in REPORT_SUITES:
+                    from evals.evaluators.report_judge import most_judge_calls
+
+                    eligible = most_judge_calls(experiment, report_cases)
                 details = [
                     *(details or []),
                     f"judge: {args.judge}, {judge.provider}/{judge.model}, Quality",
@@ -874,6 +1045,17 @@ def main(
     except (ExperimentError, DatasetError, RunRefused) as exc:
         stderr.write(f"error: {exc}\n")
         return EXIT_REFUSED
+    if isinstance(experiment, ComparisonExperiment) and experiment.suite in REPORT_SUITES:
+        return execute_report(
+            experiment,
+            report_cases,
+            catalog,
+            settings,
+            results_dir=args.results_dir,
+            stdout=stdout,
+            stderr=stderr,
+            **({"judge_name": args.judge} if args.judge is not None else {}),
+        )
     if isinstance(experiment, ComparisonExperiment) and experiment.suite == "tools":
         return execute_tools(
             experiment,

@@ -50,6 +50,9 @@ ALLOWED_WRITERS: dict[str, frozenset[str]] = {
     "backend/app/canvas/service.py": frozenset({"compare_and_set_draft", "insert_revision"}),
     # The grounding eval seeds each case's canvas before its turn (M04 D16).
     "evals/runners/grounding.py": frozenset({"save_draft"}),
+    # The report eval seeds each completed interview's canvas, phase by phase,
+    # as the candidate's saves would have left it (M06 D16, A15; REA-79).
+    "evals/runners/report.py": frozenset({"save_draft"}),
 }
 
 AI_PACKAGES = ("backend/app/interview/tools/", "backend/app/interview/workflow/")

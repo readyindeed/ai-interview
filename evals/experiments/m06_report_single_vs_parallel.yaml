@@ -1,0 +1,34 @@
+# M06-T08 (REA-79): single-pass vs parallel report evaluation, keyless (M06 D16,
+# A15). Each case seeds a completed interview, requests a report and runs the
+# whole report workflow (prepare, evaluate, validate, aggregate, synthesize).
+# Fake replay plays each case's scripted results: it checks the wiring, the
+# validation and the evaluators, not the model. No key, no cost.
+id: m06-report-single-vs-parallel
+description: >-
+  Whole report jobs: one structured call for every criterion (single_pass, the
+  experimental baseline) against one call per criterion (parallel, the target).
+  Same transcript, evidence, rubric and model; only the strategy differs. Dev
+  sessions only.
+suite: report
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/workflow/report/dev/cases.jsonl
+mode: fake
+arms:
+  - id: parallel
+    workflow_version: report@1
+    prompt: report_criterion_eval@1+report_single_pass_eval@1+report_synthesis@1
+    strategy: parallel
+  - id: single-pass
+    workflow_version: report@1
+    prompt: report_criterion_eval@1+report_single_pass_eval@1+report_synthesis@1
+    strategy: single_pass
+# Opt in with --judge report_evidence_support@1; a fake judge checks the contract only.
+judge:
+  provider: baseten
+  model: zai-org/GLM-5.3-Flash
+  # One call per cited evidence item; the worst case is 8 per criterion result:
+  # 5 sessions x 6 criteria x 2 arms x 8. A run that could need more is refused before any call.
+  max_calls: 480
+  # The judge model reasons by default; 1024 cut a retention answer (REA-130).
+  max_output_tokens: 2048

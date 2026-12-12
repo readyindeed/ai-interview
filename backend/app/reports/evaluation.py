@@ -99,11 +99,11 @@ async def evaluate_criterion(
         messages,
         ref,
         CriterionResult,
-        parts=_evidence_parts(given),
+        parts=evidence_parts(given),
         policy_version=POLICY_VERSION,
         correlation=correlation,
     )
-    _check(given, [got.answer], [criterion_id], correlation)
+    check_results(given, [got.answer], [criterion_id], correlation)
     return CriterionEvaluation(result=got.answer, llm_call_id=got.llm_call_id)
 
 
@@ -118,19 +118,19 @@ async def evaluate_single_pass(
         messages,
         ref,
         SinglePassOutput,
-        parts=_evidence_parts(given),
+        parts=evidence_parts(given),
         policy_version=POLICY_VERSION,
         correlation=correlation,
     )
     wanted = [c.id for c in given.scenario.rubric.criteria]
-    _check(given, got.answer.results, wanted, correlation)
+    check_results(given, got.answer.results, wanted, correlation)
     return tuple(
         CriterionEvaluation(result=result, llm_call_id=got.llm_call_id)
         for result in sorted(got.answer.results, key=lambda r: wanted.index(r.criterion_id))
     )
 
 
-def _evidence_parts(given: ReportInput) -> list[ContextPart]:
+def evidence_parts(given: ReportInput) -> list[ContextPart]:
     return [
         ContextPart("transcript", render_transcript(given.transcript)),
         *(ContextPart(c.alias, render_canvas(c)) for c in given.canvases),
@@ -221,7 +221,7 @@ async def _fit(
     )
 
 
-def _check(
+def check_results(
     given: ReportInput,
     results: Sequence[CriterionResult],
     wanted: Sequence[str],

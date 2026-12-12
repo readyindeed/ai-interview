@@ -629,3 +629,30 @@ def test_the_e2e_fixture_scripts_report_answers() -> None:
     assert fixture.reports is not None
     assert fixture.reports.criteria
     assert fixture.reports.synthesis is not None
+
+
+def test_load_fake_script_can_script_report_answers_per_criterion() -> None:
+    """REA-79: the report eval gives each case its own report answers through the
+    public loader, in place of the fixture's, without importing ``app.llm.fake``."""
+    from app.llm.gateway import ScriptedReports
+
+    book = load_fake_script(
+        FIXTURES / "e2e_session.yaml",
+        reports=ScriptedReports(criteria={"requirements": '{"r": 1}'}, synthesis='{"s": 1}'),
+    )
+    requirements = _report_request("report_criterion_eval", "requirements")
+    assert book.reports.answer(requirements) == FakeStructured('{"r": 1}')
+    # Not scripted: the fixture's answers are replaced, so the demo answer.
+    capacity = json.loads(
+        book.reports.answer(_report_request("report_criterion_eval", "capacity")).content
+    )
+    assert capacity["status"] == "insufficient_evidence"
+    assert book.reports.answer(_report_request("report_synthesis")) == FakeStructured('{"s": 1}')
+
+
+def test_a_single_pass_call_takes_the_next_scripted_decision_of_a_book() -> None:
+    """REA-79: the single-pass baseline is not matched by criterion; a book plays it
+    from its ordered structured answers, so the eval scripts it as a decision."""
+    from app.llm.fake import REPORT_TASKS
+
+    assert "report_single_pass_eval" not in REPORT_TASKS
