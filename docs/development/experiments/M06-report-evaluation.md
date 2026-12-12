@@ -259,8 +259,9 @@ and provider policy), and none is part of REA-145:
    being evaluated and needs its own comparison;
 3. keep 3,072 and rely on resume, which re-bills the synthesis.
 
-The first is the smallest change. Whichever is chosen, the criterion limit's 87 % is worth watching
-in the same run.
+**Decided on 2026-12-12:** option 1. The developer chose to raise the synthesis limit (6,144
+proposed), recorded as A30 in M06 Technical Decisions. It is follow-up REA-147, with an approved
+re-run of the report comparison. The criterion limit's 87 % is worth watching in the same run.
 
 ## Human labels and judge calibration: pending
 
@@ -330,7 +331,7 @@ resumed; its finished runs are in the result file, and running it again bills ag
 
 ## Next steps
 
-1. Decide the synthesis limit (Limits review); then re-run the report comparison with approval.
+1. REA-147: raise the synthesis limit, then re-run the report comparison with approval.
 2. Developers label the dev results (`evals/labels/report/`), starting with
    `insufficient-scaling-stopped-at-deep-dive`; then decide on per-citation labels for the judge.
 3. With approval: a judged run (`--judge report_evidence_support@1`) for evidence support.
