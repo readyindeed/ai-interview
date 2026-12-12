@@ -17,7 +17,10 @@ measurements (REA-36, ``docs/development/experiments/M03-token-calibration.md``)
   output reserve ``R`` reads the same values (A7), and so do the calls
   (``app.interview.workflow.turn_graph`` and ``app.context.summaries``), so the
   reserve and the request cannot drift apart. The decision limit stays 1024 for
-  M03 (decided 2026-12-04); raising it needs a new approval.
+  M03 (decided 2026-12-04); raising it needs a new approval. The synthesis
+  limit is 6,144 (M06 A30, decided 2026-12-12, REA-147): with Baseten's default
+  reasoning one of twelve answers hit the former 3,072 (REA-145). Report tasks
+  send no reasoning effort, so the model's own reasoning counts against it.
 * ``TASK_INPUT_CAPS`` caps the input budget whatever the model window. M03 A16
   (decided 2026-12-06, REA-127) sets them so that the context that is never
   compressed fits in the worst case the input limits allow: the D6 facts of
@@ -78,7 +81,7 @@ TASK_MAX_OUTPUT_TOKENS: Mapping[BudgetTask, int] = MappingProxyType(
         "summary": 2048,
         "report_criterion_eval": 2048,
         "report_single_pass_eval": 8192,
-        "report_synthesis": 3072,
+        "report_synthesis": 6144,
     }
 )
 TASK_INPUT_CAPS: Mapping[BudgetTask, int] = MappingProxyType(

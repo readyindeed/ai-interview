@@ -321,8 +321,37 @@ def test_the_report_limits() -> None:
         "report_single_pass_eval",
         "report_synthesis",
     )
-    assert [limits.TASK_MAX_OUTPUT_TOKENS[t] for t in tasks] == [2048, 8192, 3072]
+    assert [limits.TASK_MAX_OUTPUT_TOKENS[t] for t in tasks] == [2048, 8192, 6144]
     assert [limits.TASK_INPUT_CAPS[t] for t in tasks] == [160_000] * 3
+
+
+@pytest.mark.parametrize(
+    ("provider", "model"),
+    [
+        ("openai", "openai/gpt-5.4-mini"),
+        ("baseten", "baseten/deepseek-ai/DeepSeek-V4.1-Flash-1017"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("task", "output_limit"),
+    [
+        ("report_criterion_eval", 2048),
+        ("report_single_pass_eval", 8192),
+        ("report_synthesis", 6144),  # A30 (REA-147), raised from 3,072
+    ],
+)
+def test_the_output_reserve_leaves_the_input_cap(
+    provider: str, model: str, task: BudgetTask, output_limit: int
+) -> None:
+    """The default Quality models reserve each report task's whole output limit, and the
+    160,000 input cap still binds, not the window (LiteLLM's local model map)."""
+    budget = compute_budget(
+        task=task,
+        provider=provider,
+        window=litellm_common.model_window(model),
+        configured_max_input_tokens=None,
+    )
+    assert (budget.R, budget.input_budget) == (output_limit, 160_000)
 
 
 def worst_input() -> ReportInput:

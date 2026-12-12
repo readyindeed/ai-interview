@@ -1,8 +1,8 @@
 # M06 report evaluation
 
 M06-T08 (REA-79). Decisions: M06 Technical Decisions D3 (criterion result), D11 (evidence
-validation), D14 (recovery), D16 (evaluation) and A15 (evaluation plan), with A7 (output limits)
-and A23 (input cap).
+validation), D14 (recovery), D16 (evaluation) and A15 (evaluation plan), with A7 (output limits,
+amended by A30) and A23 (input cap).
 
 **Summary.**
 
@@ -13,8 +13,12 @@ and A23 (input cap).
   estimated **$0.136** in all. Baseten accepts the criterion as a second `system` message after the
   evidence (A23) and the `anyOf` evidence references (A21). One synthesis answer was cut off at its
   3,072-token limit, so A7's synthesis limit does not hold with the provider's default reasoning
-  (Limits review). Evidence support (the judge), label agreement and held-out results are still
+  (Limits review; raised to 6,144 since, A30). Evidence support (the judge), label agreement and held-out results are still
   pending.
+- **Synthesis limit raised to 6,144 (REA-147, A30, 2026-12-12).** The approved re-run of the dev
+  single vs parallel comparison (Baseten, 45 attempts, estimated **$0.094**) passed 10/10 jobs with
+  no truncation. The largest synthesis answer used 4,132 of 6,144 tokens (67 %), more than the
+  former 3,072. The criterion limit still holds at 87 % (Re-run with the raised synthesis limit).
 - The keyless results below check the wiring, the validation and the evaluators; each case scripts
   its own answers, so they say nothing about a model.
 - **Human labels (REA-148, 2026-12-12):** `developer-1` labelled every dev item (43). Against them,
@@ -227,7 +231,7 @@ token counts, not an observation of the template.
 | Judge–human disagreement | not measurable yet: the per-citation format exists (A31), but no judged run and no per-citation label |
 | Held-out results | pending: not configured, each needs its own approval |
 | OpenAI acceptance | not tried |
-| Repeatability (variance over repeated runs) | unmeasured: one run each |
+| Repeatability (variance over repeated runs) | unmeasured: one run each (two for single vs parallel: REA-145, and REA-147 with another synthesis limit) |
 
 **Held-out results are reported separately.** A result file holds one split (`split` in the file),
 so dev and held-out are never mixed. No held-out run is configured or committed.
@@ -267,6 +271,47 @@ and provider policy), and none is part of REA-145:
 **Decided on 2026-12-12:** option 1. The developer chose to raise the synthesis limit (6,144
 proposed), recorded as A30 in M06 Technical Decisions. It is follow-up REA-147, with an approved
 re-run of the report comparison. The criterion limit's 87 % is worth watching in the same run.
+REA-147 confirmed 6,144 (the developer, 2026-12-12) and re-ran the comparison (below).
+
+### Re-run with the raised synthesis limit (REA-147)
+
+`report_synthesis` sends 6,144 output tokens (A30); every other limit is unchanged. The run was
+approved by the developer (Zahid) on 2026-12-12 in the REA-147 plan, naming provider, model and
+dataset, and started by the developer with `--allow-paid` and an interactive `yes`. Same setup as
+REA-145: provider `baseten`, model `deepseek-ai/DeepSeek-V4.1-Flash-1017` (reported the same by
+every call), Baseten's default reasoning, `pace_seconds: 8`, `call_pace_seconds: 4`, no judge. The
+result file records `max_output_tokens` `report_synthesis: 6144`.
+
+| Run (result file in `evals/results/`, not committed) | Cases | Attempts | Retries / 429 / timeouts | Input / output / reasoning tokens | Estimated cost |
+|---|---|---|---|---|---|
+| `m06_report_single_vs_parallel_baseten_live` (`20261212T141430842246Z-…`) | 5 × 2 arms | 45 | 0 / 0 / 0 | 198,700 / 60,936 / 38,880 | $0.094253 |
+
+| Arm | Runs passed | Invalid output | Job ms p50 / p95 | Cost |
+|---|---|---|---|---|
+| `parallel` | **5/5** | 0 of 5 | 34,218 / 37,114 (pacing included) | $0.051937 |
+| `single-pass` | 5/5 | 0 of 5 | 24,410 / 32,494 | $0.042316 |
+
+| Task | Output limit | Largest output | Truncated | Largest input | Slowest call |
+|---|---|---|---|---|---|
+| `report_criterion_eval` | 2,048 | 1,780 (87 %; 1,549 reasoning) | 0 of 30 | 4,867 | 9,631 ms |
+| `report_single_pass_eval` | 8,192 | 4,278 (52 %; 3,099 reasoning) | 0 of 5 | 6,258 | 19,025 ms |
+| `report_synthesis` | 6,144 | 4,132 (67 %; 3,117 reasoning) | **0 of 10** | 4,238 | 18,640 ms |
+
+- **A30, synthesis (6,144): holds** on these cases. The largest answer (`early-finish-after-design`,
+  single-pass arm) used 4,132 tokens, 3,117 of them reasoning: it would have been cut off at the
+  former 3,072. The other nine used 1,679 to 2,469. `weak-full-interview`, whose parallel job
+  failed in REA-145, completed with 2,469 tokens this time.
+- **A7, criterion (2,048): still holds, with little room.** The largest answer used 87 % again
+  (1,780; REA-145: 1,789), and four of 30 answers used more than 1,700, almost all of it
+  reasoning. No answer was cut off. The criterion limit is not changed here (REA-147 scope); a
+  larger case set could cross it.
+- **A7, single pass (8,192): holds**: 52 % at most.
+- **Two runs are few.** The same case and arm gave synthesis answers of very different sizes across
+  the two runs: `early-finish-after-design` single-pass 1,580 (REA-145) and 4,132 (here),
+  `weak-full-interview` parallel 3,072 (cut off) and 2,469. The size comes mostly from reasoning, so
+  a run without truncation does not show that 6,144 always suffices.
+- Both arms agree on every status (30/30), on 21 of 27 scores and within one point on 26 of 27. The
+  labels were not part of this task; the run's agreement with them is in its result file.
 
 ## Human labels and judge calibration
 
