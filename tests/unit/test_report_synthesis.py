@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from app.context import limits
 from app.llm.contracts import AttemptRecord, ModelConfig, ModelWindow
 from app.llm.errors import LlmError
 from app.llm.fake import FAKE_MODEL_WINDOW, FakeLlmAdapter, FakeStructured
@@ -108,7 +109,7 @@ async def test_the_call_is_the_quality_models_synthesis_task() -> None:
         "quality",
         "quality",
     )
-    assert request.max_output_tokens == 3072
+    assert request.max_output_tokens == 6144
     assert request.tools == []
     assert request.correlation == CORRELATION
     assert schema.name == "SynthesisOutput"
@@ -124,7 +125,9 @@ async def test_the_call_is_the_quality_models_synthesis_task() -> None:
 
 
 async def test_results_that_do_not_fit_make_no_call() -> None:
-    harness = Harness(output(), window=ModelWindow(max_input_tokens=3_100))
+    # A window just above the output reserve: a few input tokens, too few for the prompt.
+    window = limits.TASK_MAX_OUTPUT_TOKENS["report_synthesis"] + 28
+    harness = Harness(output(), window=ModelWindow(max_input_tokens=window))
     with pytest.raises(LlmError) as raised:
         await harness.run()
     assert raised.value.code == "context_budget_exceeded"

@@ -36,7 +36,7 @@ def test_the_d8_constants() -> None:
         "summary": 2048,
         "report_criterion_eval": 2048,
         "report_single_pass_eval": 8192,
-        "report_synthesis": 3072,
+        "report_synthesis": 6144,
     }
     assert dict(limits.TASK_INPUT_CAPS) == {
         "decision": 40_000,
