@@ -19,6 +19,8 @@ from evals.report_labels import (
     agreement,
     label_agreement,
     labeller_agreement,
+    labels_file,
+    labels_summary,
     latest_labels,
     load_labels,
 )
@@ -186,3 +188,31 @@ def test_an_invalid_label_line_names_its_file_and_line(tmp_path: Path) -> None:
     path.write_text('{"case": "c1"}\n', encoding="utf-8")
     with pytest.raises(ValueError, match=r"report-dev.jsonl:1"):
         load_labels(path)
+
+
+def test_a_suite_s_labels_file_is_named_after_suite_and_split() -> None:
+    path = labels_file("report_criterion", "dev")
+    assert path.parts[-4:] == ("evals", "labels", "report", "report_criterion-dev.jsonl")
+
+
+def test_the_summary_compares_every_arm_and_the_labellers() -> None:
+    labels = [
+        _label("c1", "requirements", "scored", 3),
+        _label("c1", "requirements", "scored", 2, labeler="developer-2"),
+    ]
+    other = [LabelledItem("c1", "requirements", "scored", 2)]
+    found = labels_summary({"a": RESULTS, "b": other}, labels, "labels.jsonl")
+    assert set(found) == {"arms", "labellers"}
+    assert found["arms"]["a"]["status"] == "measured"
+    assert found["arms"]["a"]["file"] == "labels.jsonl"
+    assert found["arms"]["a"]["by_labeller"] == label_agreement(RESULTS, labels)
+    assert found["arms"]["b"]["by_labeller"]["developer-2"]["all"]["score_exact"] == 1
+    assert found["labellers"] == labeller_agreement(labels)
+
+
+def test_without_labels_every_arm_is_pending() -> None:
+    found = labels_summary({"a": RESULTS}, [], "labels.jsonl")
+    assert found == {
+        "arms": {"a": {"status": "pending", "file": "labels.jsonl", "by_labeller": {}}},
+        "labellers": {},
+    }

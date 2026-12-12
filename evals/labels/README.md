@@ -2,7 +2,7 @@
 
 Judge verdicts are not ground truth. Human labels written here are what each judge is calibrated against.
 
-The first labels are for the canvas grounding judge, on the dev run of 2026-12-09: `canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`. `developer-1` labelled it for `canvas_grounding@2` (REA-133); `developer-2` labelled it blind for `canvas_grounding@3` (REA-136). `context_retention@1` (REA-57) has none yet. The report labels (REA-79) have none yet.
+The first labels are for the canvas grounding judge, on the dev run of 2026-12-09: `canvas_grounding/20261209T084134284513Z-m04-canvas-grounding-baseten-live.jsonl`. `developer-1` labelled it for `canvas_grounding@2` (REA-133); `developer-2` labelled it blind for `canvas_grounding@3` (REA-136). `context_retention@1` (REA-57) has none yet. The report case labels (REA-79) were written by `developer-1` alone on 2026-12-12 (REA-148): every dev item, 13 `report_criterion` and 30 `report` (5 cases × 6 criteria), in `report/report_criterion-dev.jsonl` and `report/report-dev.jsonl`. Held-out items stay unlabelled until a held-out run is approved. No per-citation label exists: no judged run exists yet.
 
 ## Rules
 
@@ -61,3 +61,23 @@ Label from the case, the canvas and the decision's reply brief, before reading t
 | `labeled_at` | ISO 8601 date |
 
 Label before reading any run's result or another labeller's labels. The latest line per labeller, case and criterion wins. The result compares each labeller with each arm: status agreement over every labelled item, exact score and score within one point over items both scored, per criterion and overall (`evals/report_labels.py`). These labels do not measure the `report_evidence_support@1` judge, which rates single citations.
+
+A run writes this agreement when it runs. To compare a stored run with labels written later, without any provider call, database or key: `uv run python -m evals relabel evals/results/<run_id>.json` (`evals/relabel.py`). It refuses a result whose dataset changed since the run, and writes its own `kind: "report_relabel"` file.
+
+## Format: `report_evidence/<run_id>.jsonl` (REA-148, M06 A31)
+
+Per-citation labels for the `report_evidence_support@1` judge. One JSON object per line, one line per cited item of one judged run: each evidence ref of each criterion result, in every arm. Unlike the case labels above, these describe the outputs of one run, so the file is named after the run.
+
+| Field | Value |
+|---|---|
+| `run_id` | the result file's `run_id`; it must match the file name |
+| `case` | the case id |
+| `arm` | the arm id |
+| `criterion` | the criterion id of the result that cites the item |
+| `alias` | the cited alias: a message (`M3`) or a canvas revision (`R2`) |
+| `label` | `pass`, `fail` or `uncertain`, as the judge rules define them (`evals/judges/report_evidence_support.v1.md`) |
+| `note` | optional, at most 300 characters |
+| `labeler` | `developer-<n>`, never a name or an e-mail address |
+| `labeled_at` | ISO 8601 date |
+
+The key is the judge's own: `case`, `arm`, `criterion`, `alias`, within the run. An alias cited twice in one result (a canvas revision with other node ids, say) gets one label. Label from the criterion, the result's status, score and rationale, and the cited item, before reading the judge's verdict. The latest line per labeller and key wins. `evals/report_labels.py` loads the file (`load_evidence_labels`) and refuses a line of another run. No file exists until a judged run is approved and run; comparing the labels with the judge's verdicts is REA-97's calibration.
