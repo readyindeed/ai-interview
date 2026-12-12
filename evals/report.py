@@ -115,6 +115,7 @@ async def run_all(
                 provider=experiment.provider,
                 case=case,
                 arm=arm,
+                call_pace_seconds=experiment.call_pace_seconds,
             )
 
         await run_paced(
@@ -299,7 +300,9 @@ def print_summary(result: dict[str, Any], stdout: TextIO) -> None:
         tasks = "; ".join(
             f"{task}: {t['attempts']} attempt(s), truncated {t['decision_truncated']['attempts']}, "
             f"timeouts {t['provider_timeout']['attempts']}, largest output "
-            f"{_known(t['output_tokens_max'])} of {t['output_limit']}"
+            f"{_known(t['output_tokens_max'])} of {t['output_limit']}, largest input "
+            f"{_known(t['input_tokens_max'])} of {t['input_limit']}, call ms "
+            f"{t['latency_ms'] or 'unknown'}"
             for task, t in summary["by_task"].items()
         )
         labels = summary["labels"]

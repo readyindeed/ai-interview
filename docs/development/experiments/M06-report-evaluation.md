@@ -8,13 +8,19 @@ and A23 (input cap).
 
 - Two comparisons, their datasets, a human-label format, deterministic checks, the metrics and a
   judge (`report_evidence_support@1`) exist. Both comparisons run keyless end to end.
-- **No paid run has been made. Every model measurement is pending approval.** The keyless results
-  below check the wiring, the validation and the evaluators; each case scripts its own answers, so
-  they say nothing about a model.
+- **Paid dev runs (REA-145, 2026-12-12), Baseten `deepseek-ai/DeepSeek-V4.1-Flash-1017`, no
+  judge:** a provider smoke and both dev comparisons. 80 attempts, no retry, no 429, no timeout;
+  estimated **$0.136** in all. Baseten accepts the criterion as a second `system` message after the
+  evidence (A23) and the `anyOf` evidence references (A21). One synthesis answer was cut off at its
+  3,072-token limit, so A7's synthesis limit does not hold with the provider's default reasoning
+  (Limits review). Evidence support (the judge), label agreement and held-out results are still
+  pending.
+- The keyless results below check the wiring, the validation and the evaluators; each case scripts
+  its own answers, so they say nothing about a model.
 - **No human labels exist yet.** Label agreement, judge–human disagreement and the 0.5 threshold
   recommendation wait for them.
-- The cases are synthetic, written for this task, and need a developer's review before any live run
-  (AGENTS.md §7).
+- The cases are synthetic, written for this task. **Reviewed by Zahid on 2026-12-12** (all 26, dev
+  and held-out, before the first live run; AGENTS.md §7): no change needed.
 - **M06 review (REA-138, 2026-12-12).** The case review, the paid dev runs and the limits review move
   to REA-145, which also checks that a provider accepts the report call (the criterion as a second
   `system` message after the evidence, A23, and the `anyOf` evidence refs, A21). Before the paid
@@ -63,6 +69,16 @@ separate prompt version and its own approval.
 plays a single-pass answer from the same results. Canvas aliases are written as `$canvas:<phase>` in
 the dataset and resolved at run time from the job's evidence snapshot.
 
+### Pacing inside a run (REA-145)
+
+`pace_seconds: 8` waits between runs only. A `parallel` run starts up to 3 criterion calls at
+once (A18), a `single_pass` run makes 2 calls one after the other, and Baseten's tier allows 15
+requests a minute. 429 retries would then fall on the parallel arm only. In a live `report` run,
+`call_pace_seconds: 4` swaps the graph's criterion semaphore for `PacedSlots`
+(`evals/pacing.py`): still at most 3 calls at once, and each starts at least 4 s after the one
+before. The app, the gateway and the graph are unchanged. Approved by the developer on
+2026-12-12 (option C of the REA-145 plan).
+
 ## Datasets
 
 | Path | Cases | What they cover |
@@ -84,11 +100,14 @@ Per arm, in the result file (`kind: "report"`) and the printed summary:
   `criterion_output_invalid` or `synthesis_output_invalid`;
 - **per task:** attempts, `decision_truncated` attempts and rate, `provider_timeout` attempts and
   rate (the share of calls that hit the 45 s structured timeout), the largest output-token count
-  against the task's limit (`unknown` if any attempt did not report it);
+  against the task's limit (`unknown` if any attempt did not report it); since REA-145 also the
+  largest input against the A23 cap, the answered calls that reused a cached prefix (and the
+  largest cached count), and the call latency p50/p95 of answered attempts;
 - status counts, overall and per criterion;
 - **job latency** p50/p95. In the `report` suite it runs from the job's `running` mark to the end of
   the run, so the request and the evidence freeze are not in it; in the `report_criterion` suite it is
-  the one criterion call;
+  the one criterion call. With `call_pace_seconds` (above) it includes the pacing waits, so the
+  per-task call latency is the measure to compare;
 - tokens and estimated cost; unknown stays unknown, and `usage_incomplete` says when usage is
   partial;
 - **arm agreement:** same status and same score, case by case and criterion by criterion;
@@ -111,16 +130,99 @@ Run on 2026-12-12 against the local test database, fake adapter, with the fake j
 The arms agree on every status and score because both play the same scripted answers. Usage and
 cost are unknown: the fake adapter reports none. Fake latencies are not a measurement.
 
-## Paid runs: pending approval
+## Case review
 
-Nothing below has been measured. Each run needs the developers' explicit approval naming provider,
-model and dataset, then `--allow-paid`, a key and an interactive `yes`.
+All 26 synthetic cases (13 + 6 criterion cases, 5 + 2 workflow cases, dev and held-out) were reviewed
+by **Zahid on 2026-12-12**, before the first live run, from a generated sheet of each case's
+transcript, canvases and scripted result. No change was needed. The sheet is not committed.
 
-| Run | Calls (no retries) | Judge calls (worst case) |
+## Paid runs (REA-145)
+
+Every run was approved by the developer (Zahid) on 2026-12-12, naming provider, model and dataset,
+and started by the developer with `--allow-paid` and an interactive `yes`. Provider `baseten`,
+model `deepseek-ai/DeepSeek-V4.1-Flash-1017` (reported the same by every call), Baseten's default
+reasoning for every report task (the D11 table sets none for them), `pace_seconds: 8`. No judge
+ran. Costs are estimates (LiteLLM's local prices times the reported usage), not an invoice; every
+call reported its usage, so no run's cost is partial.
+
+| Run (result file in `evals/results/`, not committed) | Cases | Attempts | Retries / 429 / timeouts | Input / output / reasoning tokens | Estimated cost |
+|---|---|---|---|---|---|
+| `m06_report_provider_smoke_baseten_live` (`20261212T123945419629Z-…`) | 1 × 2 arms | 9 | 0 / 0 / 0 | 43,545 / 11,458 / 6,805 | $0.019236 |
+| `m06_report_single_vs_parallel_baseten_live` (`20261212T124329267490Z-…`) | 5 × 2 arms | 45 | 0 / 0 / 0 | 198,973 / 59,849 / 38,089 | $0.089879 |
+| `m06_report_anchored_vs_unanchored_baseten_live` (`20261212T125103000121Z-…`) | 13 × 2 arms | 26 | 0 / 0 / 0 | 100,295 / 16,129 / 11,008 | $0.027088 |
+| **All** | | **80** | 0 / 0 / 0 | | **$0.136203** |
+
+The pacing worked: the parallel criterion calls started 4 s apart, and no attempt was rate-limited.
+
+### Provider acceptance (A21, A23)
+
+| Provider | Criterion as a second `system` message after the evidence (A23) | `anyOf` evidence references (A21) |
 |---|---|---|
-| `m06_report_single_vs_parallel_baseten_live` (dev) | parallel 5 × (6 + 1) = 35, single-pass 5 × 2 = 10 | at most 480 (`max_calls: 480`) |
-| `m06_report_anchored_vs_unanchored_baseten_live` (dev) | 13 per arm, 26 in all | at most 208 (`max_calls: 208`) |
-| held-out runs | not configured | need their own approval |
+| Baseten, `deepseek-ai/DeepSeek-V4.1-Flash-1017` | **Accepted**: no `provider_bad_request` in 62 criterion and 6 single-pass calls | **Accepted**: every answer of the three tasks passed the schema (`schema_valid` 1/1 and 5/5 per arm in the report suite, 13/13 per arm in the criterion suite) and the alias checks (`references_valid`) |
+| OpenAI | not tried (not approved in REA-145) | not tried |
+| Anthropic, Gemini | wait for M07 | wait for M07 |
+
+**Does the provider keep the order?** An API answer cannot show where a chat template puts the
+second `system` message. The cache gives indirect evidence. In the smoke's parallel job the rules
+message is 12,002 characters, the evidence 4,577 and the criterion 1,199 to 1,424; a call is about
+4,840 input tokens, so about 3,260, 1,240 and 350 tokens. Calls 2 to 6 reused **4,352** cached
+tokens. Had the template moved the criterion up to the rules, the prefix shared between criteria
+would end after the rules, at most about 3,600 tokens. The reused prefix is longer, so it runs into
+the evidence: the criterion most likely stays after it, as A23 intends. This is an inference from
+token counts, not an observation of the template.
+
+### Single-pass vs parallel (dev)
+
+| Arm | Runs passed | Statuses (scored / not_addressed / insufficient) | Invalid output | Job ms p50 / p95 | Cost |
+|---|---|---|---|---|---|
+| `parallel` | **4/5** | 27 / 1 / 2 | 1 of 5 (`decision_truncated`, synthesis) | 33,091 / 36,343 (pacing included) | $0.046571 |
+| `single-pass` | 5/5 | 27 / 1 / 2 | 0 of 5 | 27,347 / 31,041 | $0.043308 |
+
+- **The failure.** In `weak-full-interview` the parallel arm's six criterion results were valid,
+  but the synthesis answer reached its 3,072-token limit (2,029 of them reasoning), so the job
+  failed and wrote no report. `decision_truncated` is retryable: a user could resume it.
+- **Call latency** p50 / p95: criterion 2,938 / 9,352 ms, single-pass 18,197 / 23,605 ms, synthesis
+  7,529 / 9,888 ms (parallel) and 9,047 / 9,993 ms (single-pass).
+- **Arm agreement** (both arms' results for each criterion, the failed job's included): same status
+  30/30; same score 23 of 27 pairs both scored (0.852), within one point 27/27. The differences are
+  in `architecture` (2) and `scaling` (2).
+- **Cost.** Parallel sends the transcript six times (150,776 input tokens against 48,197) but costs
+  about the same: 30 of 30 criterion calls reused a cached prefix, and single-pass spends more on
+  output (19,897 reasoning tokens against 18,192).
+- **What this does not show:** which arm is closer to a human judgement. That needs labels.
+
+### Anchored vs unanchored (dev)
+
+| Arm | Runs passed | Statuses (scored / not_addressed / insufficient) | Call ms p50 / p95 | Output / reasoning tokens | Cost |
+|---|---|---|---|---|---|
+| `anchored` | 13/13 | 10 / 2 / 1 | 2,570 / 8,607 | 9,294 / 6,705 | $0.017695 |
+| `unanchored` | 13/13 | 10 / 2 / 1 | 2,750 / 5,799 | 6,835 / 4,303 | $0.009393 |
+
+- **Arm agreement:** same status 13/13; same score 3 of 10 pairs (0.3), within one point 10/10.
+  Leaving out the anchors moves most scores by one point, in both directions.
+- **Against the scripted results.** Each case also scripts the result its author intended (the fake
+  answer; reviewed above, but written by an agent, not a human label). On the 9 items where the
+  model and the script both scored, the anchored arm matched the scripted score 7 times, the
+  unanchored arm 4 times. This is a hint, not label agreement: the script is not a calibrated
+  judgement, and 9 items are few.
+- **Status differences from the scripts, in both arms:** `not-addressed-scaling` was scored 0
+  instead of `not_addressed` (the same weight in the aggregate, D4), and
+  `insufficient-scaling-stopped-at-deep-dive` was `not_addressed` instead of
+  `insufficient_evidence`. The second matters: `not_addressed` counts as 0, while
+  `insufficient_evidence` is left out of the score. Labellers should look at this case.
+- **Injection:** `canary_absent` passed in all six injection runs (four here, two in the report
+  comparison).
+
+### Still pending
+
+| Metric | Status |
+|---|---|
+| Evidence support (`report_evidence_support@1` judge) | pending: no judge ran; a judged run needs its own approval (up to 480 + 208 judge calls) |
+| Label agreement per criterion | pending: no human labels |
+| Judge–human disagreement | not measurable yet (A28) |
+| Held-out results | pending: not configured, each needs its own approval |
+| OpenAI acceptance | not tried |
+| Repeatability (variance over repeated runs) | unmeasured: one run each |
 
 **Held-out results are reported separately.** A result file holds one split (`split` in the file),
 so dev and held-out are never mixed. No held-out run is configured or committed.
@@ -129,20 +231,36 @@ A run whose judge could exceed `max_calls` is refused before the first call: the
 cited items per criterion result (D3), times criteria, cases and arms
 (`tests/unit/test_evals_report_cli.py`).
 
-## Limits review (A7, A23): pending
+## Limits review (A7, A23)
 
 The limits in force are A7's output limits and A23's input cap (`app/context/limits.py`), recorded in
-every result file:
+every result file. Measured on the 80 paid attempts above, with Baseten's default reasoning:
 
-| Task | Output limit | Input cap |
-|---|---|---|
-| `report_criterion_eval` | 2,048 | 160,000 |
-| `report_single_pass_eval` | 8,192 | 160,000 |
-| `report_synthesis` | 3,072 | 160,000 |
+| Task | Output limit | Largest output | Truncated | Input cap | Largest input | Slowest call |
+|---|---|---|---|---|---|---|
+| `report_criterion_eval` | 2,048 | 1,789 (87 %) | 0 of 62 | 160,000 | 4,867 | 9,971 ms |
+| `report_single_pass_eval` | 8,192 | 5,472 (67 %; 4,711 reasoning) | 0 of 6 | 160,000 | 6,258 | 23,605 ms |
+| `report_synthesis` | 3,072 | 3,072: one answer cut off (2,029 reasoning); largest complete 2,241 | **1 of 12** | 160,000 | 4,267 | 13,846 ms (the cut-off one) |
 
-Whether they fit needs the live runs: the largest output per task, the `decision_truncated` rate per
-task and the share of calls hitting the 45 s timeout are in each result. Until then, no change is
-recommended.
+- **A7, criterion (2,048): holds** on these cases, with little room: the largest answer used 87 %,
+  most of it reasoning.
+- **A7, single pass (8,192): holds**: 67 % at most.
+- **A7, synthesis (3,072): does not hold.** One of twelve answers was cut off, and its job failed.
+  Reasoning took two thirds of it.
+- **A23 (160,000 input): not tested.** The largest input was 6,258 tokens. The dev transcripts are
+  short; the 117k transcript A23 was sized for is not in any dataset.
+- **The 45 s structured timeout:** no call came near it; the slowest took 23.6 s.
+
+**No limit is changed here.** Each fix is a decision for the developers (AGENTS.md §2: model routing
+and provider policy), and none is part of REA-145:
+
+1. raise the synthesis output limit (for example to 6,144), with a re-run of the report comparison;
+2. set a reasoning effort for the report tasks in the Baseten table (D11), which changes what is
+   being evaluated and needs its own comparison;
+3. keep 3,072 and rely on resume, which re-bills the synthesis.
+
+The first is the smallest change. Whichever is chosen, the criterion limit's 87 % is worth watching
+in the same run.
 
 ## Human labels and judge calibration: pending
 
@@ -212,9 +330,9 @@ resumed; its finished runs are in the result file, and running it again bills ag
 
 ## Next steps
 
-1. A developer reviews the 26 synthetic cases.
-2. With approval: the two dev runs on Baseten, then the limits review.
-3. Developers label the dev results (`evals/labels/report/`), then decide on per-citation labels
-   for the judge.
+1. Decide the synthesis limit (Limits review); then re-run the report comparison with approval.
+2. Developers label the dev results (`evals/labels/report/`), starting with
+   `insufficient-scaling-stopped-at-deep-dive`; then decide on per-citation labels for the judge.
+3. With approval: a judged run (`--judge report_evidence_support@1`) for evidence support.
 4. Only then: a held-out run (its own approval) and the 0.5 threshold recommendation, with
-   workflow cases whose ratio falls just above and below 0.5.
+   workflow cases whose ratio falls just above and below 0.5, and a long transcript for A23.

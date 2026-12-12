@@ -59,6 +59,8 @@ prompt without its anchors). The app's jobs always run ``parallel`` with anchors
 runs that call the provider (``evals.comparison.run_paced``), to stay under a
 provider's rate limit. It is eval pacing only: the gateway's retry policy (M01
 D10) is unchanged, and a fake run, which calls no provider, may not set it.
+``call_pace_seconds`` (REA-145) paces the calls inside one ``report`` run, which
+starts up to three at once (``evals.pacing``); live runs only.
 """
 
 from pathlib import Path
@@ -252,6 +254,9 @@ class ComparisonExperiment(BaseModel):
     cases: tuple[str, ...] | None = Field(default=None, min_length=1)
     # Seconds to wait between two runs that call the provider (REA-119); 0: none.
     pace_seconds: float = Field(default=0, ge=0, le=60)
+    # Seconds between two call starts inside one report run (REA-145, ``evals.pacing``);
+    # 0: none. ``pace_seconds`` above waits between runs only.
+    call_pace_seconds: float = Field(default=0, ge=0, le=60)
 
     @field_validator("provider")
     @classmethod
@@ -274,6 +279,11 @@ class ComparisonExperiment(BaseModel):
             raise ValueError("a tools suite has no judge (M05 D17: deterministic checks)")
         if self.pace_seconds and self.mode != "live":
             raise ValueError("pace_seconds is for live runs: a fake run calls no provider")
+        if self.call_pace_seconds and self.mode != "live":
+            raise ValueError("call_pace_seconds is for live runs: a fake run calls no provider")
+        if self.call_pace_seconds and self.suite != "report":
+            # Only a whole report job makes several calls at once (M06 A18).
+            raise ValueError("call_pace_seconds is for the report suite only")
         if self.suite in DECISION_ONLY_SUITES and any(a.component != "decision" for a in self.arms):
             # A18, D16: these arms are decision calls; the turn graph is not changed.
             raise ValueError(f"a {self.suite} suite runs component: decision arms only")

@@ -27,7 +27,7 @@ from collections import Counter
 from collections.abc import Sequence
 from typing import Any
 
-from app.context.limits import TASK_MAX_OUTPUT_TOKENS
+from app.context.limits import TASK_INPUT_CAPS, TASK_MAX_OUTPUT_TOKENS
 from evals.evaluators.decision import Check
 from evals.evaluators.decision import usage_of as _usage_of
 from evals.evaluators.tools import percentile
@@ -118,21 +118,47 @@ def _rate(count: int, total: int) -> float | None:
     return None if total == 0 else round(count / total, 3)
 
 
+def _known_max(values: Sequence[int | None]) -> int | None:
+    """The largest value, or ``None`` when there is none or any is unknown."""
+    if not values or None in values:
+        return None
+    return max(v for v in values if v is not None)
+
+
 def _by_task(runs: Sequence[ReportRun]) -> dict[str, Any]:
     calls = [c for run in runs for c in run.calls]
     found: dict[str, Any] = {}
     for task in sorted({c.task for c in calls}):
         own = [c for c in calls if c.task == task]
-        outputs = [c.output_tokens for c in own if c.status == "succeeded"]
+        answered = [c for c in own if c.status == "succeeded"]
+        outputs = [c.output_tokens for c in answered]
         entry: dict[str, Any] = {"attempts": len(own)}
         for code in PER_TASK_CODES:
             hits = sum(1 for c in own if c.error_code == code)
             entry[code] = {"attempts": hits, "rate": _rate(hits, len(own))}
         # Unknown when any successful answer did not report its size.
-        entry["output_tokens_max"] = (
-            max(o for o in outputs if o is not None) if outputs and None not in outputs else None
-        )
+        entry["output_tokens_max"] = _known_max(outputs)
         entry["output_limit"] = TASK_MAX_OUTPUT_TOKENS.get(task)  # type: ignore[call-overload]
+        # REA-145: the A23 input cap against the largest input sent.
+        entry["input_tokens_max"] = _known_max([c.input_tokens for c in answered])
+        entry["input_limit"] = TASK_INPUT_CAPS.get(task)  # type: ignore[call-overload]
+        # The prefix the provider reused: with the criterion after the evidence (A23),
+        # later criterion calls of one job can reuse the rules and the evidence.
+        cached = [c.cached_input_tokens for c in answered]
+        entry["cached_input_tokens"] = {
+            "calls_with_cache": (
+                None if None in cached else sum(1 for v in cached if v is not None and v > 0)
+            ),
+            "of": len(answered),
+            "max": _known_max(cached),
+        }
+        # Provider time per answered attempt; a run's job_ms also holds the pacing waits.
+        latency = [c.latency_ms for c in answered if c.latency_ms is not None]
+        entry["latency_ms"] = (
+            {"p50": percentile(latency, 50), "p95": percentile(latency, 95), "n": len(latency)}
+            if latency
+            else None
+        )
         found[task] = entry
     return found
 

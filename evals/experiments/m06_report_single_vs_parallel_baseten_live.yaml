@@ -16,6 +16,10 @@ dataset: evals/datasets/workflow/report/dev/cases.jsonl
 mode: live
 # The M02 value (REA-119): Baseten's unverified tier allows 15 requests a minute.
 pace_seconds: 8
+# REA-145: a parallel run starts up to 3 criterion calls at once. One call start
+# every 4 s keeps both arms under 15 a minute, so 429 retries do not bias the
+# parallel arm (evals/pacing.py). job_ms includes these waits.
+call_pace_seconds: 4
 arms:
   - id: parallel
     workflow_version: report@1

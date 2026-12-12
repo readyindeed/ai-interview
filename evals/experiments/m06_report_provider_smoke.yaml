@@ -1,0 +1,25 @@
+# REA-145: provider acceptance smoke for the report calls, keyless. One case,
+# one report job per strategy: the parallel arm makes the criterion and
+# synthesis calls, the single-pass arm the single-pass call. Fake replay checks
+# the wiring only. No key, no cost.
+id: m06-report-provider-smoke
+description: >-
+  One whole report job per strategy on one case, to see whether the provider
+  accepts the report calls as built: the criterion as a second system message
+  after the evidence (M06 A23) and the anyOf evidence references (A21).
+suite: report
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/workflow/report/dev/cases.jsonl
+cases:
+  - strong-full-interview
+mode: fake
+arms:
+  - id: parallel
+    workflow_version: report@1
+    prompt: report_criterion_eval@1+report_single_pass_eval@1+report_synthesis@1
+    strategy: parallel
+  - id: single-pass
+    workflow_version: report@1
+    prompt: report_criterion_eval@1+report_single_pass_eval@1+report_synthesis@1
+    strategy: single_pass

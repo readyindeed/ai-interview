@@ -189,7 +189,7 @@ The status says what the evidence shows:
 - **pending**: needs an approved paid run or a human;
 - **not met**: a known gap.
 
-Model quality is not covered by any keyless test. **M06 made no paid call**: the report evals exist and run keyless, and both live runs wait for approval.
+Model quality is not covered by any keyless test. **M06 made no paid call**: the report evals exist and run keyless. The approved dev runs followed in REA-145 (2026-12-12); see [M06-report-evaluation.md](../experiments/M06-report-evaluation.md).
 
 Evidence sources:
 
@@ -219,8 +219,8 @@ Unit tests are in `tests/unit/`, integration tests (real PostgreSQL) in `tests/i
 | 12 | Possible repeated billing after a crash is disclosed | `ProgressView.test.tsx` ("interrupted: Resume and the cost notice", "says a resumed job may have repeated calls"); `CompletedSummary.tsx` notice before the request; `repeat_billing_possible` in the job view; `reports.md` §10; [M06-report-evaluation.md](../experiments/M06-report-evaluation.md) "Recovery review (D14)" | met |
 | 13 | Reports persist as domain data, independently of framework checkpoints | integration `test_report_graph.py` (`test_the_report_outlives_its_checkpoint`, `test_a_report_is_written_whole_or_not_at_all`) | met. Checkpoint rows are never deleted, although D13 says they go with the session (REA-146) |
 | 14 | The user can inspect the original evidence and the configuration versions | integration `test_report_read.py::test_the_report_carries_versions_usage_and_coverage_labels`; `ReportView.test.tsx` ("opens canvas evidence through its handler"); `ReportPage.test.tsx` ("opens canvas evidence as the frozen revision, read-only"); `structured.spec.ts` (stored quote, read-only canvas revision) | met |
-| 15 | Single-pass vs parallel and unanchored vs anchored are compared with curated transcripts and human labels | `evals/experiments/m06_report_single_vs_parallel*.yaml`, `m06_report_anchored_vs_unanchored*.yaml`; `test_evals_report_experiment.py` (`test_single_vs_parallel_differs_in_the_strategy_only`, `test_anchored_vs_unanchored_differs_in_the_anchors_only`); integration `test_evals_report.py::test_the_report_experiments_run_keyless_under_the_outbound_guard`; `test_evals_report_dataset.py::test_dev_and_held_out_do_not_overlap` | **pending**. The harness and 26 synthetic cases exist; no paid run, no human label, and the cases have no recorded developer review |
-| 16 | Semantic evidence support, judge disagreement, cost and latency are evaluated | judge `report_evidence_support@1` (`test_evals_report_judge.py`, `test_evals_report_cli.py::test_the_configured_judge_budget_covers_the_worst_case`); label agreement (`test_evals_report_agreement.py`); token, cost, latency, `decision_truncated` and timeout metrics (`evals/evaluators/report.py`) | **pending** for support rate, cost and latency (no paid run). **Not met as designed** for judge–human disagreement: labels are per criterion result, the judge rates single citations, and a per-citation label format is not defined |
+| 15 | Single-pass vs parallel and unanchored vs anchored are compared with curated transcripts and human labels | `evals/experiments/m06_report_single_vs_parallel*.yaml`, `m06_report_anchored_vs_unanchored*.yaml`; `test_evals_report_experiment.py` (`test_single_vs_parallel_differs_in_the_strategy_only`, `test_anchored_vs_unanchored_differs_in_the_anchors_only`); integration `test_evals_report.py::test_the_report_experiments_run_keyless_under_the_outbound_guard`; `test_evals_report_dataset.py::test_dev_and_held_out_do_not_overlap` | **partly met** (REA-145): the 26 cases were reviewed by a developer and both dev comparisons ran on Baseten; human labels and held-out runs are pending |
+| 16 | Semantic evidence support, judge disagreement, cost and latency are evaluated | judge `report_evidence_support@1` (`test_evals_report_judge.py`, `test_evals_report_cli.py::test_the_configured_judge_budget_covers_the_worst_case`); label agreement (`test_evals_report_agreement.py`); token, cost, latency, `decision_truncated` and timeout metrics (`evals/evaluators/report.py`) | Cost and latency **measured** on the dev runs (REA-145). **Pending** for the support rate (no judged run). **Not met as designed** for judge–human disagreement: labels are per criterion result, the judge rates single citations, and a per-citation label format is not defined |
 | 17 | No extra runtime verifier or evaluator-optimizer loop | `test_report_graph.py` (`test_one_call_per_criterion_and_one_synthesis_at_most_three_at_once`, `test_a_single_pass_makes_one_evaluation_call_and_the_same_report`); no judge, repair call or LangGraph `RetryPolicy` in `backend/app/reports/` | met |
 
 ### Deliverables
@@ -237,7 +237,7 @@ Unit tests are in `tests/unit/`, integration tests (real PostgreSQL) in `tests/i
 ### Experiments
 
 - [M06-checkpointer-spike.md](../experiments/M06-checkpointer-spike.md): the LangGraph PostgreSQL checkpointer (REA-28). Its four open decisions were approved as A18 (semaphore instead of `max_concurrency`), A19 (`orjson`), A20 (Windows selector loop) and the D14 wording.
-- [M06-report-evaluation.md](../experiments/M06-report-evaluation.md): the report evals (REA-79). Keyless wiring results only; every model measurement is pending approval.
+- [M06-report-evaluation.md](../experiments/M06-report-evaluation.md): the report evals (REA-79). Keyless wiring results, and the REA-145 paid dev runs, provider acceptance and limits review.
 
 ### Open items for the reviewer
 
