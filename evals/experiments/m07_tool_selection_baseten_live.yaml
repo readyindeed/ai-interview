@@ -1,0 +1,34 @@
+# M07-T13 (REA-150): the M05 tool-use run on the selection dataset alone, so its
+# held-out split can run. m05_tools_baseten_live.yaml names three datasets, and
+# tool_arguments and tool_injection have no held-out split, so --split heldout
+# refuses that file. Same provider, model, arms and pacing as the M05 dev run
+# (REA-142), so the results compare with it.
+#
+# PAID: every run needs the developers' explicit approval naming provider,
+# model, dataset and maximum calls, then --allow-paid, a key and an interactive
+# "yes". The file names the dev split; the held-out run is
+# `--split heldout`, which asks for the typed word "heldout" as well. No judge.
+id: m07-tool-selection-baseten-live
+description: >-
+  Tool selection only: does the decision ask for the right tools, and only
+  those? Against the same cases with tools disabled. The M05 live run on the
+  tool_selection dataset alone.
+suite: tools
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+datasets:
+  - evals/datasets/component/tool_selection/dev/cases.jsonl
+mode: live
+# The M05 value: a tool-enabled run makes up to 4 decision calls in a row.
+pace_seconds: 12
+arms:
+  - id: tools-on
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5
+    component: decision
+    tools: enabled
+  - id: tools-off
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5
+    component: decision
+    tools: disabled
