@@ -157,7 +157,7 @@ if TYPE_CHECKING:  # the adapters import LiteLLM; only their types are needed he
 logger = structlog.get_logger(__name__)
 
 DEFAULT_MAX_OUTPUT_TOKENS = 1024  # D11
-SUPPORTED_PROVIDERS = ("openai", "baseten")  # D11; M07 adds anthropic and gemini
+SUPPORTED_PROVIDERS = ("openai", "baseten")  # D11; M07a adds anthropic and gemini
 
 type AttemptRecorder = Callable[[AttemptRecord], Awaitable[None]]
 # M03 D11: receives each recorded attempt's request and answer for a debug trace.

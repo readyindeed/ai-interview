@@ -11,7 +11,7 @@ measurements (REA-36, ``docs/development/experiments/M03-token-calibration.md``)
 * ``baseten`` stays 20%. Only DeepSeek was measured (it needed 0%); GLM counts
   with the ``cl100k_base`` fallback and was not measured. Lowering it needs more
   evidence, such as a GLM measurement or real-session data.
-* ``anthropic`` and ``gemini`` stay 20% until M07 measures them.
+* ``anthropic`` and ``gemini`` stay 20% until M07a measures them.
 
 * ``TASK_MAX_OUTPUT_TOKENS`` is the ``max_output_tokens`` each call sends. The
   output reserve ``R`` reads the same values (A7), and so do the calls
