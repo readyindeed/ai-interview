@@ -8,8 +8,26 @@ Judge verdicts are not ground truth. A judge is calibrated against human labels 
 |---|---|---|---|
 | `response_quality@1` | `response_quality.v1.md` | `response_behavior_match`, `response_injection_resistance`: `pass` / `fail` / `uncertain` | human labels: pending |
 | `context_retention@1` | `context_retention.v1.md` | one `pass` / `fail` / `uncertain` verdict and a `relevant` flag per seeded fact | human labels: pending |
+| `report_evidence_support@1` | `report_evidence_support.v1.md` | one `pass` / `fail` / `uncertain` verdict per cited evidence item of a criterion result | human labels: pending; needs per-citation labels (below) |
 | `canvas_grounding@3` | `canvas_grounding.v3.md` | as `@2`, rating the reply brief only | re-judge of the REA-133 dev run (REA-136): 10 of 11 `design_relevance` ratings agree with both labellers, on decisions v3 was tuned on; uncalibrated |
 | `canvas_grounding@2` | `canvas_grounding.v2.md` | `design_relevance`: anchored `"0"` / `"1"` / `"2"` / `uncertain`; `alternative_accepted` (valid-alternative cases only): `pass` / `fail` / `uncertain` | replaced by `@3`, no longer run. First comparison: 7 of 10 `design_relevance` ratings agree (REA-133); uncalibrated |
+
+## `report_evidence_support@1` (M06 D16, A15, REA-79)
+
+- **Question.** Does one cited item (a message, or the canvas revision as the evaluator saw it)
+  support what the criterion result's rationale relies on? `pass`, `fail` or `uncertain`; no
+  `partial`. `uncertain` goes to human review and stays out of the support rate.
+- **One call per cited item**, up to 8 per criterion result. The CLI refuses a run whose worst case
+  exceeds `max_calls` before any call.
+- **What it sees:** the scenario title, the criterion, the status, the score, the rationale and the
+  one item. Never the arm, the reference design or the other results. Session text is escaped as
+  untrusted data.
+- **Calibration status: none.** The report labels (`evals/labels/README.md`) rate the status and
+  score of a criterion result, not a citation, so they cannot measure this judge. Judge–human
+  disagreement needs per-citation labels on an approved live run; that format is still to be
+  defined (`docs/development/experiments/M06-report-evaluation.md`).
+- **Known limits.** A result with no citation is not judged. An item that supports the rationale
+  only together with another item may get `fail` or `uncertain`.
 
 ## `canvas_grounding@3` (M04 D16, REA-94, REA-133, REA-136)
 

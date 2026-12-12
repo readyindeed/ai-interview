@@ -46,6 +46,15 @@ as the turn graph offers them) or ``disabled`` (the same steps with no tools:
 the fair baseline for latency, tokens and cost). ``disabled`` exists only in a
 tools suite: the other suites' decision arms make one call without the loop.
 
+``suite: report_criterion`` and ``suite: report`` (M06 D16, A15; REA-79) run
+report cases: a completed session seeded into the database, then one criterion
+call (``ReportCriterionCase``) or a whole report job (``ReportCase``) through
+the app's report services (``evals/runners/report.py``). Their arms run
+``report@1`` and may set two eval-only fields: ``strategy`` (``parallel``, the
+runtime's, or ``single_pass``, the baseline; ``report`` suite only) and
+``rubric_anchors`` (``included``, the runtime's, or ``omitted``: the criterion
+prompt without its anchors). The app's jobs always run ``parallel`` with anchors.
+
 ``pace_seconds`` (REA-119) makes a live comparison wait that long between two
 runs that call the provider (``evals.comparison.run_paced``), to stay under a
 provider's rate limit. It is eval pacing only: the gateway's retry policy (M01
@@ -69,6 +78,8 @@ from app.content.prompts import default_registry
 from app.interview import baseline
 from app.interview.service import DECISION_FIRST_WORKFLOW_VERSION
 from app.llm.gateway import SUPPORTED_PROVIDERS
+from app.reports.prompts import REPORT_TASKS, report_prompt_versions
+from app.reports.service import WORKFLOW_VERSION as REPORT_WORKFLOW_VERSION
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 EXPERIMENTS_DIR = REPO_ROOT / "evals" / "experiments"
@@ -79,10 +90,13 @@ BASELINE_PROMPT = default_registry().version_label(baseline.TASK)
 DECISION_FIRST_PROMPT = (
     f"{default_registry().version_label('decision')}+{default_registry().version_label('response')}"
 )
+# The report workflow's three tasks, in ``REPORT_TASKS`` order (REA-79).
+REPORT_PROMPT = "+".join(report_prompt_versions()[task] for task in REPORT_TASKS)
 # The prompt each workflow runs today.
 WORKFLOW_PROMPTS: dict[str, str] = {
     baseline.WORKFLOW_VERSION: BASELINE_PROMPT,
     DECISION_FIRST_WORKFLOW_VERSION: DECISION_FIRST_PROMPT,
+    REPORT_WORKFLOW_VERSION: REPORT_PROMPT,
 }
 
 type Mode = Literal["fake", "live"]
@@ -91,9 +105,15 @@ type ReasoningEffort = Literal["runtime", "none"]
 # How a decision arm builds its context (M03 D15, A18; REA-126).
 type ContextStrategy = Literal["phase_summaries", "full_history"]
 # The kind of cases a comparison runs (REA-57).
-type Suite = Literal["decision", "context_retention", "canvas_grounding", "tools"]
+type Suite = Literal[
+    "decision", "context_retention", "canvas_grounding", "tools", "report_criterion", "report"
+]
 # Whether a tools-suite arm offers the phase's tools (REA-92).
 type ToolsMode = Literal["enabled", "disabled"]
+# How a report arm evaluates the rubric, and whether its prompt shows the anchors
+# (M06 D16, A15; REA-79). Eval-only: the app runs ``parallel`` with anchors.
+type ReportStrategy = Literal["parallel", "single_pass"]
+type RubricAnchors = Literal["included", "omitted"]
 
 # The only dataset each suite's judge may run on: curated dev cases (REA-117 for
 # decisions, REA-57 for retention). A dataset of the wrong kind fails to load.
@@ -101,9 +121,13 @@ JUDGE_DATASETS: dict[str, Path] = {
     "decision": REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl",
     "context_retention": REPO_ROOT / "evals/datasets/workflow/context_retention/dev/cases.jsonl",
     "canvas_grounding": REPO_ROOT / "evals/datasets/component/canvas_grounding/dev/cases.jsonl",
+    "report_criterion": REPO_ROOT / "evals/datasets/component/report_criterion/dev/cases.jsonl",
+    "report": REPO_ROOT / "evals/datasets/workflow/report/dev/cases.jsonl",
 }
 # The suites whose arms are decision calls only (M03 A18; M04 D16).
 DECISION_ONLY_SUITES = frozenset({"context_retention", "canvas_grounding", "tools"})
+# The suites whose arms run the report workflow (REA-79).
+REPORT_SUITES = frozenset({"report_criterion", "report"})
 
 
 class ExperimentError(ValueError):
@@ -162,6 +186,12 @@ class Arm(BaseModel):
     reasoning_effort: ReasoningEffort = "runtime"
     context: ContextStrategy = "phase_summaries"
     tools: ToolsMode = "enabled"
+    strategy: ReportStrategy = "parallel"
+    rubric_anchors: RubricAnchors = "included"
+
+    @property
+    def runs_report(self) -> bool:
+        return self.workflow_version == REPORT_WORKFLOW_VERSION
 
     @model_validator(mode="after")
     def _current_versions(self) -> Self:
@@ -178,6 +208,15 @@ class Arm(BaseModel):
         if self.context == "full_history" and self.component != "decision":
             # A18: the runtime turn graph always builds the phase-summary packs.
             raise ValueError("context full_history is for a component: decision arm only")
+        if not self.runs_report and (
+            self.strategy != "parallel" or self.rubric_anchors != "included"
+        ):
+            raise ValueError("strategy and rubric_anchors are for a report arm only")
+        if self.runs_report and self.reasoning_effort != "runtime":
+            raise ValueError("a report arm runs the runtime reasoning setting")
+        if self.rubric_anchors == "omitted" and self.strategy != "parallel":
+            # The unanchored arm changes the one criterion call's prompt (REA-79).
+            raise ValueError("rubric_anchors omitted is for the parallel strategy only")
         if self.tools == "disabled" and self.context != "phase_summaries":
             # The tool baseline differs from its arm in the tools only.
             raise ValueError("tools disabled runs the phase_summaries context")
@@ -238,10 +277,19 @@ class ComparisonExperiment(BaseModel):
         if self.suite in DECISION_ONLY_SUITES and any(a.component != "decision" for a in self.arms):
             # A18, D16: these arms are decision calls; the turn graph is not changed.
             raise ValueError(f"a {self.suite} suite runs component: decision arms only")
+        if self.suite in REPORT_SUITES and not all(arm.runs_report for arm in self.arms):
+            raise ValueError(f"a {self.suite} suite runs report arms only")
+        if self.suite not in REPORT_SUITES and any(arm.runs_report for arm in self.arms):
+            raise ValueError("a report arm runs in a report suite only")
+        if self.suite == "report_criterion" and any(
+            arm.strategy == "single_pass" for arm in self.arms
+        ):
+            raise ValueError("a report_criterion case judges one criterion: no single_pass")
         if self.judge is not None:
             approved = JUDGE_DATASETS[self.suite]
             if self.dataset_path.resolve() != approved.resolve():
-                raise ValueError(f"judge is restricted to the curated {self.suite} dev dataset")
+                kind = "report" if self.suite in REPORT_SUITES else self.suite
+                raise ValueError(f"judge is restricted to the curated {kind} dev dataset")
         ids = [arm.id for arm in self.arms]
         if len(set(ids)) != len(ids):
             raise ValueError("arm ids must be unique")

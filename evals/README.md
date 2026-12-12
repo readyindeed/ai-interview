@@ -29,12 +29,14 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `datasets/workflow/context_retention/heldout/cases.jsonl` | 3 held-out retention cases (REA-57). No committed experiment runs them, and a test enforces it. A held-out run needs its own approval |
 | `datasets/component/canvas_grounding/{dev,heldout}/cases.jsonl` | 12 dev and 8 held-out canvas grounding cases (M04 D16, REA-94), validated as `CanvasGroundingCase`. No committed experiment runs the held-out set, and a test enforces it |
 | `datasets/component/tool_{selection,arguments,injection}/dev/cases.jsonl`, `tool_selection/heldout/cases.jsonl` | 20 selection, 10 arguments and 10 injection dev cases, and 12 held-out selection cases (M05 D17, REA-92), validated as `ToolCase`. No committed experiment runs the held-out set, and a test enforces it |
+| `datasets/component/report_criterion/{dev,heldout}/cases.jsonl`, `datasets/workflow/report/{dev,heldout}/cases.jsonl` | 13 dev and 6 held-out criterion cases, validated as `ReportCriterionCase`; 5 dev and 2 held-out completed sessions, validated as `ReportCase` (M06 D16, REA-79). No committed experiment runs the held-out sets, and a test enforces it |
 | `runners/baseline.py` | Runs an M01 case through the app's own services, `baseline.run_turn` and `create_gateway` |
 | `runners/decision.py` | Runs a decision case through one arm: a whole single-pass or decision-first turn, or one decision-first call alone (`component: decision` or `response`) |
 | `runners/full_history.py` | The retention baseline (M03 A18, REA-126): an eval-only decision pack with every completed phase's messages verbatim instead of summaries. The app never imports it |
 | `runners/retention.py` | Seeds a `ContextRetentionCase` (completed phases, their transitions) and runs its last candidate message through a `component: decision` arm in either context |
 | `runners/grounding.py` | Saves a `CanvasGroundingCase`'s graph as the draft (with a marker layout), lets `begin_turn` freeze it, then runs a `component: decision` arm (REA-94) |
 | `runners/tools.py` | Seeds a `ToolCase` (canvas and active constraints included) and runs its turn through the bounded tool loop, with the phase's tools or with none (REA-92) |
+| `runners/report.py` | Seeds a completed interview from a report case, requests its report and runs one criterion call or the whole report graph; `without_anchors` is the eval-only unanchored renderer (REA-79) |
 | `runners/reasoning.py` | The eval-only Baseten adapter that sends `reasoning_effort="none"` for a `reasoning_effort: none` arm. The app never imports it |
 | `evaluators/deterministic.py` | M01's five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
 | `evaluators/decision.py` | M02's checks (`schema_valid`, `intent_match`, `action_match`, `transition_valid`, `guard_override_rate`, plus `turn_completed`) and the metrics of one arm |
@@ -43,11 +45,13 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `evaluators/retention_judge.py`, `judges/context_retention.v1.md` | The `context_retention@1` judge: one verdict per seeded fact (REA-57) |
 | `evaluators/grounding.py`, `evaluators/grounding_judge.py`, `judges/canvas_grounding.v3.md` | The grounding checks and the `canvas_grounding@3` judge (REA-94; v2 from REA-133, v3 from REA-136) |
 | `evaluators/tools.py` | The tool checks (`tools_match`, `forbidden_not_requested`, `arguments_match`, `no_unauthorized_execution`, `no_constraint_outside_deep_dive`, `canary_absent`, `records_complete`) and one arm's metrics (REA-92) |
+| `evaluators/report.py`, `evaluators/report_judge.py`, `judges/report_evidence_support.v1.md` | The report checks (`completed`, `schema_valid`, `references_valid`, `canary_absent`), one arm's metrics, and the `report_evidence_support@1` judge (REA-79) |
 | `judges/README.md` | Every judge's version, criteria and calibration status |
 | `comparison.py` | Runs a comparison and writes its result |
 | `retention.py` | Runs a `suite: context_retention` comparison and writes its result (REA-57) |
 | `grounding.py` | Runs a `suite: canvas_grounding` comparison and writes its result (REA-94) |
 | `tools.py` | Runs a `suite: tools` comparison and writes its result (REA-92) |
+| `report.py`, `report_labels.py` | Runs a `suite: report_criterion` or `suite: report` comparison and writes its result; label loading and agreement (REA-79) |
 | `rejudge.py` | Judges the stored decisions of a grounding run again, without interviewer calls, and writes its own result (REA-136) |
 | `labels/` | Human labels for judge calibration; the format is in `labels/README.md` |
 | `results/` | One JSON file per run. Gitignored and never part of the Docker image |
@@ -181,6 +185,35 @@ committed and no reply runs.
 - **Keyless results check the wiring only.** The configuration, the Baseten dev run (REA-142), the
   pending held-out run and the cost estimate for a paid run are in
   [`M05-tools.md`](../docs/development/experiments/M05-tools.md).
+
+## Report experiments (M06-T08, REA-79)
+
+Two suites evaluate report generation (M06 D16, A15). Each case is a completed interview: its
+phases, turns, canvases, coverage and constraints, and the answers the fake adapter plays.
+
+- **`suite: report`** (`m06_report_single_vs_parallel`) runs the whole report graph per session.
+  Arms differ in `strategy`: `parallel` (one `report_criterion_eval` call per criterion, the
+  target) or `single_pass` (one `report_single_pass_eval` call, the experimental baseline). Both
+  synthesize.
+- **`suite: report_criterion`** (`m06_report_anchored_vs_unanchored`) makes one criterion call per
+  case. Arms differ in `rubric_anchors`: `included` or `omitted` (an eval-only renderer drops the
+  criterion block's anchors; the rules prompt is unchanged, a known limit). `single_pass` is
+  refused here.
+- **A run** seeds the interview through the app's services, requests the report as the API does,
+  and evaluates it. Nothing is changed in the app for an eval; a `single_pass` arm sets the job's
+  strategy before it runs.
+- **Fake mode** scripts each criterion's answer (`load_fake_script(..., reports=...)`). Canvas
+  evidence is written `$canvas:<phase>` or `$canvas:final` and resolved from the job's evidence.
+- **Checks and metrics** (`evaluators/report.py`): the four checks, the invalid-output rate,
+  `decision_truncated` and `provider_timeout` per task, the largest output against the task's
+  limit, statuses, job latency p50/p95, usage, arm agreement and label agreement.
+- **Labels** (`labels/report/<suite>-<split>.jsonl`): status and score per case and criterion.
+  Without them the result says `labels: pending`.
+- **Judge.** `--judge report_evidence_support@1`, dev only: one call per cited evidence item. The
+  worst case, 8 per criterion result, must fit `max_calls`, or the run is refused before any call.
+- **A result file holds one split** (`split`), so held-out results are reported apart.
+- Results, the pending paid runs, the limits and recovery reviews are in
+  [`M06-report-evaluation.md`](../docs/development/experiments/M06-report-evaluation.md).
 
 ## Pacing and retries (REA-119)
 

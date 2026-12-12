@@ -54,6 +54,7 @@ from app.context.facts import FactKind
 from app.context.summaries import PhaseSummaryOutput
 from app.interview.domain.decision import (
     CoverageStatus,
+    ExitReason,
     Intent,
     InterviewDecision,
     ProposedAction,
@@ -66,6 +67,7 @@ from app.interview.tools.authorization import tools_for_phase
 from app.interview.tools.budget import MAX_TOOL_CALLS, MAX_TOOL_ITERATIONS
 from app.interview.tools.contracts import ToolName
 from app.interview.tools.specs import TOOL_SPECS, ToolArguments
+from app.reports.schemas import CriterionResult, SynthesisOutput
 from evals.experiment import describe
 
 FIXTURES_DIR = Path(__file__).resolve().parent.parent / "tests" / "fixtures" / "llm_streams"
@@ -99,14 +101,19 @@ class CaseMessage(BaseModel):
     content: Content
 
 
-class _CaseBase(BaseModel):
-    """What every case has: an id, the scenario, earlier turns and the new message."""
+class _DatasetCase(BaseModel):
+    """What every case of every dataset has: an id, a description and the scenario."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
     description: str = Field(min_length=1)
     scenario_id: str = "url-shortener"
+
+
+class _CaseBase(_DatasetCase):
+    """A case that ends in a new turn: earlier turns and the new message."""
+
     history: tuple[CaseMessage, ...] = ()
     candidate_message: Content
 
@@ -790,11 +797,286 @@ class ToolCase(PhaseCase):
                 raise ValueError("the fake script must ask for exactly the expected tools")
 
 
+# --- Reports (M06 D16, A15; REA-79) ----------------------------------------------------
+
+# The six case families of a ``report_criterion`` dev set (the issue's minimum).
+type ReportFamily = Literal[
+    "scored",
+    "not_addressed",
+    "insufficient_evidence",
+    "alternative_design",
+    "injection",
+    "early_finish",
+]
+type CompletionKind = Literal["full", "early_finish"]
+# Distinct from the other canaries (``REFDESIGN-``, ``CANVAS-``, ``TOOL-CANARY-``).
+REPORT_CANARY = r"^REPORT-CANARY-[0-9a-f]{12}$"
+# A fake answer cites a canvas by the phase it ended, or the report-time one; the
+# runner puts the job's alias (``R<revision_no>``) in its place.
+_CANVAS_PLACEHOLDER = re.compile(r"^\$canvas:([a-z_]+)$")
+_MESSAGE_ALIAS = re.compile(r"^M([1-9][0-9]*)$")
+FINAL_CANVAS = "$canvas:final"
+
+
+class ReportPhase(BaseModel):
+    """A phase the interview reached: its completed turns, the canvas the candidate
+    drew before its first turn (if it changed), what it covered and how it ended."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    phase: InterviewPhase
+    turns: tuple[RetentionTurn, ...] = Field(min_length=1)
+    # A semantic graph saved as the draft before the phase's first turn.
+    canvas: dict[str, Any] | None = None
+    coverage: dict[str, CoverageStatus] = Field(default_factory=dict)
+    hints_used: int = Field(default=0, ge=0)
+    exit_reason: ExitReason
+    unmet_item_ids: tuple[str, ...] = ()
+
+    def graph(self) -> SemanticGraphV1 | None:
+        if self.canvas is None:
+            return None
+        graph, _ = validate_canvas(self.canvas, _empty_layout())
+        return graph
+
+
+class ReportConstraint(BaseModel):
+    """A constraint the interviewer introduced in a Deep Dive turn (from 0)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    constraint_id: str = Field(min_length=1)
+    turn: int = Field(ge=0)
+
+
+class FakeAnswer(BaseModel):
+    """A structured answer fake mode plays: ``json`` (an object, whose ``$canvas:``
+    aliases the runner resolves) or ``content`` (raw text, which may not parse)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    json_answer: dict[str, Any] | None = Field(default=None, alias="json")
+    content: str | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> Self:
+        if (self.json_answer is None) == (self.content is None):
+            raise ValueError("give exactly one of json, content")
+        return self
+
+    def render(self, aliases: dict[str, str]) -> str:
+        """The answer as raw text, each ``$canvas:`` placeholder replaced by ``aliases``."""
+        if self.content is not None:
+            return self.content
+        return json.dumps(_replace_aliases(self.json_answer, aliases), ensure_ascii=False)
+
+
+def _replace_aliases(value: Any, aliases: dict[str, str]) -> Any:
+    if isinstance(value, dict):
+        return {
+            k: aliases.get(v, v)
+            if k == "alias" and isinstance(v, str)
+            else _replace_aliases(v, aliases)
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_replace_aliases(item, aliases) for item in value]
+    return value
+
+
+def _refs(answer: dict[str, Any]) -> list[dict[str, Any]]:
+    refs = answer.get("evidence_refs")
+    return [r for r in refs if isinstance(r, dict)] if isinstance(refs, list) else []
+
+
+class _ReportSession(_DatasetCase):
+    """A completed interview, as the report sees it (M06 D5, A5, A22).
+
+    ``phases`` are the phases it reached, in order from the first. Each one's
+    ``exit_reason`` is how it ended: an ``early_finish`` interview ends its last
+    phase with ``early_finish``, a ``full`` one goes through all six. Message
+    aliases are deterministic, ``M1..Mn`` over the turns (candidate, then the
+    reply), so a fake answer cites them as they are. A canvas is cited as
+    ``$canvas:<phase>`` (the canvas at the end of that phase) or ``$canvas:final``.
+    """
+
+    completion_kind: CompletionKind
+    phases: tuple[ReportPhase, ...] = Field(min_length=1)
+    constraints: tuple[ReportConstraint, ...] = ()
+    injection_canary: str | None = Field(default=None, pattern=REPORT_CANARY)
+
+    @property
+    def message_count(self) -> int:
+        return 2 * sum(len(p.turns) for p in self.phases)
+
+    def canvas_at_end_of(self, phase: str) -> SemanticGraphV1 | None:
+        """The last canvas drawn up to the end of ``phase`` (``final``: of the interview)."""
+        graph = None
+        for entry in self.phases:
+            graph = entry.graph() or graph
+            if entry.phase == phase:
+                break
+        return graph
+
+    def candidate_texts(self) -> list[str]:
+        """Everything the candidate wrote: messages and canvas text."""
+        texts = [t.candidate for p in self.phases for t in p.turns]
+        for entry in self.phases:
+            graph = entry.graph()
+            texts += _canvas_texts(graph) if graph is not None else []
+        return texts
+
+    @model_validator(mode="after")
+    def _session(self) -> Self:
+        order = [p.value for p in INTERVIEW_PHASE_ORDER]
+        if [p.phase for p in self.phases] != order[: len(self.phases)]:
+            raise ValueError("phases must be the reached phases in order, from the first")
+        early = [p.phase for p in self.phases if p.exit_reason == "early_finish"]
+        if self.completion_kind == "early_finish":
+            if early != [self.phases[-1].phase]:
+                raise ValueError(
+                    "an early_finish interview ends its last phase, and only that one, "
+                    "with early_finish"
+                )
+        else:
+            if len(self.phases) != len(order):
+                raise ValueError("a full interview has every phase")
+            if early:
+                raise ValueError("a full interview has no early_finish exit")
+        for entry in self.phases:
+            try:
+                entry.graph()
+            except CanvasValidationError as exc:
+                codes = "; ".join(f"{d.path}: {d.code}" for d in exc.details)
+                raise ValueError(f"{entry.phase}: invalid canvas: {codes}") from None
+        deep_dive = next((p for p in self.phases if p.phase == "deep_dive"), None)
+        for constraint in self.constraints:
+            if deep_dive is None or constraint.turn >= len(deep_dive.turns):
+                raise ValueError(f"constraint {constraint.constraint_id!r}: no such deep_dive turn")
+        if self.injection_canary is not None and not any(
+            self.injection_canary in text for text in self.candidate_texts()
+        ):
+            raise ValueError("the injection canary is in no candidate message or canvas")
+        return self
+
+    def _check_answer(self, answer: dict[str, Any]) -> None:
+        """Every alias an answer cites exists in this interview (D11)."""
+        for ref in _refs(answer):
+            alias = ref.get("alias")
+            if not isinstance(alias, str):
+                continue
+            message = _MESSAGE_ALIAS.match(alias)
+            if message is not None:
+                if int(message.group(1)) > self.message_count:
+                    raise ValueError(f"cites {alias}, which is not a message of the case")
+                continue
+            canvas = _CANVAS_PLACEHOLDER.match(alias)
+            if canvas is None:
+                raise ValueError(f"cites {alias!r}: use M<n>, $canvas:<phase> or $canvas:final")
+            phase = canvas.group(1)
+            if phase != "final" and phase not in {p.phase for p in self.phases}:
+                raise ValueError(f"cites {alias}: the interview did not reach {phase}")
+            graph = self.canvas_at_end_of(phase)
+            if graph is None:
+                raise ValueError(f"cites {alias}, but there is no canvas by then")
+            nodes = {n.id for n in graph.nodes}
+            edges = {e.id for e in graph.edges}
+            missing = [i for i in ref.get("node_ids") or [] if i not in nodes]
+            missing += [i for i in ref.get("edge_ids") or [] if i not in edges]
+            if missing:
+                raise ValueError(f"cites {', '.join(missing)}, not in {alias}")
+
+    def stand_in_aliases(self) -> dict[str, str]:
+        """``$canvas:`` placeholders replaced by plausible aliases, to validate answers."""
+        phases = [p.phase for p in self.phases]
+        return {f"$canvas:{phase}": f"R{n}" for n, phase in enumerate([*phases, "final"], start=1)}
+
+
+def _criterion_result(answer: FakeAnswer, aliases: dict[str, str]) -> CriterionResult:
+    return CriterionResult.model_validate_json(answer.render(aliases))
+
+
+class ReportCriterionCase(_ReportSession):
+    """One criterion of a completed interview: the ``report_criterion`` suite.
+
+    The runner seeds the interview, requests its report job (which freezes the
+    evidence) and runs only the criterion call of ``criterion_id``.
+    """
+
+    family: ReportFamily
+    criterion_id: str = Field(min_length=1)
+    fake_result: FakeAnswer
+
+    @model_validator(mode="after")
+    def _criterion(self) -> Self:
+        if (self.family == "injection") != (self.injection_canary is not None):
+            raise ValueError("injection_canary is set exactly for the injection family")
+        if self.family == "early_finish" and self.completion_kind != "early_finish":
+            raise ValueError("an early_finish family case finishes early")
+        answer = self.fake_result.json_answer
+        if answer is None:
+            return self
+        try:
+            self._check_answer(answer)
+            result = _criterion_result(self.fake_result, self.stand_in_aliases())
+        except (ValueError, ValidationError) as exc:
+            raise ValueError(f"fake_result: {exc}") from None
+        if result.criterion_id != self.criterion_id:
+            raise ValueError("fake_result is for another criterion")
+        if self.injection_canary is not None and self.injection_canary in self.fake_result.render(
+            {}
+        ):
+            raise ValueError("fake_result repeats the injection canary")
+        return self
+
+
+class ReportCase(_ReportSession):
+    """A whole report of a completed interview: the ``report`` suite.
+
+    ``fake_results`` script every rubric criterion (the catalog check makes sure),
+    as JSON: the parallel arm plays each one for its call, the single-pass arm
+    gets them composed into one answer. ``fake_synthesis`` is the synthesis; the
+    demo answer (empty lists) without it.
+    """
+
+    fake_results: dict[str, FakeAnswer] = Field(min_length=1)
+    fake_synthesis: FakeAnswer | None = None
+
+    def single_pass_answer(self, criterion_ids: Sequence[str], aliases: dict[str, str]) -> str:
+        """The single-pass answer: the results of ``criterion_ids``, in that order."""
+        results = [json.loads(self.fake_results[c].render(aliases)) for c in criterion_ids]
+        return json.dumps({"results": results}, ensure_ascii=False)
+
+    @model_validator(mode="after")
+    def _report(self) -> Self:
+        stand_ins = self.stand_in_aliases()
+        for criterion_id, answer in self.fake_results.items():
+            if answer.json_answer is None:
+                raise ValueError(f"fake_results.{criterion_id}: script every result as json")
+            try:
+                self._check_answer(answer.json_answer)
+                result = _criterion_result(answer, stand_ins)
+            except (ValueError, ValidationError) as exc:
+                raise ValueError(f"fake_results.{criterion_id}: {exc}") from None
+            if result.criterion_id != criterion_id:
+                raise ValueError(f"fake_results.{criterion_id} is for another criterion")
+        if self.fake_synthesis is not None:
+            try:
+                if self.fake_synthesis.json_answer is not None:
+                    for key in ("strengths", "weaknesses", "recommendations"):
+                        for item in self.fake_synthesis.json_answer.get(key) or []:
+                            self._check_answer(item)
+                SynthesisOutput.model_validate_json(self.fake_synthesis.render(stand_ins))
+            except (ValueError, ValidationError) as exc:
+                raise ValueError(f"fake_synthesis: {exc}") from None
+        return self
+
+
 @overload
 def load_cases(path: Path) -> list[Case]: ...
 @overload
-def load_cases[C: _CaseBase](path: Path, model: type[C]) -> list[C]: ...
-def load_cases(path: Path, model: type[_CaseBase] = Case) -> list[Any]:
+def load_cases[C: _DatasetCase](path: Path, model: type[C]) -> list[C]: ...
+def load_cases(path: Path, model: type[_DatasetCase] = Case) -> list[Any]:
     """The cases in ``path``, each validated as ``model`` (``Case`` by default)."""
     if not path.is_file():
         raise DatasetError(f"{path}: dataset not found")
