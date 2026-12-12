@@ -129,3 +129,50 @@ async def test_no_report_route_logs_the_dsn_or_the_key(
             assert response.status_code >= 400
     for secret in (SENTINEL_SECRET, FAKE_KEY):
         assert secret not in caplog.text
+
+
+# --- the checkpoint sweep (REA-146) ------------------------------------------------------------
+
+
+async def test_the_checkpoint_sweep_deletes_each_thread_with_the_runners_graph(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    deleted: list[tuple[object, str]] = []
+
+    async def threads(sessionmaker: async_sessionmaker[AsyncSession]) -> list[str]:
+        assert sessionmaker is application.state.sessionmaker
+        return ["report:a", "report:b"]
+
+    async def delete(graph: object, thread_id: str) -> None:
+        deleted.append((graph, thread_id))
+
+    monkeypatch.setattr(app.factory, "threads_to_delete", threads)
+    monkeypatch.setattr(app.factory, "delete_thread", delete)
+    caplog.set_level(logging.INFO)
+    application = create_app(settings, readiness_check=_ready)
+    async with serve(application):
+        graph = application.state.report_runner.graph
+        assert deleted == [(graph, "report:a"), (graph, "report:b")]
+    assert "report_checkpoint_sweep_done" in caplog.text
+
+
+@pytest.mark.parametrize("hang", [False, True])
+async def test_a_failed_checkpoint_sweep_is_logged_and_startup_continues(
+    settings: Settings,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    hang: bool,
+) -> None:
+    async def threads(sessionmaker: async_sessionmaker[AsyncSession]) -> list[str]:
+        if hang:
+            await asyncio.sleep(60)
+        raise OSError(f"connection refused for {SENTINEL_SECRET}")
+
+    monkeypatch.setattr(app.factory, "threads_to_delete", threads)
+    monkeypatch.setattr(app.factory, "STARTUP_SWEEP_TIMEOUT_SECONDS", 0.05)
+    caplog.set_level(logging.WARNING)
+    async with asyncio.timeout(5):
+        async with serve(create_app(settings, readiness_check=_ready)) as client:
+            assert (await client.get("/api/health")).status_code == 200
+    assert "report_checkpoint_sweep_failed" in caplog.text
+    assert SENTINEL_SECRET not in caplog.text

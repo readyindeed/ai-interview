@@ -1,5 +1,5 @@
 """The report job runner against the real schema and the PostgreSQL checkpointer
-(M06 D7, D8, D13, D14, A8, A11, A13, A22; REA-64).
+(M06 D7, D8, D13, D14, A8, A11, A13, A22; REA-64; checkpoint retention REA-146).
 
 Keyless: a scripted fake model answers each report call from its request. The app
 is the real one, with its lifespan: startup sweep, checkpointer pool, runner and
@@ -18,7 +18,9 @@ from typing import Any
 import httpx
 import pytest
 from fastapi import FastAPI
-from sqlalchemy import update
+from langgraph.checkpoint.base import empty_checkpoint
+from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
+from sqlalchemy import text, update
 
 from app.config import Settings
 from app.factory import create_app
@@ -27,6 +29,7 @@ from app.llm.fake import FakeStructured
 from app.llm.gateway import AttemptRecorder, AttemptTracer, LlmGateway
 from app.reports import runner as runner_module
 from app.reports import service
+from app.reports.checkpointer import open_checkpointer
 from app.reports.models import ReportJob
 from app.reports.runner import ReportRunner
 from app.reports.service import ReportError
@@ -139,6 +142,33 @@ def runner_of(app: FastAPI) -> ReportRunner:
     return runner
 
 
+async def settled(app: FastAPI) -> None:
+    """Every job task of the app has ended: a completed job deletes its thread after
+    its report is stored, so the job's status alone does not say the task is done."""
+    await until(lambda: runner_of(app).running_jobs() == set())
+
+
+async def checkpoint_rows(maker: Maker, thread_id: str) -> int:
+    """The thread's rows in LangGraph's three checkpoint tables."""
+    async with maker() as db:
+        counts = [
+            await db.scalar(text(query), {"thread_id": thread_id})
+            for query in (
+                "SELECT count(*) FROM checkpoints WHERE thread_id = :thread_id",
+                "SELECT count(*) FROM checkpoint_blobs WHERE thread_id = :thread_id",
+                "SELECT count(*) FROM checkpoint_writes WHERE thread_id = :thread_id",
+            )
+        ]
+    return sum(c or 0 for c in counts)
+
+
+async def seed_thread(settings: Settings, thread_id: str) -> None:
+    """A checkpoint for ``thread_id``, as an earlier process would have left it."""
+    async with open_checkpointer(settings) as saver:
+        config = {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
+        await saver.aput(config, empty_checkpoint(), {}, {})  # type: ignore[arg-type]
+
+
 # --- a job runs on its own ---------------------------------------------------------------------
 
 
@@ -148,7 +178,8 @@ async def test_a_requested_job_completes_end_to_end(
     caplog.set_level(logging.INFO)
     models = Models()
     session_id = await finished_session(sessionmaker, test_settings)
-    async with serve(app_for(test_settings, models)) as client:
+    app = app_for(test_settings, models)
+    async with serve(app) as client:
         response = await request(client, session_id)
         assert response.status_code == 202
         job = response.json()["job"]
@@ -167,11 +198,15 @@ async def test_a_requested_job_completes_end_to_end(
             "completed",
             {"total": len(CRITERIA), "done": len(CRITERIA), "failed": 0},
         )
+        await settled(app)
+        # REA-146: the report is stored, so the job's checkpoint thread is gone.
+        assert await checkpoint_rows(sessionmaker, done.thread_id) == 0
+        assert (await client.get(f"/api/sessions/{session_id}/report")).status_code == 200
     assert models.model.calls == {**dict.fromkeys(CRITERIA, 1), "synthesis": 1}
     assert [provider for provider, _ in models.built] == ["openai"]
     # A13: the job's own log lines carry its id, which the job binds itself.
     events = {r.msg["event"]: r.msg for r in caplog.records if isinstance(r.msg, dict)}
-    for name in ("report_job_started", "report_job_completed"):
+    for name in ("report_job_started", "report_job_completed", "report_checkpoint_deleted"):
         assert events[name]["report_job_id"] == job["id"], name
 
 
@@ -230,7 +265,8 @@ async def test_after_a_partial_failure_resume_runs_only_the_failed_criterion(
     invalid = FakeStructured(json.dumps(criterion_answer(LAST, 3, "M99")))
     models = Models(ReportModel(hold=(LAST,), entries={LAST: invalid}))
     session_id = await finished_session(sessionmaker, test_settings)
-    async with serve(app_for(test_settings, models)) as client:
+    app = app_for(test_settings, models)
+    async with serve(app) as client:
         job_id = (await request(client, session_id)).json()["job"]["id"]
         # Everything else has finished before the last criterion answers wrongly.
         await until(lambda: sum(models.model.calls[c] for c in CRITERIA[:-1]) == len(CRITERIA) - 1)
@@ -239,6 +275,9 @@ async def test_after_a_partial_failure_resume_runs_only_the_failed_criterion(
         failed = await wait_for(sessionmaker, job_id, "failed", "completed")
         assert (failed.status, failed.error_code) == ("failed", "criterion_output_invalid")
         assert failed.error_message is not None and "M99" not in failed.error_message
+        await settled(app)
+        # A failed job keeps its thread: the resume continues from it.
+        assert await checkpoint_rows(sessionmaker, failed.thread_id) > 0
 
         response = await resume(client, job_id)
         assert response.status_code == 202
@@ -250,6 +289,8 @@ async def test_after_a_partial_failure_resume_runs_only_the_failed_criterion(
         assert done.status == "completed"
         view = (await client.get(f"/api/report-jobs/{job_id}")).json()["job"]
         assert (view["attempt"], view["repeat_billing_possible"], view["error"]) == (2, True, None)
+        await settled(app)
+        assert await checkpoint_rows(sessionmaker, done.thread_id) == 0
     assert models.model.calls == {**dict.fromkeys(CRITERIA, 1), LAST: 2, "synthesis": 1}
     assert len(models.built) == 2  # one gateway per attempt
 
@@ -447,14 +488,92 @@ async def test_resume_after_a_shutdown_keeps_the_finished_criteria(
             while (await stored(sessionmaker, job_id)).progress["done"] < 2:  # noqa: ASYNC110
                 await asyncio.sleep(0.01)
         await stop()
-    assert (await stored(sessionmaker, job_id)).status == "interrupted"
+    interrupted = await stored(sessionmaker, job_id)
+    assert interrupted.status == "interrupted"
+    # An interrupted job keeps its thread, also across the restart's sweep below.
+    assert await checkpoint_rows(sessionmaker, interrupted.thread_id) > 0
     first = dict(models.model.calls)
 
     models.model.release(*held)
-    async with serve(app_for(test_settings, models)) as client:
+    again_app = app_for(test_settings, models)
+    async with serve(again_app) as client:
+        assert await checkpoint_rows(sessionmaker, interrupted.thread_id) > 0
         assert (await resume(client, job_id)).status_code == 202
         done = await wait_for(sessionmaker, job_id, "completed", "failed")
+        await settled(again_app)
     assert done.status == "completed"
+    assert await checkpoint_rows(sessionmaker, done.thread_id) == 0
     again = {c: models.model.calls[c] - first.get(c, 0) for c in CRITERIA}
     assert again[CRITERIA[0]] == again[CRITERIA[1]] == 0
     assert all(again[c] == 1 for c in held)
+
+
+# --- checkpoint retention (REA-146) -----------------------------------------------------------
+
+
+async def test_a_failed_delete_leaves_the_job_completed_and_a_restart_deletes_the_thread(
+    sessionmaker: Maker,
+    test_settings: Settings,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = "delete-failed-SENTINEL-4e1a"
+
+    async def failing(self: AsyncPostgresSaver, thread_id: str) -> None:
+        raise OSError(f"{marker} {test_settings.database_url.get_secret_value()}")
+
+    caplog.set_level(logging.INFO)
+    session_id = await finished_session(sessionmaker, test_settings)
+    with monkeypatch.context() as patched:
+        patched.setattr(AsyncPostgresSaver, "adelete_thread", failing)
+        app = app_for(test_settings, Models())
+        async with serve(app) as client:
+            job_id = (await request(client, session_id)).json()["job"]["id"]
+            done = await wait_for(sessionmaker, job_id, "completed", "failed")
+            await settled(app)
+            assert (await client.get(f"/api/sessions/{session_id}/report")).status_code == 200
+    job = await stored(sessionmaker, job_id)
+    assert (job.status, job.error_code) == ("completed", None)
+    assert await checkpoint_rows(sessionmaker, done.thread_id) > 0
+    [entry] = [
+        r.msg
+        for r in caplog.records
+        if isinstance(r.msg, dict) and r.msg.get("event") == "report_checkpoint_delete_failed"
+    ]
+    assert (entry["report_job_id"], entry["error_type"]) == (job_id, "OSError")
+    assert marker not in caplog.text
+    assert test_settings.database_url.get_secret_value() not in caplog.text
+
+    # The next startup deletes what the failed delete left.
+    caplog.clear()
+    async with serve(app_for(test_settings, Models())):
+        pass
+    assert await checkpoint_rows(sessionmaker, done.thread_id) == 0
+    assert "report_checkpoint_sweep_done" in caplog.text
+
+
+@pytest.mark.parametrize(
+    ("values", "deleted"),
+    [
+        ({"status": "completed"}, True),
+        # Never resumable (409 job_not_retryable): the thread is of no use.
+        ({"status": "failed", "error_code": "evidence_integrity_failed"}, True),
+        ({"status": "failed", "error_code": "provider_timeout"}, False),  # retryable
+        ({"status": "failed", "error_code": "provider_auth_failed"}, False),  # fixable (A22)
+        ({"status": "interrupted"}, False),
+    ],
+    ids=["completed", "failed-not-resumable", "failed-retryable", "failed-fixable", "interrupted"],
+)
+async def test_the_startup_sweep_deletes_only_threads_no_resume_needs(
+    sessionmaker: Maker, test_settings: Settings, values: dict[str, Any], deleted: bool
+) -> None:
+    left = await job_without_app(sessionmaker, test_settings, **values)
+    other = await job_without_app(sessionmaker, test_settings, status="interrupted")
+    for row in (left, other):
+        await seed_thread(test_settings, row.thread_id)
+        assert await checkpoint_rows(sessionmaker, row.thread_id) > 0
+    async with serve(app_for(test_settings, Models())):
+        pass
+    assert (await checkpoint_rows(sessionmaker, left.thread_id) == 0) is deleted
+    assert await checkpoint_rows(sessionmaker, other.thread_id) > 0
+    assert (await stored(sessionmaker, left.id)).status == values["status"]

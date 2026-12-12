@@ -350,5 +350,17 @@ async def has_checkpoint(graph: ReportGraph, thread_id: str) -> bool:
     return snapshot.created_at is not None
 
 
+async def delete_thread(graph: ReportGraph, thread_id: str) -> None:
+    """Deletes the thread's checkpoints with the graph's own saver (REA-146).
+
+    Only once the run has ended: with ``durability="sync"`` LangGraph writes a last
+    checkpoint after ``persist``, so a delete inside a node would be undone.
+    """
+    saver = graph.checkpointer
+    if not isinstance(saver, BaseCheckpointSaver):
+        raise TypeError("the report graph has no checkpointer")
+    await saver.adelete_thread(thread_id)
+
+
 def _config(thread_id: str) -> RunnableConfig:
     return {"configurable": {"thread_id": thread_id}}

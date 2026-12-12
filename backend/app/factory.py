@@ -43,9 +43,9 @@ from app.readiness import ReadinessCheck
 from app.reports import router as reports_router
 from app.reports.checkpointer import open_checkpointer
 from app.reports.events import JobEvents
-from app.reports.graph import compile_report_graph
+from app.reports.graph import ReportGraph, compile_report_graph, delete_thread
 from app.reports.runner import ReportRunner
-from app.reports.service import interrupt_jobs
+from app.reports.service import interrupt_jobs, threads_to_delete
 from app.security.headers import SecurityHeadersMiddleware
 from app.security.host import HostMiddleware
 from app.security.origin import OriginMiddleware
@@ -94,6 +94,27 @@ async def _sweep_report_jobs(sessionmaker: async_sessionmaker[AsyncSession]) -> 
     for job_id in swept:
         logger.info("report_job_interrupted", report_job_id=str(job_id), reason="startup")
     logger.info("report_startup_sweep_done", interrupted_jobs=len(swept))
+
+
+async def _sweep_report_threads(
+    sessionmaker: async_sessionmaker[AsyncSession], graph: ReportGraph
+) -> None:
+    """REA-146: deletes the checkpoint threads no resume can use, those of completed
+    jobs and of failed jobs that cannot be resumed (``threads_to_delete``).
+
+    A completed job deletes its own thread; this catches a delete that failed or was
+    cut by a shutdown. Best effort, with the sweep's budget: what is left waits for
+    the next startup.
+    """
+    try:
+        async with asyncio.timeout(STARTUP_SWEEP_TIMEOUT_SECONDS):
+            thread_ids = await threads_to_delete(sessionmaker)
+            for thread_id in thread_ids:
+                await delete_thread(graph, thread_id)
+    except Exception as exc:
+        logger.warning("report_checkpoint_sweep_failed", error_type=type(exc).__name__)
+        return
+    logger.info("report_checkpoint_sweep_done", deleted_threads=len(thread_ids))
 
 
 async def _prune_debug_traces(sessionmaker: async_sessionmaker[AsyncSession]) -> None:
@@ -183,6 +204,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 events=app.state.report_events,
             )
             app.state.report_runner = runner
+            await _sweep_report_threads(app.state.sessionmaker, runner.graph)
             try:
                 yield
             finally:
