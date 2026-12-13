@@ -1,0 +1,206 @@
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-83).
+schema_version: 1
+rubric_version: 1
+scenario_id: file-sync-storage
+scale: {min: 0, max: 4}
+criteria:
+  - id: requirements
+    phase: requirements_clarification
+    kind: performance
+    title: Requirements and scope
+    description: >-
+      Clarifies the core functions, file limits, sharing and history scope,
+      durability and sync delay.
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, or leaves out
+        syncing between devices.
+      "1": >-
+        Repeats the prompt with little added. File limits, scope and durability
+        stay vague.
+      "2": >-
+        Names the core functions and some limits, but leaves sharing, history or
+        durability undecided.
+      "3": >-
+        Names the core functions, clarifies file limits, decides sharing and
+        history, and states durability and sync delay needs.
+      "4": >-
+        As 3, and explains how these choices shape the design, for example that
+        large files with small edits call for partial uploads.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - Features put in or out of scope, such as sharing or version history
+      - Statements about file sizes, durability or sync delay
+    alternatives_note: >-
+      Any reasonable scope is valid. Leaving out sharing, previews or search is
+      a decision, not a gap. Stating an assumption counts as much as asking.
+
+  - id: capacity
+    phase: capacity_estimation
+    kind: performance
+    title: Capacity estimation
+    description: >-
+      Estimates total storage, the change rate and transfer bandwidth, and uses
+      the numbers in the design.
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates storage or the change rate with a workable method, but not
+        both, or with an inconsistency.
+      "3": >-
+        Estimates total storage and the change rate with a consistent method
+        and stated assumptions.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example that content
+        must live in object storage and metadata needs partitioning.
+    evidence_hints:
+      - Users multiplied by storage per user
+      - File changes per second derived from daily activity
+      - Bandwidth with and without partial uploads
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different user counts and file
+      sizes are fine when they are used consistently.
+
+  - id: sync-mechanism
+    phase: high_level_design
+    kind: performance
+    title: Sync mechanism
+    description: >-
+      Explains how a change is uploaded efficiently, recorded, and announced to
+      the user's other devices.
+    weight: 2
+    anchors:
+      "0": >-
+        The mechanism cannot bring a change to the other devices, or corrupts
+        files as described.
+      "1": >-
+        Says that devices sync, with no word on what is uploaded or how other
+        devices learn about it.
+      "2": >-
+        Explains uploading or notification well, but not both, or uploads whole
+        files without considering their size.
+      "3": >-
+        Explains chunked or delta uploads, how a new version is recorded, and
+        how other devices are notified and fetch the change.
+      "4": >-
+        As 3, and weighs a choice such as chunk size, de-duplication or push
+        against polling against the requirements.
+    evidence_hints:
+      - What is uploaded after a small change to a large file
+      - How the new version is recorded
+      - How other devices learn about and fetch the change
+    alternatives_note: >-
+      Content-addressed chunks, delta transfer and event logs are all valid
+      when explained. Long-lived connections and long polling are both fine.
+
+  - id: architecture
+    phase: high_level_design
+    kind: performance
+    title: High-level architecture
+    description: >-
+      Separates metadata from content, chooses stores that fit each, and
+      describes the client agent and the server components.
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not work. Files cannot be stored or cannot be read back
+        as described.
+      "1": >-
+        Lists components without saying what each stores or how they work
+        together.
+      "2": >-
+        Metadata and content are handled, but one has a gap, such as content in
+        the metadata database or no client-side index.
+      "3": >-
+        Separates metadata and content into stores that fit them, and describes
+        the client agent and the server components on a working path.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        using a transactional store for metadata because versions must stay
+        consistent.
+    evidence_hints:
+      - The components and connections on the canvas
+      - Where metadata and file content are stored, and why
+      - What the client keeps locally
+    alternatives_note: >-
+      Relational and other transactional stores fit metadata; object storage and
+      distributed file systems fit content. The canvas, the conversation or both
+      may show the design.
+
+  - id: correctness
+    phase: deep_dive
+    kind: performance
+    title: Conflicts, consistency and durability
+    description: >-
+      Handles conflicting edits, keeps metadata changes atomic and makes stored
+      content durable.
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example silently overwriting
+        one of two conflicting edits.
+      "1": >-
+        Names techniques such as "use versions" or "replicate it" without saying
+        how they apply here.
+      "2": >-
+        Handles one or two of conflicts, metadata consistency and durability
+        properly; the others are missing or thin.
+      "3": >-
+        Explains how conflicts are detected and resolved, how a change commits
+        atomically, and how content survives failures.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as resumable
+        uploads of huge files or conflicts in shared folders.
+    evidence_hints:
+      - Base versions, conflict detection and conflict copies
+      - Transactions or another way to keep versions and chunks consistent
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      Conflict copies, user prompts and format-aware merges are all valid when
+      explained. Replication and erasure coding are both acceptable for
+      durability.
+
+  - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as chunk size against
+      overhead or strict against relaxed consistency, and justifies the choices.
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.

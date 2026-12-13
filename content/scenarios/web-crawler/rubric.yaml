@@ -1,0 +1,200 @@
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-83).
+schema_version: 1
+rubric_version: 1
+scenario_id: web-crawler
+scale: {min: 0, max: 4}
+criteria:
+  - id: requirements
+    phase: requirements_clarification
+    kind: performance
+    title: Requirements and scope
+    description: >-
+      Clarifies the purpose and content, the scale and freshness, and the
+      politeness rules the crawler must follow.
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, for example a
+        crawler that never follows links.
+      "1": >-
+        Repeats the prompt with little added. Content, scale and politeness stay
+        vague.
+      "2": >-
+        Clarifies content and scale, but leaves out politeness or freshness.
+      "3": >-
+        Clarifies purpose and content, scale and freshness, and states the
+        politeness rules.
+      "4": >-
+        As 3, and explains how these choices shape the design, for example that
+        freshness needs differ per page and drive a revisit policy.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - Content types put in or out of scope
+      - Statements about robots.txt, request limits per site or revisits
+    alternatives_note: >-
+      Any reasonable scope is valid. Leaving out images or documents is a
+      decision, not a gap. Stating an assumption counts as much as asking.
+
+  - id: capacity
+    phase: capacity_estimation
+    kind: performance
+    title: Capacity estimation
+    description: >-
+      Estimates the fetch rate, bandwidth and storage with a clear method, and
+      uses the numbers in the design.
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates some of fetch rate, bandwidth and storage with a workable
+        method, but with a gap or an inconsistency.
+      "3": >-
+        Estimates fetch rate, bandwidth and storage with a consistent method and
+        stated assumptions.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example how many
+        crawler machines are needed or why compression matters.
+    evidence_hints:
+      - Pages per second derived from the target and the period
+      - Bytes per page multiplied into bandwidth and storage
+      - Numbers referred to again when a design choice is made
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different page counts and sizes
+      are fine when they are used consistently.
+
+  - id: frontier-and-dedup
+    phase: high_level_design
+    kind: performance
+    title: Frontier and duplicate URLs
+    description: >-
+      Explains how URLs wait to be fetched and are chosen, and how the crawler
+      avoids fetching the same URL again.
+    weight: 2
+    anchors:
+      "0": >-
+        The design fetches the same pages endlessly, or loses discovered URLs.
+      "1": >-
+        Names a queue only, with no word on choosing URLs or avoiding repeats.
+      "2": >-
+        Has a workable frontier and a seen check, but on raw URLs, or with no
+        plan for its size.
+      "3": >-
+        Explains the frontier with priorities or ordering, normalises URLs and
+        checks them against a seen set that fits the scale.
+      "4": >-
+        As 3, and weighs a choice such as a Bloom filter against an exact set,
+        or explains how priorities serve freshness.
+    evidence_hints:
+      - Where pending URLs are stored and how the next one is picked
+      - URL normalisation rules
+      - The seen-URL store and its size
+    alternatives_note: >-
+      Exact sets, Bloom filters and key-value stores of URL hashes are all
+      valid when their limits are explained.
+
+  - id: architecture
+    phase: high_level_design
+    kind: performance
+    title: High-level architecture
+    description: >-
+      Describes the crawl loop from frontier to fetcher to parser and back, and
+      stores content and metadata in stores that fit the volume.
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not work. Pages cannot be fetched or new links are
+        never fed back into the crawl.
+      "1": >-
+        Lists components without saying how a URL moves through them.
+      "2": >-
+        The crawl loop is there, but one part has a gap, such as no plan for
+        storing content or a store chosen without a reason.
+      "3": >-
+        Describes a working crawl loop through named components and stores
+        content and metadata in stores that fit billions of pages.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        caching name resolution because it would otherwise limit throughput.
+    evidence_hints:
+      - The components and connections on the canvas
+      - A step-by-step path of one URL through the system
+      - Where page content and metadata are stored
+    alternatives_note: >-
+      Object storage, distributed file systems and wide-column stores can all
+      fit. The canvas, the conversation or both may show the design.
+
+  - id: scaling
+    phase: deep_dive
+    kind: performance
+    title: Politeness, distribution and robustness
+    description: >-
+      Limits requests per host, splits work across machines and handles traps,
+      duplicate content and failures.
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example parallelising so that
+        many machines fetch from the same small site at once.
+      "1": >-
+        Names techniques such as "add more machines" without saying how the work
+        is split or how sites are protected.
+      "2": >-
+        Handles one or two of politeness, distribution and traps properly; the
+        others are missing or thin.
+      "3": >-
+        Explains per-host limits that hold across machines, how work is split,
+        and how traps and duplicate content are handled.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as recovering a
+        failed machine's work or balancing very large hosts.
+    evidence_hints:
+      - Per-host queues, delays or budgets
+      - The partitioning of URLs or hosts across machines
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      Host partitioning, a central frontier service and batch rounds are all
+      valid when politeness still holds across machines.
+
+  - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as coverage against
+      freshness or exact against approximate duplicate checks, and justifies
+      the choices.
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.

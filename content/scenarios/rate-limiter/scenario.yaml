@@ -1,0 +1,122 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 3
+id: rate-limiter
+version: 1
+title: Design a Distributed Rate Limiter
+summary: >-
+  Design a service that limits how many requests each client may send to a
+  public API, enforced consistently across many API servers.
+difficulty: medium
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). Coverage decides only when a phase may
+# end: it is not a score, and many different designs are valid.
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (count requests per client, reject the excess)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: limit-identity
+        label: Decides what a limit is attached to, such as an API key, a user or an IP address
+        required: true
+      - id: limit-rules
+        label: Clarifies how limits are expressed, such as requests per second or per minute, and whether they differ per plan or endpoint
+        required: true
+      - id: rejection-behaviour
+        label: Decides what a rejected client receives, such as status 429 and a retry hint
+        required: true
+      - id: latency-and-failure-needs
+        label: States non-functional needs, such as little added latency and what to do if the limiter fails
+        required: true
+
+  capacity_estimation:
+    checklist:
+      - id: request-rate
+        label: Estimates the total request rate the limiter must check
+        required: true
+      - id: counter-state-size
+        label: Estimates how much state the counters need for all active clients
+        required: true
+      - id: check-latency-budget
+        label: Sets a latency budget for one limit check
+        required: false
+
+  high_level_design:
+    checklist:
+      - id: placement
+        label: Decides where the check runs, such as in a gateway, a sidecar or the API servers
+        required: true
+      - id: algorithm-choice
+        label: Chooses a counting algorithm and explains how it decides to allow or reject
+        required: true
+      - id: shared-state
+        label: Explains where counters live so that all API servers see the same limits
+        required: true
+      - id: rule-configuration
+        label: Explains how limit rules are stored and reach the servers that enforce them
+        required: false
+
+  deep_dive:
+    checklist:
+      - id: concurrency-races
+        label: Handles concurrent requests from one client so the count stays correct
+        required: true
+      - id: limiter-failure
+        label: Explains what happens when the counter store is slow or unavailable
+        required: true
+      - id: hot-clients
+        label: Handles a single client that sends a very large share of the traffic
+        required: false
+      - id: multi-region
+        label: Discusses limits that must hold across several regions
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: accuracy-versus-cost
+        label: Discusses exact counting against approximate counting and its cost
+        required: true
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). Original text written for this
+# project (REA-83).
+constraints:
+  - id: counter-store-outage
+    title: The counter store goes down
+    candidate_text: >-
+      The shared store that holds your rate limit counters becomes unreachable
+      for about ten minutes. The API servers themselves are healthy and
+      requests keep arriving at the normal rate.
+    interviewer_note: >-
+      Probes failure handling: fail open (allow all, risk overload) or fail
+      closed (reject all, outage for customers), local fallback limits per
+      server, and timeouts so the check does not add seconds of latency.
+      Accept either direction when the trade-off is explained.
+    related_checklist_ids: [limiter-failure]
+
+  - id: burst-from-one-key
+    title: One API key floods the service
+    candidate_text: >-
+      One customer's misconfigured job starts sending about 200,000 requests
+      per second with a single API key, roughly a third of all traffic. Their
+      limit is 100 requests per second.
+    interviewer_note: >-
+      Probes hot keys: one counter receiving huge write load, local
+      pre-filtering on each server, caching a "blocked until" decision, and
+      keeping the rejection path cheap so other clients are not affected.
+    related_checklist_ids: [hot-clients, concurrency-races]

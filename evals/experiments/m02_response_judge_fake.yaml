@@ -20,6 +20,6 @@ arms:
 judge:
   provider: baseten
   model: zai-org/GLM-5.3-Flash
-  max_calls: 60
+  max_calls: 70
   max_output_tokens: 1024
   pace_seconds: 4

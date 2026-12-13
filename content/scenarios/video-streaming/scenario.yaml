@@ -1,0 +1,124 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 3
+id: video-streaming
+version: 1
+title: Design a Video Streaming Platform
+summary: >-
+  Design a platform where creators upload videos and millions of viewers watch
+  them smoothly on phones, laptops and TVs, on fast and slow connections.
+difficulty: hard
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). Coverage decides only when a phase may
+# end: it is not a score, and many different designs are valid.
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (creators upload videos, viewers stream them smoothly)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: core-functions
+        label: Names the core functions, uploading a video and watching it
+        required: true
+      - id: devices-and-quality
+        label: Clarifies the devices and network conditions to support, and the video qualities offered
+        required: true
+      - id: scope-decisions
+        label: Decides which optional features are in or out of scope, such as live streaming, comments, recommendations or offline downloads
+        required: true
+      - id: playback-experience
+        label: States playback needs, such as fast start, little buffering and how soon an upload must be watchable
+        required: true
+
+  capacity_estimation:
+    checklist:
+      - id: upload-volume
+        label: Estimates hours of video uploaded per day and the storage they need, including several qualities
+        required: true
+      - id: viewing-bandwidth
+        label: Estimates concurrent viewers and the outgoing bandwidth they need
+        required: true
+      - id: popularity-skew
+        label: Considers that a small share of videos gets most of the views
+        required: false
+
+  high_level_design:
+    checklist:
+      - id: upload-path
+        label: Describes the upload path for large video files
+        required: true
+      - id: transcoding-pipeline
+        label: Explains transcoding into several resolutions and bitrates, and how the work is split
+        required: true
+      - id: segmented-streaming
+        label: Explains streaming in short segments with a manifest, so the player can switch quality
+        required: true
+      - id: cdn-delivery
+        label: Delivers video from a CDN or edge caches close to viewers
+        required: true
+      - id: metadata-store
+        label: Chooses a store for video metadata, such as title, owner and processing state
+        required: false
+
+  deep_dive:
+    checklist:
+      - id: adaptive-bitrate
+        label: Explains how the player picks a quality and adapts when bandwidth changes
+        required: true
+      - id: cache-strategy
+        label: Explains what is cached where, and how popular and rarely watched videos differ
+        required: true
+      - id: pipeline-reliability
+        label: Explains how failed or slow transcoding jobs are handled
+        required: true
+      - id: cost-control
+        label: Discusses storage or bandwidth cost, such as fewer qualities for rarely watched videos
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: justifies-choices
+        label: Justifies the choices against the stated requirements
+        required: true
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). Original text written for this
+# project (REA-83).
+constraints:
+  - id: premiere-spike
+    title: A premiere goes viral
+    candidate_text: >-
+      A famous creator releases a new video at 18:00. Within ten minutes, 8
+      million people start watching it at the same time, many of them in the
+      same few countries.
+    interviewer_note: >-
+      Probes CDN behaviour under a sudden spike: pre-warming edge caches for a
+      scheduled release, request collapsing so a cache miss reaches the origin
+      only once, origin shielding, and segment caching for the first minutes.
+    related_checklist_ids: [cache-strategy, adaptive-bitrate]
+
+  - id: transcoding-backlog
+    title: Transcoding falls behind
+    candidate_text: >-
+      Uploads double after a popular feature launch. Videos now take up to six
+      hours before they can be watched, and creators are complaining.
+    interviewer_note: >-
+      Probes pipeline reliability and priority: splitting videos into chunks
+      transcoded in parallel, autoscaling workers, publishing a first low
+      quality before the others, and prioritising creators with large
+      audiences.
+    related_checklist_ids: [pipeline-reliability, cost-control]

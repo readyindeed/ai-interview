@@ -1,0 +1,124 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 3
+id: notification-system
+version: 1
+title: Design a Notification System
+summary: >-
+  Design a shared service that sends notifications by push, email and text
+  message on behalf of many product teams, reliably and without spamming users.
+difficulty: medium
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). Coverage decides only when a phase may
+# end: it is not a score, and many different designs are valid.
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (teams ask for a notification, the service delivers it on the right channel)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: channels
+        label: Decides which channels are in scope, such as mobile push, email and text messages
+        required: true
+      - id: notification-types
+        label: Distinguishes urgent notifications from bulk ones, such as a login code against a weekly digest
+        required: true
+      - id: user-preferences
+        label: Includes user preferences, such as opting out of a channel or a category
+        required: true
+      - id: delivery-needs
+        label: States delivery needs, such as at most how late an urgent notification may arrive and whether duplicates are acceptable
+        required: true
+
+  capacity_estimation:
+    checklist:
+      - id: notification-rate
+        label: Estimates notifications per second, including peaks from bulk campaigns
+        required: true
+      - id: channel-mix
+        label: Splits the volume across channels and considers provider limits or costs
+        required: true
+      - id: storage-needs
+        label: Estimates storage for notification records and delivery status
+        required: false
+
+  high_level_design:
+    checklist:
+      - id: intake-api
+        label: Describes how teams submit a notification request
+        required: true
+      - id: queue-and-workers
+        label: Uses queues and workers so that sending does not block the caller
+        required: true
+      - id: preference-check
+        label: Checks user preferences and contact details before sending
+        required: true
+      - id: provider-integration
+        label: Explains how each channel's external provider is called
+        required: true
+      - id: templates
+        label: Explains how message content and templates are managed
+        required: false
+
+  deep_dive:
+    checklist:
+      - id: retries-and-idempotency
+        label: Explains retries when a provider fails and how duplicate sends are avoided
+        required: true
+      - id: priority-isolation
+        label: Keeps urgent notifications fast while large bulk sends are running
+        required: true
+      - id: delivery-tracking
+        label: Tracks delivery status and handles bounces or invalid contacts
+        required: true
+      - id: rate-limits-per-user
+        label: Limits how many notifications one person receives in a period
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: justifies-choices
+        label: Justifies the choices against the stated requirements
+        required: true
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). Original text written for this
+# project (REA-83).
+constraints:
+  - id: provider-outage
+    title: The email provider fails
+    candidate_text: >-
+      Your email provider starts timing out on about half of all requests and
+      returns errors on the rest. It is unclear how long this will last. Some
+      of the queued emails are password reset messages.
+    interviewer_note: >-
+      Probes retries with backoff, a circuit breaker, a second provider for
+      failover, not resending emails that may already have been accepted
+      (idempotency keys), and keeping urgent messages ahead of bulk ones.
+    related_checklist_ids: [retries-and-idempotency, priority-isolation]
+
+  - id: campaign-burst
+    title: A marketing campaign starts
+    candidate_text: >-
+      The marketing team schedules a campaign to 80 million users for 9:00.
+      At the same time, the login service keeps sending one-time codes that
+      people are waiting for.
+    interviewer_note: >-
+      Probes priority isolation: separate queues or lanes for urgent traffic,
+      throttling bulk sends to provider limits, spreading the campaign over
+      time, and per-user caps so nobody gets several messages at once.
+    related_checklist_ids: [priority-isolation, rate-limits-per-user]

@@ -1,0 +1,204 @@
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-83).
+schema_version: 1
+rubric_version: 1
+scenario_id: rate-limiter
+scale: {min: 0, max: 4}
+criteria:
+  - id: requirements
+    phase: requirements_clarification
+    kind: performance
+    title: Requirements and scope
+    description: >-
+      Clarifies what limits are attached to, how they are expressed, what a
+      rejected client receives and the latency and failure needs.
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, for example
+        limiting total traffic instead of each client.
+      "1": >-
+        Repeats the prompt with little added. The identity behind a limit and
+        the rejection behaviour stay undecided.
+      "2": >-
+        Decides the identity and the limit rules, but misses the rejection
+        behaviour or the latency and failure needs.
+      "3": >-
+        Decides the identity, the limit rules and the rejection behaviour, and
+        states the latency and failure needs.
+      "4": >-
+        As 3, and explains how these choices shape the design, for example that
+        a small overshoot is acceptable, so counters may be approximate.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - The key a limit is attached to (API key, user, IP address)
+      - Statements about 429 responses, retry hints, latency or failure behaviour
+    alternatives_note: >-
+      Any reasonable identity and limit unit is valid. Stating an assumption
+      counts as much as asking. Per-plan or per-endpoint limits are optional
+      scope decisions.
+
+  - id: capacity
+    phase: capacity_estimation
+    kind: performance
+    title: Capacity estimation
+    description: >-
+      Estimates the rate of limit checks and the size of the counter state, and
+      uses the numbers in the design.
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates the check rate or the state size with a workable method, but
+        not both, or with an inconsistency.
+      "3": >-
+        Estimates the check rate and the counter state with a consistent method
+        and stated assumptions.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example that the
+        state fits in memory, or how many store nodes the check rate needs.
+    evidence_hints:
+      - Checks per second derived from the stated traffic
+      - Bytes per counter multiplied by the number of active clients
+      - A latency budget for one check
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different traffic and client
+      counts are fine when they are used consistently.
+
+  - id: algorithm
+    phase: high_level_design
+    kind: performance
+    title: Counting algorithm
+    description: >-
+      Chooses a counting algorithm that fits the requirements and explains how
+      it decides to allow or reject a request.
+    weight: 2
+    anchors:
+      "0": >-
+        The algorithm does not limit anything as described, or rejects
+        requests that are within the limit.
+      "1": >-
+        Names an algorithm only, with no word on how it counts or decides.
+      "2": >-
+        Explains a workable algorithm, but misses a known weakness that matters
+        here, such as bursts at fixed window boundaries.
+      "3": >-
+        Explains how the chosen algorithm counts and decides, including its
+        main weakness and why that is acceptable here.
+      "4": >-
+        As 3, and compares it with another algorithm on accuracy, memory or
+        burst handling, tied to the stated requirements.
+    evidence_hints:
+      - The algorithm named and the values it keeps per client
+      - How a decision to allow or reject is made
+      - A comparison with another algorithm
+    alternatives_note: >-
+      Fixed window, sliding window log, sliding window counter, token bucket
+      and leaky bucket are all valid when their behaviour is explained.
+
+  - id: architecture
+    phase: high_level_design
+    kind: performance
+    title: High-level architecture
+    description: >-
+      Places the check in the request path, shares counter state across servers
+      and explains how limit rules reach the enforcement point.
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not enforce one limit per client, for example counters
+        kept only in each server's memory with no coordination.
+      "1": >-
+        Lists components without saying how a request is checked, or where the
+        counters live.
+      "2": >-
+        A request path with a check and shared counters is there, but one part
+        has a gap, such as no plan for rules or a check after the work is done.
+      "3": >-
+        Describes where the check runs, where shared counters live and how a
+        request is allowed or rejected through named components.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        rejecting traffic before it reaches application servers.
+    evidence_hints:
+      - The components and connections on the canvas
+      - A step-by-step allowed request and rejected request
+      - Where counters and rules are stored, and why
+    alternatives_note: >-
+      A gateway, a sidecar or a library in each API server are all valid
+      placements. A central store, synchronised local counters or per-server
+      shares are valid ways to share state when their accuracy is explained.
+
+  - id: scaling
+    phase: deep_dive
+    kind: performance
+    title: Correctness and reliability at scale
+    description: >-
+      Keeps counts correct under concurrency, handles a slow or failed counter
+      store and copes with very busy clients.
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example a retry loop that
+        multiplies load on a failing store.
+      "1": >-
+        Names techniques such as "use locks" or "replicate it" without saying
+        how they apply here.
+      "2": >-
+        Handles one of concurrency, store failure and hot clients properly; the
+        others are missing or thin.
+      "3": >-
+        Explains how concurrent updates stay correct, what happens when the
+        store fails, and how the store scales with the load.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as one key
+        sending a huge share of traffic, or limits across regions.
+    evidence_hints:
+      - Atomic operations, scripts or another way to avoid lost updates
+      - Fail-open or fail-closed behaviour and timeouts
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      Fail open and fail closed are both valid when the choice is explained.
+      Approximate counting is acceptable if its error is understood.
+
+  - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as accuracy against
+      latency or fail open against fail closed, and justifies the choices.
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.

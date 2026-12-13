@@ -24,6 +24,7 @@ def copy_content(tmp_path: Path) -> Path:
     """A copy of the repository's ``content/`` tree; returns its root."""
     root = tmp_path / "content"
     shutil.copytree(CONTENT_DIR / "scenarios", root / "scenarios")
+    shutil.copytree(CONTENT_DIR / "lessons", root / "lessons")
     return root
 
 

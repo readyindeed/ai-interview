@@ -1,12 +1,17 @@
 # Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
-schema_version: 2
+schema_version: 3
 id: url-shortener
-version: 4
+version: 5
 title: Design a URL Shortener
 summary: >-
   Design a service that turns long URLs into short links and redirects visitors
   to the original address, at a scale of millions of new links per day.
 difficulty: easy
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
 
 # Coverage checklists for the structured interview (M02; format in
 # docs/development/modules/interview.md). A phase may end with exit reason

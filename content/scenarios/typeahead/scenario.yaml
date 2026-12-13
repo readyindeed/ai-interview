@@ -1,0 +1,121 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 3
+id: typeahead
+version: 1
+title: Design Search Autocomplete
+summary: >-
+  Design the suggestions that appear under a search box while a person types,
+  returning the most popular matching queries within a few tens of milliseconds.
+difficulty: medium
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). Coverage decides only when a phase may
+# end: it is not a score, and many different designs are valid.
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (as a person types, show likely completions of what they typed)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: matching-and-ranking
+        label: Decides how suggestions match and are ranked, such as prefix matching ordered by popularity
+        required: true
+      - id: number-of-suggestions
+        label: Decides how many suggestions are shown and for which languages or regions
+        required: true
+      - id: latency-target
+        label: States a latency target that keeps up with typing
+        required: true
+      - id: freshness-and-filtering
+        label: Decides how quickly new trends appear and whether offensive suggestions are filtered
+        required: true
+
+  capacity_estimation:
+    checklist:
+      - id: request-rate
+        label: Estimates suggestion requests per second from searches and keystrokes
+        required: true
+      - id: data-size
+        label: Estimates the size of the query data the suggestions are built from
+        required: true
+      - id: client-reduction
+        label: Considers how debouncing or caching on the client reduces requests
+        required: false
+
+  high_level_design:
+    checklist:
+      - id: data-structure
+        label: Chooses a structure for fast prefix lookups, such as a trie or a table of prefixes
+        required: true
+      - id: precomputed-top-k
+        label: Explains how the top suggestions for a prefix are found quickly, such as storing them with each prefix
+        required: true
+      - id: build-pipeline
+        label: Describes how query logs become the suggestion data, and how often
+        required: true
+      - id: serving-path
+        label: Describes the request path from keystroke to suggestions shown
+        required: true
+
+  deep_dive:
+    checklist:
+      - id: partitioning
+        label: Explains how the suggestion data is split or replicated across servers
+        required: true
+      - id: caching
+        label: Uses caching for popular prefixes, on the server, a CDN or the client
+        required: true
+      - id: updates-without-downtime
+        label: Explains how new suggestion data replaces the old without interrupting service
+        required: true
+      - id: trending-queries
+        label: Gets sudden trends into suggestions faster than the regular build
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: freshness-versus-cost
+        label: Discusses freshness of suggestions against the cost of rebuilding them
+        required: true
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). Original text written for this
+# project (REA-83).
+constraints:
+  - id: breaking-news
+    title: Breaking news
+    candidate_text: >-
+      A major event happens. Within ten minutes, millions of people search for
+      it with a new name that did not exist yesterday, but your suggestions are
+      rebuilt only once a day.
+    interviewer_note: >-
+      Probes freshness: a small real-time layer counting recent queries in a
+      sliding window, merged with the daily data at read time; also probes
+      moderation, since trending suggestions can be harmful.
+    related_checklist_ids: [trending-queries, updates-without-downtime]
+
+  - id: hot-short-prefixes
+    title: Short prefixes overload one server
+    candidate_text: >-
+      Monitoring shows that one suggestion server is at full CPU while others
+      are mostly idle. Almost all of its traffic is for one- and two-letter
+      prefixes such as "a" and "th".
+    interviewer_note: >-
+      Probes partitioning and caching: range partitioning by prefix concentrates
+      short prefixes; replicating hot partitions, caching short-prefix results
+      at the edge or on the client, or partitioning differently all help.
+    related_checklist_ids: [partitioning, caching]

@@ -1,0 +1,34 @@
+# Hints the interviewer may give, at most 2 per phase (M02 D4). Each hint is
+# given only in its `phase`, in file order, and its text is used as written.
+# Original text written for this project (REA-83).
+hints:
+  - id: restate-the-problem
+    phase: problem_introduction
+    text: In one or two sentences, what happens between someone posting and a follower seeing it?
+  - id: ordering
+    phase: requirements_clarification
+    text: In what order should posts appear in the feed?
+  - id: how-fresh
+    phase: requirements_clarification
+    text: How soon after a post is published must followers see it?
+  - id: reads-and-writes
+    phase: capacity_estimation
+    text: How many posts and how many feed views happen per second?
+  - id: follower-spread
+    phase: capacity_estimation
+    text: Do all accounts have about the same number of followers?
+  - id: when-to-build
+    phase: high_level_design
+    text: Do you build each feed when a post is written, or when the feed is read?
+  - id: feed-storage
+    phase: high_level_design
+    text: Where does a precomputed feed live, and how big does it need to be?
+  - id: millions-of-followers
+    phase: deep_dive
+    text: What does your design do when an account with millions of followers posts?
+  - id: background-lag
+    phase: deep_dive
+    text: What do readers see if your background work falls behind?
+  - id: push-or-pull
+    phase: tradeoffs_wrapup
+    text: What did you gain and lose with the way you chose to build feeds?

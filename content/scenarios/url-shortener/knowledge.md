@@ -60,6 +60,31 @@ A candidate should explain how uniqueness is guaranteed, not just pick a method.
   eviction) absorbs most redirect traffic, because popular links are read far
   more often than others.
 
+## Acceptable alternative designs
+
+Each of these can meet the requirements. Judge how well the candidate explains
+and defends the one they chose, not which one it is.
+
+### Relational database with block-allocated IDs
+
+A replicated relational database stores `code -> long URL`. Each API server
+leases a block of numeric IDs and encodes them in base62, so codes are unique
+without a check on insert. Simple to reason about; sharding needs planning once
+one primary is not enough.
+
+### Key-value store with random codes
+
+A distributed key-value store keyed by a random seven-character code. A
+conditional insert ("only if absent") detects the rare collision, and the
+server retries with a new code. Scales out easily and codes are not guessable;
+the store's consistency settings decide how safe the collision check is.
+
+### Pre-generated code pool
+
+A background job fills a pool of unused codes ahead of time; the create path
+takes one from the pool. Creation stays fast and never collides, at the cost of
+an extra component that must not hand the same code out twice.
+
 ## Common mistakes
 
 - Designing before asking about scale or features.

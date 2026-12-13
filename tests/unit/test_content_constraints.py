@@ -19,7 +19,7 @@ from app.content.schemas import (
     MAX_CONSTRAINT_INTERVIEWER_NOTE_CHARS,
     MAX_CONSTRAINT_TITLE_CHARS,
     ScenarioConstraint,
-    ScenarioMeta,
+    ScenarioFile,
 )
 from app.interview.tools.contracts import ConstraintId
 from tests.content_fixtures import SCENARIO_ID, copy_content, scenario_folder
@@ -114,24 +114,24 @@ def test_a_constraint_rejects_unknown_fields_and_repeated_checklist_ids() -> Non
 
 
 def test_a_scenario_without_constraints_has_an_empty_catalog() -> None:
-    assert ScenarioMeta.model_validate(_meta(None)).constraints == ()
-    assert ScenarioMeta.model_validate(_meta([])).constraints == ()
+    assert ScenarioFile.model_validate(_meta(None)).constraints == ()
+    assert ScenarioFile.model_validate(_meta([])).constraints == ()
 
 
 def test_constraint_ids_are_unique_in_a_scenario() -> None:
     with pytest.raises(ValidationError, match="duplicate ids: traffic-surge"):
-        ScenarioMeta.model_validate(_meta([_constraint(), _constraint(title="Again")]))
+        ScenarioFile.model_validate(_meta([_constraint(), _constraint(title="Again")]))
 
 
 def test_related_checklist_ids_must_exist_in_the_scenario() -> None:
     known = _constraint(related_checklist_ids=["caching", "failure-handling"])
-    assert ScenarioMeta.model_validate(_meta([known])).constraints[0].related_checklist_ids == (
+    assert ScenarioFile.model_validate(_meta([known])).constraints[0].related_checklist_ids == (
         "caching",
         "failure-handling",
     )
     unknown = _constraint(related_checklist_ids=["caching", "no-such-item"])
     with pytest.raises(ValidationError, match="unknown checklist ids: no-such-item"):
-        ScenarioMeta.model_validate(_meta([unknown]))
+        ScenarioFile.model_validate(_meta([unknown]))
 
 
 def test_the_loader_refuses_a_bad_catalog_and_names_the_file(tmp_path: Path) -> None:

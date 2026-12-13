@@ -1,0 +1,34 @@
+# Hints the interviewer may give, at most 2 per phase (M02 D4). Each hint is
+# given only in its `phase`, in file order, and its text is used as written.
+# Original text written for this project (REA-83).
+hints:
+  - id: restate-the-problem
+    phase: problem_introduction
+    text: In one or two sentences, what does the limiter decide for each request?
+  - id: who-is-limited
+    phase: requirements_clarification
+    text: Who or what should a limit belong to, and how would you identify it on a request?
+  - id: rejected-request
+    phase: requirements_clarification
+    text: What should a client see when its request is rejected?
+  - id: checks-per-second
+    phase: capacity_estimation
+    text: How many limit checks per second does the peak traffic mean?
+  - id: state-per-client
+    phase: capacity_estimation
+    text: How much data do you need to keep per client, and for how many clients?
+  - id: many-servers
+    phase: high_level_design
+    text: Two requests from the same client reach two different servers. How does each server know the count?
+  - id: algorithm-bursts
+    phase: high_level_design
+    text: What happens with your counting method when a client sends a burst right at the edge of a time window?
+  - id: two-at-once
+    phase: deep_dive
+    text: Two servers update the same client's counter at the same moment. Can the count go wrong?
+  - id: store-down
+    phase: deep_dive
+    text: What should happen to API requests if the counter store stops answering?
+  - id: exact-or-cheap
+    phase: tradeoffs_wrapup
+    text: How exact does the limit really need to be, and what would exactness cost?

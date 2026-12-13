@@ -1,0 +1,205 @@
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-83).
+schema_version: 1
+rubric_version: 1
+scenario_id: notification-system
+scale: {min: 0, max: 4}
+criteria:
+  - id: requirements
+    phase: requirements_clarification
+    kind: performance
+    title: Requirements and scope
+    description: >-
+      Clarifies the channels, urgent against bulk notifications, user
+      preferences and the delivery needs.
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, for example
+        ignoring that several teams and channels are involved.
+      "1": >-
+        Repeats the prompt with little added. Channels, priorities and
+        preferences stay vague.
+      "2": >-
+        Decides the channels and some needs, but misses an important one, such
+        as urgent against bulk or user preferences.
+      "3": >-
+        Decides the channels, separates urgent from bulk notifications,
+        includes user preferences and states delivery needs.
+      "4": >-
+        As 3, and explains how these choices shape the design, for example that
+        urgent messages need their own path.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - Channels and features explicitly put in or out of scope
+      - Statements about latency, duplicates or opting out
+    alternatives_note: >-
+      Any reasonable scope is valid. Leaving out a channel, templates or quiet
+      hours is a decision, not a gap. Stating an assumption counts as much as
+      asking.
+
+  - id: capacity
+    phase: capacity_estimation
+    kind: performance
+    title: Capacity estimation
+    description: >-
+      Estimates the notification rate, including campaign peaks, splits it
+      across channels and uses the numbers in the design.
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates the average rate with a workable method, but ignores peaks or
+        the channel split.
+      "3": >-
+        Estimates average and peak rates and the channel split with a
+        consistent method and stated assumptions.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example that a
+        campaign exceeds a provider's sending limit and must be spread out.
+    evidence_hints:
+      - Notifications per second derived from users and frequency
+      - The peak of a large campaign
+      - Volume or cost per channel
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different volumes and channel
+      mixes are fine when they are used consistently.
+
+  - id: pipeline
+    phase: high_level_design
+    kind: performance
+    title: Asynchronous pipeline
+    description: >-
+      Uses queues and workers so that callers do not wait for delivery, and
+      explains how work flows from intake to the providers.
+    weight: 2
+    anchors:
+      "0": >-
+        The design loses requests, for example by accepting them only in
+        memory with no queue or store behind them.
+      "1": >-
+        Names a queue only, with no word on what puts work in and what takes it
+        out.
+      "2": >-
+        Has a workable queue and workers, but leaves a gap, such as no plan for
+        a worker that crashes mid-send.
+      "3": >-
+        Explains intake, queueing and channel workers, and what happens to a
+        request between them.
+      "4": >-
+        As 3, and justifies how the queues are split, for example by channel or
+        by priority, against the stated requirements.
+    evidence_hints:
+      - The queues and what they contain
+      - Which component calls the providers
+      - What the caller gets back from the intake API
+    alternatives_note: >-
+      Queues per channel, per priority, a single queue with a scheduler, or an
+      event-driven design are all valid when the flow is explained.
+
+  - id: architecture
+    phase: high_level_design
+    kind: performance
+    title: High-level architecture
+    description: >-
+      Describes the components from intake to delivery, including preference
+      checks, templates and provider integration.
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not work. A notification cannot reach a user, or is
+        sent to users who opted out, as described.
+      "1": >-
+        Lists components without saying how a notification moves through them.
+      "2": >-
+        The path from intake to provider is there, but one part has a gap, such
+        as no preference check or no contact details.
+      "3": >-
+        Describes a working path from intake through preference checks to the
+        providers of each channel, with stores that fit their data.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        caching preferences so that checks do not slow every send.
+    evidence_hints:
+      - The components and connections on the canvas
+      - A step-by-step notification from request to provider
+      - Where preferences, contact details and statuses are stored
+    alternatives_note: >-
+      One service or several are both fine. Managed queues and providers are
+      fine if their behaviour is understood. The canvas, the conversation or
+      both may show the design.
+
+  - id: reliability
+    phase: deep_dive
+    kind: performance
+    title: Reliability and isolation
+    description: >-
+      Handles provider failures with sensible retries and no duplicate sends,
+      keeps urgent notifications fast during bulk sends, and tracks delivery.
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example unlimited immediate
+        retries that overload a failing provider.
+      "1": >-
+        Names techniques such as "retry" or "add priorities" without saying how
+        they apply here.
+      "2": >-
+        Handles one or two of retries, priority isolation and delivery tracking
+        properly; the others are missing or thin.
+      "3": >-
+        Explains retries with backoff and idempotency, how urgent traffic stays
+        fast during bulk sends, and how delivery status is tracked.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as failing over
+        to a second provider or capping notifications per user.
+    evidence_hints:
+      - Retry rules, backoff and idempotency keys
+      - Separate lanes or scheduling by priority
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      Different isolation schemes and retry strategies are valid when explained.
+      At-least-once delivery with duplicate limiting is acceptable; promising
+      exactly once through external providers is not required.
+
+  - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as delivery guarantees
+      against duplicates or cost, and justifies the choices.
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.

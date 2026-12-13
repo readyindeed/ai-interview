@@ -1,0 +1,203 @@
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-83).
+schema_version: 1
+rubric_version: 1
+scenario_id: typeahead
+scale: {min: 0, max: 4}
+criteria:
+  - id: requirements
+    phase: requirements_clarification
+    kind: performance
+    title: Requirements and scope
+    description: >-
+      Clarifies matching and ranking, the number of suggestions, the latency
+      target, freshness and filtering.
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, for example
+        suggestions computed only after the search is submitted.
+      "1": >-
+        Repeats the prompt with little added. Ranking, latency and freshness
+        stay vague.
+      "2": >-
+        Decides matching and ranking, but leaves the latency target or freshness
+        undecided.
+      "3": >-
+        Decides matching, ranking and the number of suggestions, and states the
+        latency target, freshness and filtering needs.
+      "4": >-
+        As 3, and explains how these choices shape the design, for example that
+        a tight latency target requires precomputed results.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - Features put in or out of scope, such as typo correction
+      - Statements about latency, freshness or harmful suggestions
+    alternatives_note: >-
+      Any reasonable scope is valid. Leaving out personalisation or spelling
+      correction is a decision, not a gap. Stating an assumption counts as much
+      as asking.
+
+  - id: capacity
+    phase: capacity_estimation
+    kind: performance
+    title: Capacity estimation
+    description: >-
+      Estimates the request rate from searches and keystrokes and the size of
+      the suggestion data, and uses the numbers in the design.
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates the request rate or the data size with a workable method, but
+        not both, or forgets that each search makes several requests.
+      "3": >-
+        Estimates the request rate and the data size with a consistent method
+        and stated assumptions.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example that the data
+        fits in memory, so replicas beat partitions.
+    evidence_hints:
+      - Requests per second from searches and keystrokes per search
+      - Number of queries kept times bytes per query
+      - The effect of debouncing or caching
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different search volumes and
+      data sizes are fine when they are used consistently.
+
+  - id: lookup-structure
+    phase: high_level_design
+    kind: performance
+    title: Prefix lookup
+    description: >-
+      Chooses a structure for prefix lookups and explains how the top
+      suggestions for a prefix are found within the latency target.
+    weight: 2
+    anchors:
+      "0": >-
+        The structure cannot return matching suggestions as described.
+      "1": >-
+        Names a trie or a database only, with no word on finding the top
+        results.
+      "2": >-
+        Uses a workable structure, but scans all matches of a prefix on each
+        request, which is too slow for short prefixes.
+      "3": >-
+        Explains a prefix structure with precomputed top results per prefix,
+        so each request is a short lookup.
+      "4": >-
+        As 3, and weighs it against another structure on memory, update cost
+        or matching flexibility.
+    evidence_hints:
+      - The structure and what each entry holds
+      - How the top results are kept ready per prefix
+      - The cost of a lookup for a short prefix
+    alternatives_note: >-
+      A trie with top-k per node, a prefix table in a key-value store and a
+      search index with prefix queries are all valid when explained.
+
+  - id: architecture
+    phase: high_level_design
+    kind: performance
+    title: High-level architecture
+    description: >-
+      Describes the offline build from query logs and the serving path from
+      keystroke to suggestions.
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not work. Suggestions cannot be built or cannot be
+        served as described.
+      "1": >-
+        Lists components without saying how data moves from logs to servers or
+        how a request is served.
+      "2": >-
+        The build and serving paths are there, but one has a gap, such as no
+        plan for how often the data is rebuilt.
+      "3": >-
+        Describes a working build pipeline from query logs and a serving path
+        through named components.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        keeping the heavy aggregation offline so requests stay fast.
+    evidence_hints:
+      - The components and connections on the canvas
+      - The steps from query logs to published suggestion data
+      - A step-by-step request from keystroke to suggestions
+    alternatives_note: >-
+      Batch, streaming or mixed pipelines are all valid. The canvas, the
+      conversation or both may show the design.
+
+  - id: scaling
+    phase: deep_dive
+    kind: performance
+    title: Scaling and freshness
+    description: >-
+      Splits or replicates the data, caches popular prefixes, updates data
+      without downtime and keeps suggestions fresh.
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example rebuilding the data
+        in place while requests read it.
+      "1": >-
+        Names techniques such as "add a cache" or "shard it" without saying how
+        they apply here.
+      "2": >-
+        Handles one or two of partitioning, caching and updates properly; the
+        others are missing or thin.
+      "3": >-
+        Explains how data is split or replicated, what is cached and where, and
+        how new data replaces old data without downtime.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as trending
+        queries or very busy short prefixes.
+    evidence_hints:
+      - Replicas, partitions and the partition key
+      - Caches on the client, a CDN or the server
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      Full replicas and partitioned stores are both valid when the data size is
+      considered. Caching at different layers is equally valid.
+
+  - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as freshness against
+      rebuild cost or memory against latency, and justifies the choices.
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.

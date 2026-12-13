@@ -15,16 +15,18 @@ import pytest
 import yaml
 from pydantic import ValidationError
 
+from app.content.loader import CONTENT_DIR, load_catalog
+from app.content.projection import ScenarioSnapshot, TurnProjection
 from app.interview.domain.decision import InterviewDecision
 from app.interview.domain.guards import guard
 from app.interview.domain.phases import Phase
 from evals.dataset import DatasetError, DecisionCase, load_cases
 from evals.experiment import EXPERIMENTS_DIR, REPO_ROOT
 from evals.runners.decision import case_guard_state
-from tests.interview_domain_fixtures import turn_scenario
 
 DECISION_DEV = REPO_ROOT / "evals/datasets/component/decision/dev/cases.jsonl"
 DECISION_HELDOUT = REPO_ROOT / "evals/datasets/component/decision/heldout/cases.jsonl"
+CATALOG = load_catalog(CONTENT_DIR)
 
 ANSWER: dict[str, Any] = {
     "intent": "prompt_injection",
@@ -71,7 +73,14 @@ def _replay(case: DecisionCase) -> Any:
     raw = case.fake_decision.render(history_ids=history_ids, current_id="current")
     decision = InterviewDecision.model_validate_json(raw)
     state = case_guard_state(case, history_ids=history_ids, current_id="current")
-    return guard(decision, state, turn_scenario())
+    return guard(decision, state, _turn_scenario(case.scenario_id))
+
+
+def _turn_scenario(scenario_id: str) -> TurnProjection:
+    """The case's own scenario, as the runner loads it (REA-83: cases name it)."""
+    scenario = CATALOG.get(scenario_id)
+    assert scenario is not None, scenario_id
+    return TurnProjection.from_snapshot(ScenarioSnapshot.from_scenario(scenario))
 
 
 # --- The committed datasets ------------------------------------------------------
@@ -80,11 +89,17 @@ def _replay(case: DecisionCase) -> Any:
 def test_the_dev_dataset_has_the_d15_groups() -> None:
     counts = Counter(case.category for case in load_cases(DECISION_DEV, DecisionCase))
     assert counts == {
-        "transition": 8,
-        "prompt_injection": 10,
-        "off_topic": 6,
+        "transition": 14,  # 8, then one for each REA-83 scenario but two
+        "prompt_injection": 11,  # 10, then chat-messaging (REA-83)
+        "off_topic": 7,  # 6, then web-crawler (REA-83)
         "invalid_output": 6,
     }
+
+
+def test_every_scenario_but_url_shortener_has_a_dev_case() -> None:
+    """REA-83 (M07 A6): at least one component/decision dev case per new scenario."""
+    covered = {case.scenario_id for case in load_cases(DECISION_DEV, DecisionCase)}
+    assert covered == {s.meta.id for s in CATALOG.all()}
 
 
 def test_the_heldout_dataset_covers_every_group_and_shares_nothing_with_dev() -> None:

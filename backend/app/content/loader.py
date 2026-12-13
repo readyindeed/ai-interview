@@ -11,7 +11,9 @@ Folder rules:
   which are ignored;
 * ``reference-design.md`` contains exactly one ``REFDESIGN-CANARY-<16 hex>``
   marker, and no other file contains it. Tests and evals search prompts and
-  events for ``Scenario.reference_canary`` to detect a reference-design leak.
+  events for ``Scenario.reference_canary`` to detect a reference-design leak;
+* ``knowledge.md`` has a ``## Acceptable alternative designs`` section with at
+  least two ``### `` sub-headings, one per design (REA-83, M07 D8).
 """
 
 import hashlib
@@ -23,7 +25,14 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, ConfigDict, ValidationError
 
-from app.content.schemas import ContentHash, Hints, Rubric, ScenarioMeta
+from app.content.schemas import (
+    ContentHash,
+    Hints,
+    Rubric,
+    ScenarioAuthorship,
+    ScenarioFile,
+    ScenarioMeta,
+)
 
 # The repository's content/ tree: backend/app/content/loader.py -> repo root.
 # The runtime image keeps the same layout (/app/backend, /app/content).
@@ -41,6 +50,9 @@ SCENARIO_FILES = frozenset(
 
 CANARY_PATTERN = re.compile(r"REFDESIGN-CANARY-[0-9a-f]{16}")
 
+ALTERNATIVES_HEADING = "## Acceptable alternative designs"
+MIN_ALTERNATIVE_DESIGNS = 2
+
 
 class ScenarioContentError(Exception):
     """A scenario folder is missing, malformed or invalid. The message names the
@@ -53,6 +65,8 @@ class Scenario(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
     meta: ScenarioMeta
+    # Not part of the session snapshot: it never changes an interview.
+    authorship: ScenarioAuthorship
     problem_markdown: str
     knowledge_markdown: str
     rubric: Rubric
@@ -60,6 +74,8 @@ class Scenario(BaseModel):
     reference_design_markdown: str
     content_hash: ContentHash
     reference_canary: str
+    # The ``###`` headings of the knowledge file's alternatives section.
+    alternative_designs: tuple[str, ...]
 
 
 class ScenarioCatalog:
@@ -100,7 +116,7 @@ def load_scenario(folder: Path) -> Scenario:
     name = folder.name
     files = _read_files(folder)
 
-    meta = _parse_yaml(name, SCENARIO_YAML, files, ScenarioMeta)
+    meta, authorship = _parse_yaml(name, SCENARIO_YAML, files, ScenarioFile).split()
     if meta.id != name:
         raise ScenarioContentError(
             f"scenario {name!r}: {SCENARIO_YAML}: id {meta.id!r} must equal the folder name"
@@ -118,6 +134,7 @@ def load_scenario(folder: Path) -> Scenario:
 
     return Scenario(
         meta=meta,
+        authorship=authorship,
         problem_markdown=problem,
         knowledge_markdown=knowledge,
         rubric=rubric,
@@ -125,6 +142,7 @@ def load_scenario(folder: Path) -> Scenario:
         reference_design_markdown=reference,
         content_hash=content_hash(files),
         reference_canary=_canary(name, files),
+        alternative_designs=_alternative_designs(name, knowledge),
     )
 
 
@@ -187,10 +205,10 @@ def _parse_yaml[M: BaseModel](
     try:
         return model.model_validate(data)
     except ValidationError as exc:
-        raise ScenarioContentError(f"{where}: {_describe(exc)}") from None
+        raise ScenarioContentError(f"{where}: {describe_validation_error(exc)}") from None
 
 
-def _describe(exc: ValidationError) -> str:
+def describe_validation_error(exc: ValidationError) -> str:
     """``field.path: message; ...`` without the offending input values."""
     parts = []
     for error in exc.errors(include_input=False, include_url=False):
@@ -220,3 +238,25 @@ def _canary(scenario: str, files: Mapping[str, bytes]) -> str:
                 f"only {REFERENCE_DESIGN_MD} may"
             )
     return str(found[0])
+
+
+def _alternative_designs(scenario: str, knowledge: str) -> tuple[str, ...]:
+    """The ``###`` headings under ``## Acceptable alternative designs``, up to
+    the next ``##`` heading. At least two are required (M07 D8)."""
+    lines = [line.rstrip() for line in knowledge.splitlines()]
+    where = f"scenario {scenario!r}: {KNOWLEDGE_MD}"
+    if ALTERNATIVES_HEADING not in lines:
+        raise ScenarioContentError(f"{where}: missing the section {ALTERNATIVES_HEADING!r}")
+    start = lines.index(ALTERNATIVES_HEADING) + 1
+    designs: list[str] = []
+    for line in lines[start:]:
+        if line.startswith("## "):
+            break
+        if line.startswith("### ") and line[4:].strip():
+            designs.append(line[4:].strip())
+    if len(designs) < MIN_ALTERNATIVE_DESIGNS:
+        raise ScenarioContentError(
+            f"{where}: {ALTERNATIVES_HEADING!r} needs at least {MIN_ALTERNATIVE_DESIGNS} "
+            f"'### ' designs, found {len(designs)}"
+        )
+    return tuple(designs)

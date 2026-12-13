@@ -9,9 +9,15 @@ import {
 interface Props {
   selectedId: string | null
   onSelect: (id: string) => void
+  /** Opens the read-only lesson of the selected scenario (REA-83). */
+  onOpenLesson: (id: string) => void
 }
 
-export default function ScenarioPicker({ selectedId, onSelect }: Props) {
+export default function ScenarioPicker({
+  selectedId,
+  onSelect,
+  onOpenLesson,
+}: Props) {
   const [scenarios, setScenarios] = useState<ScenarioSummary[] | null>(null)
   const [detail, setDetail] = useState<ScenarioDetail | null>(null)
   // Two separate errors: a failed problem load must not hide, or outlive, the list.
@@ -64,6 +70,17 @@ export default function ScenarioPicker({ selectedId, onSelect }: Props) {
           </span>
         </label>
       ))}
+      {selectedId !== null && (
+        <button
+          type="button"
+          className="link"
+          onClick={() => {
+            onOpenLesson(selectedId)
+          }}
+        >
+          Read the lesson
+        </button>
+      )}
       {detail !== null && detail.id === selectedId && (
         // The problem is Markdown, shown as plain text in this slice (no
         // Markdown rendering yet); pre-wrap keeps its line breaks.
