@@ -56,7 +56,7 @@ if grep -qF "$sentinel" "${workdir}/all.log"; then
   fail "sentinel label text found in the logs of the smoke project"
 fi
 
-step "4/5 zero inference on save: no session without a turn has an LLM call"
+step "4/5 zero inference on save; the tool turn ran its tool (REA-88)"
 turnless_calls="$(count_of "SELECT count(*) FROM llm_calls c
   WHERE NOT EXISTS (SELECT 1 FROM turns t WHERE t.session_id = c.session_id)")"
 [ "$turnless_calls" -eq 0 ] || fail "${turnless_calls} LLM call(s) in sessions without a turn"
@@ -65,5 +65,9 @@ saved_twenty="$(count_of "SELECT count(*) FROM canvas_drafts d WHERE d.version >
 [ "$saved_twenty" -gt 0 ] || fail "no session without a turn saved its canvas 20 times"
 all_calls="$(count_of "SELECT count(*) FROM llm_calls")"
 [ "$all_calls" -gt 0 ] || fail "no LLM call recorded at all: the check would prove nothing"
+# REA-88: the complete-session spec's tool turn ran the tool, and it succeeded.
+tool_runs="$(count_of "SELECT count(*) FROM tool_executions
+  WHERE tool_name = 'estimate_capacity' AND status = 'succeeded'")"
+[ "$tool_runs" -gt 0 ] || fail "no succeeded estimate_capacity call: the tool turn did not run"
 
 step "5/5 tear down (down -v for the smoke project only)"

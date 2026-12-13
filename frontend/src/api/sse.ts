@@ -11,7 +11,13 @@
 // as keep-alives every 15 s. Chunks from the network can split a message, or
 // even a line, anywhere, so the parser buffers until it sees a line ending.
 
-import { ApiError, MUTATION_HEADERS, errorFromResponse, isObject } from './http'
+import {
+  ApiError,
+  MUTATION_HEADERS,
+  errorFromResponse,
+  isObject,
+  requestIdOf,
+} from './http'
 import type {
   CallUsage,
   ExitReason,
@@ -180,7 +186,8 @@ export function isTerminal(event: TurnEvent): boolean {
 
 export type StreamOutcome =
   | { kind: 'completed' }
-  | { kind: 'error'; error: TurnErrorData }
+  /** `requestId`: the turn request's `X-Request-ID`, if it sent one (REA-88). */
+  | { kind: 'error'; error: TurnErrorData; requestId?: string }
   /** The user pressed Stop (the fetch was aborted). Not an error. */
   | { kind: 'aborted' }
   /** The stream ended without a terminal event, for example a lost connection. */
@@ -237,7 +244,12 @@ export async function streamTurn(
         const event = parseTurnEvent(message)
         if (event === null) continue
         onEvent(event)
-        if (event.type === 'error') return { kind: 'error', error: event.data }
+        if (event.type === 'error') {
+          const requestId = requestIdOf(response)
+          return requestId === undefined
+            ? { kind: 'error', error: event.data }
+            : { kind: 'error', error: event.data, requestId }
+        }
         if (event.type === 'turn_completed') return { kind: 'completed' }
       }
     }

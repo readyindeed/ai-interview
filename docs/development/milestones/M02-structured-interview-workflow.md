@@ -232,7 +232,7 @@ Commands for the evidence below (keyless):
 - **Rate limiting** (REA-119) on Baseten inflated calls and latency in both live runs; a paced run may be needed for larger experiments.
 - **Key validation**: REA-116.
 - **Live judge** (REA-117): a gateway `judge` task, judge model selection and cost recording need their own approved change.
-- **Unmet item labels** are not shown in the completed view. That needs a `SessionStateView` change (REA-38, REA-88).
+- **Unmet item labels** are not shown in the completed view. That needs a `SessionStateView` change (REA-38); REA-88 left it out (not decided).
 - **D5 phase limits and soft targets** are to be re-validated after the first real sessions.
 - **The turn-graph shape for M05's tool loop** is unverified.
 - **Windows null device**: it counts as a terminal for the eval CLI's paid-run check. The `yes` prompt still blocks the run.

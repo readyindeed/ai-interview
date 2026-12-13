@@ -36,7 +36,15 @@ decisions:
   - content: ''                       # an OpenAI strict-mode refusal: decision_refused
     refused: true
   - error: {code: provider_unavailable, transient: true}
+  - content: ''                       # a decision step that asks for tools (REA-88)
+    finish_reason: tool_calls
+    tool_calls:                       # NormalizedToolCall's fields; arguments_raw stays a string
+      - {id: call_1, name: estimate_capacity, arguments_raw: '{"daily_active_users": 1000}'}
 ```
+
+A tool step takes the next entry of the same list, so a tool turn is two entries: the
+step with `tool_calls`, then the decision that follows the tool result. Without
+`tool_calls` an entry is what it was before.
 
 Report calls (M06, REA-73) run in parallel, so they are never taken from
 `decisions`. A criterion call is answered by the id its prompt names, the same

@@ -277,6 +277,48 @@ export async function getSession(id: string): Promise<SessionDetail> {
   return object(path, await fetchJson(path)) as unknown as SessionDetail
 }
 
+// --- Session history (REA-88, M07 A11) --------------------------------------------
+
+/** The newest report job's status (M06 D7); `null` when no report was requested. */
+export type ReportJobStatus =
+  'pending' | 'running' | 'completed' | 'failed' | 'interrupted'
+
+/** One row of `GET /api/sessions`: these fields only, never messages or keys. */
+export interface SessionListItem {
+  id: string
+  scenario_id: string
+  /** From the session's own snapshot; `null` if it has none. */
+  scenario_title: string | null
+  provider: string
+  status: SessionStateView['status']
+  current_phase: Phase
+  completion_kind: SessionStateView['completion_kind']
+  created_at: string
+  updated_at: string
+  report_status: ReportJobStatus | null
+  usage_totals: UsageTotals
+}
+
+export interface SessionListPage {
+  items: SessionListItem[]
+  /** Opaque: only passed back for the next page. `null` on the last page. */
+  next_cursor: string | null
+}
+
+export const SESSION_PAGE_SIZE = 20
+
+/** One page of the session history, newest first. A UI list only: never AI context. */
+export async function listSessions(cursor?: string): Promise<SessionListPage> {
+  const query = new URLSearchParams({ limit: String(SESSION_PAGE_SIZE) })
+  if (cursor !== undefined) query.set('cursor', cursor)
+  const path = `/api/sessions?${query.toString()}`
+  const body = object(path, await fetchJson(path))
+  if (!Array.isArray(body.items)) {
+    throw new ApiError('invalid_response', `${path} did not return items`)
+  }
+  return body as unknown as SessionListPage
+}
+
 export async function getSessionState(id: string): Promise<SessionStateView> {
   const path = `/api/sessions/${encodeURIComponent(id)}/state`
   return object(path, await fetchJson(path)) as unknown as SessionStateView

@@ -57,13 +57,22 @@ export class ApiError extends Error {
   readonly etag: string | undefined
   /** `error.details` of a refusal (M04 D8); empty when it sent none. */
   readonly details: readonly ErrorDetail[]
+  /**
+   * The response's `X-Request-ID` header (M00), when it sent one. The generic
+   * message of an unknown error code shows it, so a user can report it (REA-88).
+   */
+  readonly requestId: string | undefined
 
   constructor(
     kind: ApiErrorKind,
     message: string,
     status?: number,
     code?: string,
-    extra: { etag?: string; details?: readonly ErrorDetail[] } = {},
+    extra: {
+      etag?: string
+      details?: readonly ErrorDetail[]
+      requestId?: string
+    } = {},
   ) {
     super(message)
     this.name = 'ApiError'
@@ -72,11 +81,17 @@ export class ApiError extends Error {
     this.code = code
     this.etag = extra.etag
     this.details = extra.details ?? []
+    this.requestId = extra.requestId
   }
 }
 
 export function isObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+/** The backend's `X-Request-ID` of a response (M00), if it sent one. */
+export function requestIdOf(response: Response): string | undefined {
+  return response.headers.get('X-Request-ID') ?? undefined
 }
 
 /** The well-formed `{path, code}` entries of `error.details`; others are dropped. */
@@ -109,6 +124,7 @@ export async function errorFromResponse(
   }
   const error = isObject(body) ? body.error : undefined
   const etag = response.headers.get('ETag') ?? undefined
+  const requestId = requestIdOf(response)
   if (
     isObject(error) &&
     typeof error.code === 'string' &&
@@ -117,6 +133,7 @@ export async function errorFromResponse(
     return new ApiError('http', error.message, response.status, error.code, {
       etag,
       details: detailsOf(error.details),
+      requestId,
     })
   }
   return new ApiError(
@@ -124,7 +141,7 @@ export async function errorFromResponse(
     `${path} answered ${String(response.status)}`,
     response.status,
     undefined,
-    { etag },
+    { etag, requestId },
   )
 }
 

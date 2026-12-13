@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { actionHint, errorMessage } from '../api/errorMessages'
 import { ApiError } from '../api/http'
 import {
   type CallUsage,
@@ -51,7 +52,8 @@ interface TurnBody {
 
 /** What the page shows under the transcript after a turn that did not complete. */
 type Notice =
-  | { kind: 'error'; error: TurnErrorData }
+  /** `requestId`: shown with an unknown code (REA-88). */
+  | { kind: 'error'; error: TurnErrorData; requestId?: string }
   | { kind: 'stopped' }
   /** The server still reports the turn as running after polling. */
   | { kind: 'still_running' }
@@ -60,10 +62,11 @@ type Notice =
 // `saving`: the canvas is flushed before a new message is sent (M04 D10).
 type Phase = 'idle' | 'saving' | 'streaming' | 'syncing'
 
+// The page's own errors. Their text is in `errorMessages.ts`, as for every
+// code; `message` is only filled in to match the error event's shape.
 const CONNECTION_LOST: TurnErrorData = {
   code: 'connection_lost',
-  message:
-    'The connection was lost before the answer finished. Retry the turn.',
+  message: errorMessage('connection_lost'),
   retryable: true,
   user_action: 'retry',
 }
@@ -90,12 +93,6 @@ function refusal(error: ApiError): TurnErrorData {
   }
 }
 
-const ACTION_HINTS: Partial<Record<TurnErrorData['user_action'], string>> = {
-  check_provider_account: 'Check your provider account, then retry.',
-  edit_input: 'Edit your message and send it again.',
-  wait_and_retry: 'Wait a moment before you retry.',
-}
-
 const RELOAD_FAILED =
   'The session could not be reloaded. Check that the app is running.'
 
@@ -117,14 +114,15 @@ function localMessage(
   }
 }
 
-/** Why a turn was not sent: the canvas flush before it failed. */
+/**
+ * Why a turn was not sent: the canvas flush before it failed. `message` keeps
+ * the canvas's own reason (conflict, invalid graph, ...), which says how to
+ * recover; it is shown under the mapped text.
+ */
 function canvasNotSaved(error: unknown): TurnErrorData {
   return {
     code: 'canvas_not_saved',
-    message:
-      error instanceof FlushError
-        ? error.message
-        : 'The canvas could not be saved, so the message was not sent.',
+    message: error instanceof FlushError ? error.message : '',
     retryable: false,
     user_action: 'none',
   }
@@ -255,7 +253,7 @@ export default function ChatView({
       },
       (error: unknown) => {
         if (ignore) return
-        if (isOutdated(error)) setOutdated(error.message)
+        if (isOutdated(error)) setOutdated(errorMessage('session_outdated'))
         else setReloadError(RELOAD_FAILED)
       },
     )
@@ -339,7 +337,7 @@ export default function ChatView({
       if (isAlive()) applyState(loaded)
     } catch (error) {
       if (!isAlive()) return
-      if (isOutdated(error)) setOutdated(error.message)
+      if (isOutdated(error)) setOutdated(errorMessage('session_outdated'))
       else setReloadError(RELOAD_FAILED)
     }
   }
@@ -375,7 +373,11 @@ export default function ChatView({
     } else if (outcome.kind === 'disconnected') {
       setNotice({ kind: 'error', error: CONNECTION_LOST })
     } else {
-      setNotice({ kind: 'error', error: outcome.error })
+      setNotice({
+        kind: 'error',
+        error: outcome.error,
+        requestId: outcome.requestId,
+      })
     }
   }
 
@@ -462,7 +464,11 @@ export default function ChatView({
         // leaves the outcome unknown until the server is asked below.
         outcome =
           error instanceof ApiError && error.kind === 'http'
-            ? { kind: 'error', error: refusal(error) }
+            ? {
+                kind: 'error',
+                error: refusal(error),
+                requestId: error.requestId,
+              }
             : { kind: 'disconnected' }
       }
       break
@@ -758,9 +764,11 @@ export default function ChatView({
       )}
       {notice?.kind === 'error' && (
         <div className="error" role="alert">
-          <p>{notice.error.message}</p>
-          {ACTION_HINTS[notice.error.user_action] !== undefined && (
-            <p>{ACTION_HINTS[notice.error.user_action]}</p>
+          <p>{errorMessage(notice.error.code, notice.requestId)}</p>
+          {notice.error.code === 'canvas_not_saved' &&
+            notice.error.message !== '' && <p>{notice.error.message}</p>}
+          {actionHint(notice.error.user_action) !== null && (
+            <p>{actionHint(notice.error.user_action)}</p>
           )}
           {notice.error.user_action === 'configure_key' && (
             <button type="button" onClick={onConfigureKey}>

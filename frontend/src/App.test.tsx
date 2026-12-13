@@ -41,6 +41,32 @@ const HISTORY = [
   },
 ]
 
+// GET /api/sessions (REA-88): one completed session with a report.
+const SESSION_LIST = {
+  items: [
+    {
+      id: SESSION,
+      scenario_id: 'url-shortener',
+      scenario_title: 'URL',
+      provider: 'openai',
+      status: 'completed',
+      current_phase: 'completed',
+      completion_kind: 'early_finish',
+      created_at: '2026-11-30T10:00:00Z',
+      updated_at: '2026-11-30T10:20:00Z',
+      report_status: 'completed',
+      usage_totals: {
+        input_tokens: 0,
+        output_tokens: 0,
+        cached_input_tokens: 0,
+        estimated_cost_usd: 0,
+        incomplete: false,
+      },
+    },
+  ],
+  next_cursor: null,
+}
+
 const SESSION_DETAIL = {
   session: {
     id: SESSION,
@@ -141,8 +167,11 @@ describe('App', () => {
   // The canvas PUTs and turn POSTs the page sent, in order.
   let writes: { method: string; url: string; body: unknown }[]
   let canvasVersion: number
+  // The next turn POST answers this refusal instead of a stream.
+  let turnRefusal: Response | null
 
   beforeEach(() => {
+    turnRefusal = null
     sessionState = SESSION_STATE
     writes = []
     canvasVersion = CANVAS.version
@@ -164,6 +193,7 @@ describe('App', () => {
           url,
           body: JSON.parse(init.body as string),
         })
+        if (turnRefusal !== null) return Promise.resolve(turnRefusal)
         return Promise.resolve(completedTurn())
       }
       if (init?.method === 'POST' && url === '/api/sessions') {
@@ -205,6 +235,8 @@ describe('App', () => {
           }),
         )
       }
+      if (url === '/api/sessions?limit=20')
+        return Promise.resolve(jsonResponse(SESSION_LIST))
       if (url === `/api/sessions/${SESSION}`)
         return Promise.resolve(jsonResponse(SESSION_DETAIL))
       if (url === `/api/sessions/${SESSION}/state`)
@@ -390,5 +422,61 @@ describe('App', () => {
     const radio = await screen.findByRole('radio', { name: /URL/ })
     // The selection survives the round trip.
     expect((radio as HTMLInputElement).checked).toBe(true)
+  })
+
+  it('opens a past session or its report from the session history (REA-88)', async () => {
+    render(<App />)
+    const history = await screen.findByRole('region', {
+      name: 'Past interviews',
+    })
+    const row = await within(history).findByRole('listitem')
+    expect(row.textContent).toContain('Finished early')
+
+    fireEvent.click(within(row).getByRole('button', { name: 'Open report' }))
+    expect(await screen.findByText(/No report was requested/)).toBeDefined()
+    expect(window.location.hash).toBe(`#/session/${SESSION}/report`)
+
+    fireEvent.click(screen.getByRole('button', { name: 'New interview' }))
+    const again = await screen.findByRole('region', { name: 'Past interviews' })
+    fireEvent.click(
+      within(await within(again).findByRole('listitem')).getByRole('button', {
+        name: 'Open interview',
+      }),
+    )
+    expect(await screen.findByText('Stored message')).toBeDefined()
+    expect(window.location.hash).toBe(`#/session/${SESSION}`)
+  })
+
+  it('a missing key in the chat opens the provider settings (REA-88, A11)', async () => {
+    turnRefusal = jsonResponse(
+      {
+        error: {
+          code: 'provider_key_missing',
+          message: 'No API key is configured for this provider.',
+        },
+      },
+      409,
+    )
+    window.location.hash = `#/session/${SESSION}`
+    render(<App />)
+    await screen.findByText('Stored message')
+    // The chat view hides the settings until an error asks for them.
+    expect(screen.queryByRole('region', { name: '2. Provider' })).toBeNull()
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your message' }), {
+      target: { value: 'Hello' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain(
+      'No API key is configured for this provider. Open the provider settings',
+    )
+    expect(within(alert).queryByRole('button', { name: 'Retry' })).toBeNull()
+    fireEvent.click(
+      within(alert).getByRole('button', { name: 'Open provider settings' }),
+    )
+    expect(
+      await screen.findByRole('region', { name: '2. Provider' }),
+    ).toBeDefined()
+    expect(screen.getByRole('group', { name: 'OpenAI' })).toBeDefined()
   })
 })

@@ -248,6 +248,7 @@ export interface CanvasDocument {
 export interface TurnEntry {
   id: string
   seq: number
+  client_turn_id: string
   status: string
   attempt_count: number
   canvas_revision_id: string | null

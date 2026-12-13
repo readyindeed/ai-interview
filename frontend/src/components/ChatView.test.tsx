@@ -310,6 +310,50 @@ describe('ChatView', () => {
     expect(posts[1].init?.body).toBeUndefined()
   })
 
+  it('shows the mapped text, not the backend message, for a known code', async () => {
+    const stream = await send('Hello')
+    act(() => {
+      stream.send(
+        block('error', 2, {
+          code: 'provider_rate_limited',
+          message: 'Backend wording that the page does not show.',
+          retryable: true,
+          user_action: 'wait_and_retry',
+        }),
+      )
+    })
+    const alert = await screen.findByRole('alert')
+    expect(alert.textContent).toContain(
+      'The provider is rate limiting requests. Wait a moment, then retry.',
+    )
+    expect(alert.textContent).not.toContain('Backend wording')
+    expect(screen.getByRole('button', { name: 'Retry' })).toBeDefined()
+  })
+
+  it('shows an unknown code with its request ID (REA-88)', async () => {
+    postAnswers = [
+      new Response(
+        JSON.stringify({ error: { code: 'csrf_rejected', message: 'No.' } }),
+        {
+          status: 403,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Request-ID': 'req-42',
+          },
+        },
+      ),
+    ]
+    render(<ChatView sessionId={SESSION} onConfigureKey={() => undefined} />)
+    const box = await screen.findByRole('textbox', { name: 'Your message' })
+    fireEvent.change(box, { target: { value: 'Hello' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    expect((await screen.findByRole('alert')).textContent).toContain(
+      'Something went wrong (csrf_rejected). Reload the page and try again. ' +
+        'If it happens again, report request ID req-42.',
+    )
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull()
+  })
+
   it('offers no Retry for an error that is not retryable, and keeps the text', async () => {
     const stream = await send('My message')
     act(() => {
@@ -649,6 +693,8 @@ describe('ChatView', () => {
         expect(posts).toHaveLength(2)
       })
       expect(posts[1].url).toBe(`/api/sessions/${SESSION}/turns/${TURN}/retry`)
+      // The same turn: no new client_turn_id, no new canvas_version (REA-88).
+      expect(posts[1].init?.body).toBeUndefined()
       expect(flushCanvas).toHaveBeenCalledTimes(1)
     })
   })
@@ -1360,7 +1406,13 @@ describe('ChatView', () => {
     sessionState = stateView({ status: 'paused', state_version: 2 })
     fireEvent.change(box, { target: { value: 'Hello' } })
     fireEvent.click(screen.getByRole('button', { name: 'Send' }))
-    expect(await screen.findByText('This session is paused.')).toBeDefined()
+    // The mapped text (REA-88), not the backend's message.
+    expect(
+      await screen.findByText(
+        'The interview is paused. Resume it to continue.',
+      ),
+    ).toBeDefined()
+    expect(screen.queryByText('This session is paused.')).toBeNull()
     expect(await screen.findByRole('button', { name: 'Resume' })).toBeDefined()
   })
 
@@ -1437,8 +1489,12 @@ describe('ChatView', () => {
     })
     renderChat()
     expect(await screen.findByText('An old message')).toBeDefined()
+    // The mapped text (REA-88), not the backend's message.
     expect(
-      screen.getByText('This session was created by an older version.'),
+      screen.getByText(
+        'This session was created by an older version and cannot continue. ' +
+          'Start a new session.',
+      ),
     ).toBeDefined()
     expect(
       screen.queryByRole('navigation', { name: 'Interview phases' }),

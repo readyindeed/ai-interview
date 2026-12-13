@@ -656,3 +656,49 @@ def test_a_single_pass_call_takes_the_next_scripted_decision_of_a_book() -> None
     from app.llm.fake import REPORT_TASKS
 
     assert "report_single_pass_eval" not in REPORT_TASKS
+
+
+def test_a_fixture_can_script_a_tool_step() -> None:
+    """REA-88: a decision step that asks for tools, so the browser E2E can run a tool
+    turn. The fields are ``NormalizedToolCall``'s; ``arguments_raw`` stays a string."""
+    from app.llm.contracts import NormalizedToolCall
+    from app.llm.fake import FakeStructured, parse_fixture
+
+    call = {"id": "call_1", "name": "estimate_capacity", "arguments_raw": '{"a": 1}'}
+    fixture = parse_fixture(
+        {
+            "schema_version": 1,
+            "streams": [{"events": [{"text": "hi"}]}],
+            "decisions": [
+                {"content": "", "finish_reason": "tool_calls", "tool_calls": [call]},
+                {"json": {"a": 1}},
+            ],
+        }
+    )
+    step, final = fixture.decisions
+    assert step == FakeStructured(
+        "", finish_reason="tool_calls", tool_calls=(NormalizedToolCall(**call),)
+    )
+    # Without ``tool_calls`` a decision is what it was before (backward compatible).
+    assert final == FakeStructured('{"a": 1}')
+
+
+@pytest.mark.parametrize(
+    "tool_calls",
+    [
+        [{"id": "", "name": "estimate_capacity", "arguments_raw": "{}"}],
+        [{"id": "call_1", "name": "estimate_capacity"}],
+        [{"id": "call_1", "name": "estimate_capacity", "arguments_raw": "{}", "x": 1}],
+    ],
+)
+def test_a_scripted_tool_call_is_validated(tool_calls: object) -> None:
+    from app.llm.fake import parse_fixture
+
+    with pytest.raises((ValidationError, ValueError)):
+        parse_fixture(
+            {
+                "schema_version": 1,
+                "streams": [{"events": [{"text": "hi"}]}],
+                "decisions": [{"content": "", "tool_calls": tool_calls}],
+            }
+        )

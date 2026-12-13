@@ -27,6 +27,7 @@ contains ``token`` (REA-10, decided on REA-74).
 """
 
 import uuid
+from collections.abc import Sequence
 from decimal import Decimal
 from typing import Any
 
@@ -167,22 +168,50 @@ async def report_job_usage_totals(sessionmaker: Sessionmaker, job_id: uuid.UUID)
     return await _usage_totals(sessionmaker, LlmCall.report_job_id == job_id)
 
 
-async def _usage_totals(sessionmaker: Sessionmaker, calls: ColumnElement[bool]) -> UsageTotals:
-    unknown = or_(
-        LlmCall.input_tokens.is_(None),
-        LlmCall.output_tokens.is_(None),
-        LlmCall.cached_input_tokens.is_(None),
-        LlmCall.estimated_cost_usd.is_(None),
+async def sessions_usage_totals(
+    sessionmaker: Sessionmaker, session_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, UsageTotals]:
+    """``session_usage_totals`` for several sessions in one query (the history list,
+    REA-88). A session without calls gets zero totals, complete, as there."""
+    totals = dict.fromkeys(session_ids, _NO_USAGE)
+    if not session_ids:
+        return totals
+    query = (
+        select(LlmCall.session_id, *_TOTAL_COLUMNS)
+        .where(LlmCall.session_id.in_(session_ids))
+        .group_by(LlmCall.session_id)
     )
-    query = select(
-        func.coalesce(func.sum(LlmCall.input_tokens), 0),
-        func.coalesce(func.sum(LlmCall.output_tokens), 0),
-        func.coalesce(func.sum(LlmCall.cached_input_tokens), 0),
-        func.coalesce(func.sum(LlmCall.estimated_cost_usd), 0),
-        func.coalesce(func.bool_or(unknown), False),
-    ).where(calls)
     async with sessionmaker() as db:
-        input_tokens, output_tokens, cached, cost, incomplete = (await db.execute(query)).one()
+        for session_id, *values in await db.execute(query):
+            totals[session_id] = _totals(*values)
+    return totals
+
+
+_UNKNOWN = or_(
+    LlmCall.input_tokens.is_(None),
+    LlmCall.output_tokens.is_(None),
+    LlmCall.cached_input_tokens.is_(None),
+    LlmCall.estimated_cost_usd.is_(None),
+)
+_TOTAL_COLUMNS = (
+    func.coalesce(func.sum(LlmCall.input_tokens), 0),
+    func.coalesce(func.sum(LlmCall.output_tokens), 0),
+    func.coalesce(func.sum(LlmCall.cached_input_tokens), 0),
+    func.coalesce(func.sum(LlmCall.estimated_cost_usd), 0),
+    func.coalesce(func.bool_or(_UNKNOWN), False),
+)
+_NO_USAGE = UsageTotals(
+    input_tokens=0,
+    output_tokens=0,
+    cached_input_tokens=0,
+    estimated_cost_usd=0.0,
+    incomplete=False,
+)
+
+
+def _totals(
+    input_tokens: int, output_tokens: int, cached: int, cost: Decimal | int, incomplete: bool
+) -> UsageTotals:
     return UsageTotals(
         input_tokens=input_tokens,
         output_tokens=output_tokens,
@@ -190,3 +219,9 @@ async def _usage_totals(sessionmaker: Sessionmaker, calls: ColumnElement[bool]) 
         estimated_cost_usd=float(cost),
         incomplete=incomplete,
     )
+
+
+async def _usage_totals(sessionmaker: Sessionmaker, calls: ColumnElement[bool]) -> UsageTotals:
+    query = select(*_TOTAL_COLUMNS).where(calls)
+    async with sessionmaker() as db:
+        return _totals(*(await db.execute(query)).one())
