@@ -12,6 +12,8 @@ interface Props {
   onOpenSession: (sessionId: string) => void
   /** Opens the session's report view (`#/session/<id>/report`). */
   onOpenReport: (sessionId: string) => void
+  /** Opens the session in the Execution Inspector (REA-93). */
+  onInspect?: (sessionId: string) => void
 }
 
 const date = new Intl.DateTimeFormat('en-US', {
@@ -59,7 +61,11 @@ const LOAD_ERROR = 'The past interviews could not be loaded.'
  * the report. A UI list only: nothing in it is ever given to a model, and a
  * new session starts without any of it (M07 A11).
  */
-export default function SessionHistory({ onOpenSession, onOpenReport }: Props) {
+export default function SessionHistory({
+  onOpenSession,
+  onOpenReport,
+  onInspect,
+}: Props) {
   const [loaded, setLoaded] = useState<Loaded | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [loadingMore, setLoadingMore] = useState(false)
@@ -149,6 +155,20 @@ export default function SessionHistory({ onOpenSession, onOpenReport }: Props) {
                 >
                   Open interview
                 </button>
+                {onInspect !== undefined && (
+                  <>
+                    {' '}
+                    <button
+                      type="button"
+                      className="link"
+                      onClick={() => {
+                        onInspect(item.id)
+                      }}
+                    >
+                      Inspect executions
+                    </button>
+                  </>
+                )}
                 {item.report_status !== null && (
                   <>
                     {' '}

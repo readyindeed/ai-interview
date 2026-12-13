@@ -20,13 +20,54 @@ import {
 // structured.spec.ts. Turn 4 calls estimate_capacity (the tool turn; the stack
 // script checks its tool_executions row), turns 5 and 6 move on to the deep
 // dive and the wrap-up.
+//
+// REA-93: debug tracing is on for the tool turn; at the end the Execution
+// Inspector opens this session from the history, shows the tool call, and
+// deletes the session's traces. Tracing is process-wide and other spec files
+// run in parallel (debug-tracing.spec switches it and deletes every trace), so
+// the traces are counted right after the tool turn, and the test switches
+// tracing off again whatever happens.
 
-test('complete session: phases, canvas, tool, retry, pause, finish, report, history', async ({
+// Tracing is process-wide: leave it off whatever the test did.
+test.afterEach(async ({ request, baseURL }) => {
+  if (!baseURL) return
+  await request.put('/api/settings/debug-tracing', {
+    headers: {
+      Origin: new URL(baseURL).origin,
+      'X-App-Request': '1',
+      'Content-Type': 'application/json',
+    },
+    data: { enabled: false },
+  })
+})
+
+test('complete session: phases, canvas, tool, retry, pause, finish, report, history, inspector', async ({
   page,
   request,
   guard,
+  baseURL,
 }) => {
   test.setTimeout(120_000)
+  if (!baseURL) throw new Error('baseURL is not configured')
+  const mutation = {
+    Origin: new URL(baseURL).origin,
+    'X-App-Request': '1',
+    'Content-Type': 'application/json',
+  }
+  const setTracing = async (enabled: boolean) => {
+    const response = await request.put('/api/settings/debug-tracing', {
+      headers: mutation,
+      data: { enabled },
+    })
+    expect(response.status()).toBe(200)
+  }
+  const traceCount = async (sessionId: string) => {
+    const response = await request.get(
+      `/api/debug-traces?session_id=${sessionId}&limit=200`,
+    )
+    expect(response.status()).toBe(200)
+    return ((await response.json()) as { items: unknown[] }).items.length
+  }
   // The report view asks for the report and its job before they exist: the
   // backend answers 404 report_not_found / report_job_not_found (M06 D8), and
   // the browser logs each 404 as a console error.
@@ -128,10 +169,12 @@ test('complete session: phases, canvas, tool, retry, pause, finish, report, hist
   await page.getByRole('button', { name: 'Resume' }).click()
   await expect(message).toBeEnabled()
 
-  // Turn 4: the tool turn (estimate_capacity), then the design phase.
+  // Turn 4: the tool turn (estimate_capacity), traced, then the design phase.
+  await setTracing(true)
   await send('About ten million users, one new link each per day.')
   await expect(transcript).toContainText('about 116 writes per second')
   await movedTo('High-level design')
+  expect(await traceCount(sessionId)).toBeGreaterThan(0)
 
   // Design on the canvas, then turns 5 and 6.
   await addNode(canvas, 'Load balancer')
@@ -183,6 +226,61 @@ test('complete session: phases, canvas, tool, retry, pause, finish, report, hist
   await expect(row).toContainText('Design a URL Shortener')
   await expect(row).toContainText('Finished early')
   await expect(row).toContainText('Report ready')
+
+  // REA-93: the session in the Execution Inspector, from its history row.
+  const detailBefore = await request.get(`/api/sessions/${sessionId}`)
+  const messagesBefore = (
+    (await detailBefore.json()) as { messages: unknown[] }
+  ).messages.length
+  await row.getByRole('button', { name: 'Inspect executions' }).click()
+  const inspector = page.getByRole('region', { name: 'Execution inspector' })
+  const callCount = inspector.getByTestId('call-count')
+  await expect(callCount).toHaveText(/^[1-9][0-9]*$/)
+  const callsBefore = await callCount.textContent()
+  const toolTurn = inspector
+    .locator('details[data-turn-id]')
+    .filter({ hasText: 'estimate_capacity (succeeded)' })
+  await toolTurn.locator('summary').first().click()
+  await toolTurn
+    .getByRole('row')
+    .filter({ hasText: 'estimate_capacity (succeeded)' })
+    .getByRole('button', { name: 'Open decision call' })
+    .click()
+  const execution = inspector.getByLabel('Execution detail')
+  await expect(execution.getByRole('heading', { level: 3 })).toContainText(
+    'decision call',
+  )
+  await expect(
+    execution.getByRole('cell', { name: 'estimate_capacity' }),
+  ).toBeVisible()
+  await inspector.getByRole('button', { name: 'Back to session' }).click()
+
+  // Delete this session's traces: cancel first, then confirm.
+  const deleteButton = inspector.getByRole('button', {
+    name: 'Delete traces for this session',
+  })
+  await deleteButton.click()
+  await inspector.getByRole('button', { name: 'Cancel' }).click()
+  await expect(inspector.getByRole('dialog')).toHaveCount(0)
+  await deleteButton.click()
+  await inspector.getByRole('button', { name: 'Delete session traces' }).click()
+  await expect(inspector.getByRole('status')).toHaveText(
+    "This session's debug traces were deleted.",
+  )
+  expect(await traceCount(sessionId)).toBe(0)
+  // Only traces went: the calls and the messages are all still there.
+  const tree = await request.get(
+    `/api/inspector/sessions/${sessionId}/executions`,
+  )
+  expect(
+    String(((await tree.json()) as { call_count: number }).call_count),
+  ).toBe(callsBefore)
+  const detailAfter = await request.get(`/api/sessions/${sessionId}`)
+  expect(
+    ((await detailAfter.json()) as { messages: unknown[] }).messages.length,
+  ).toBe(messagesBefore)
+  await inspector.getByRole('button', { name: 'Close inspector' }).click()
+
   await row.getByRole('button', { name: 'Open report' }).click()
   await expect(page).toHaveURL(new RegExp(`#/session/${sessionId}/report$`))
   await expect(

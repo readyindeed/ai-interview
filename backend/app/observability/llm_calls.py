@@ -33,7 +33,7 @@ from typing import Any
 
 import structlog
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import ColumnElement, func, or_, select
+from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.llm.contracts import AttemptRecord
@@ -163,9 +163,17 @@ async def session_usage_totals(sessionmaker: Sessionmaker, session_id: uuid.UUID
     return await _usage_totals(sessionmaker, LlmCall.session_id == session_id)
 
 
-async def report_job_usage_totals(sessionmaker: Sessionmaker, job_id: uuid.UUID) -> UsageTotals:
-    """The usage of one report job's calls, every attempt included (M06 D8)."""
-    return await _usage_totals(sessionmaker, LlmCall.report_job_id == job_id)
+async def report_job_usage_totals(
+    sessionmaker: Sessionmaker, job_id: uuid.UUID, *, session_id: uuid.UUID | None = None
+) -> UsageTotals:
+    """The usage of one report job's calls, every attempt included (M06 D8).
+
+    With ``session_id`` only the calls of that session count: the inspector
+    (REA-93) scopes every read by the job's own session."""
+    calls = LlmCall.report_job_id == job_id
+    if session_id is not None:
+        calls = and_(calls, LlmCall.session_id == session_id)
+    return await _usage_totals(sessionmaker, calls)
 
 
 async def sessions_usage_totals(

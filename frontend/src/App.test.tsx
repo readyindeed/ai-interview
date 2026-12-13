@@ -447,6 +447,60 @@ describe('App', () => {
     expect(window.location.hash).toBe(`#/session/${SESSION}`)
   })
 
+  it('inspecting keeps the chat and canvas mounted: a running turn is not aborted (REA-93)', async () => {
+    const base = fetchMock.getMockImplementation()
+    if (base === undefined) throw new Error('no fetch mock')
+    let turnSignal: AbortSignal | null = null
+    fetchMock.mockImplementation((input, init) => {
+      const url = input as string
+      if (init?.method === 'POST' && url === `/api/sessions/${SESSION}/turns`) {
+        // A turn that is still streaming: it never answers.
+        turnSignal = init.signal ?? null
+        return new Promise<Response>(() => undefined)
+      }
+      if (url === `/api/inspector/sessions/${SESSION}/executions`)
+        return Promise.resolve(
+          jsonResponse({
+            session: { ...SESSION_DETAIL.session, current_phase: 'x' },
+            call_count: 0,
+            usage_totals: SESSION_DETAIL.usage_totals,
+            turns: [],
+            phase_summaries: [],
+            report_jobs: [],
+            other_calls: [],
+          }),
+        )
+      return base(input, init)
+    })
+    window.location.hash = `#/session/${SESSION}`
+    render(<App />)
+    const canvas = await screen.findByRole('region', { name: 'Design canvas' })
+    const status = await within(canvas).findByTestId('canvas-status')
+    const transcript = screen.getByRole('region', { name: 'Transcript' })
+    fireEvent.change(screen.getByRole('textbox', { name: 'Your message' }), {
+      target: { value: 'Still thinking' },
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Send' }))
+    await waitFor(() => {
+      expect(turnSignal).not.toBeNull()
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect executions' }))
+    expect((await screen.findByTestId('call-count')).textContent).toBe('0')
+    // Hidden, not unmounted: the same nodes, and the turn's request is alive.
+    expect(transcript.isConnected).toBe(true)
+    expect(status.isConnected).toBe(true)
+    expect(transcript.closest('[hidden]')).not.toBeNull()
+    expect((turnSignal as AbortSignal | null)?.aborted).toBe(false)
+
+    fireEvent.click(screen.getByRole('button', { name: 'Close inspector' }))
+    expect(screen.queryByTestId('call-count')).toBeNull()
+    expect(screen.getByRole('region', { name: 'Transcript' })).toBe(transcript)
+    expect(transcript.closest('[hidden]')).toBeNull()
+    expect((turnSignal as AbortSignal | null)?.aborted).toBe(false)
+    expect(window.location.hash).toBe(`#/session/${SESSION}`)
+  })
+
   it('a missing key in the chat opens the provider settings (REA-88, A11)', async () => {
     turnRefusal = jsonResponse(
       {

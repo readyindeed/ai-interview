@@ -42,7 +42,7 @@ from app.llm.gateway import (
     create_gateway,
     load_fake_script,
 )
-from app.observability import debug_router
+from app.observability import debug_router, inspector_router
 from app.observability.debug_traces import DebugTracing, prune_debug_traces
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.observability.middleware import RequestIdMiddleware
@@ -346,6 +346,7 @@ def create_app(
     app.include_router(canvas_api.router, prefix=API_PREFIX)
     app.include_router(reports_router.router, prefix=API_PREFIX)
     app.include_router(debug_router.router, prefix=API_PREFIX)
+    app.include_router(inspector_router.router, prefix=API_PREFIX)
     if settings.static_dir is not None:
         install_frontend(app, settings.static_dir)
     # Each add_middleware call wraps the ones before it, so the last one added is
