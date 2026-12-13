@@ -11,6 +11,9 @@ import ChatView from './components/ChatView'
 import DebugTracingSettings from './components/DebugTracingSettings'
 import LessonView from './components/LessonView'
 import ProviderSettings from './components/ProviderSettings'
+import ExecutionInspector, {
+  type InspectorView,
+} from './inspector/ExecutionInspector'
 import ReportHistory from './reports/ReportHistory'
 import ReportPage from './reports/ReportPage'
 import ScenarioPicker from './components/ScenarioPicker'
@@ -96,6 +99,14 @@ export default function App() {
     setSessionStatus(null)
     setView({ kind: 'report', sessionId })
   }
+  // The Execution Inspector (REA-93) is an overlay, not a view: while it is
+  // open the current view stays mounted and is only hidden. Unmounting the
+  // chat would abort a running turn (ChatView's cleanup) and dispose the canvas
+  // autosave with its unsaved draft. Not kept in the URL.
+  const [inspecting, setInspecting] = useState<InspectorView | null>(null)
+  const openInspector = (start: InspectorView) => {
+    setInspecting(start)
+  }
   const newInterview = (
     <button
       type="button"
@@ -132,74 +143,111 @@ export default function App() {
         <ServiceStatus />
       </header>
 
-      {view.kind === 'setup' ? (
-        <div className="setup">
-          <ScenarioPicker
-            selectedId={scenarioId}
-            onSelect={setScenarioId}
-            onOpenLesson={(id) => {
-              setView({ kind: 'lesson', scenarioId: id })
-            }}
-          />
-          {settings}
-          <StartSession
-            scenarioId={scenarioId}
-            providers={providers}
-            choices={modelChoices}
-            onStarted={openChat}
-          />
-          <ReportHistory scenarioId={scenarioId} onOpen={openReport} />
-          {/* Every past session, through the existing hash links (M07 A11). */}
-          <SessionHistory onOpenSession={openChat} onOpenReport={openReport} />
-          {/* Setup view only: the chat view's settings appear for a missing
-              key, and debug tracing is chosen before an interview (REA-50). */}
-          <DebugTracingSettings />
-        </div>
-      ) : view.kind === 'lesson' ? (
-        <LessonView
-          key={view.scenarioId}
-          scenarioId={view.scenarioId}
-          onBack={() => {
-            setView({ kind: 'setup' })
+      {inspecting !== null && (
+        <ExecutionInspector
+          initial={inspecting}
+          onClose={() => {
+            setInspecting(null)
           }}
         />
-      ) : view.kind === 'report' ? (
-        <>
-          {newInterview}{' '}
-          <button
-            type="button"
-            className="link"
-            onClick={() => {
-              openChat(view.sessionId)
-            }}
-          >
-            Back to interview
-          </button>
-          <ReportPage key={view.sessionId} sessionId={view.sessionId} />
-        </>
-      ) : (
-        <>
-          {newInterview}
-          {showSettings && settings}
-          {/* Chat and canvas side by side (stacked on narrow screens). */}
-          <div className="workspace">
-            <ChatView
-              sessionId={view.sessionId}
-              onConfigureKey={() => {
-                setShowSettings(true)
-              }}
-              onStatusChange={setSessionStatus}
-              flushCanvas={canvas.flush}
-              canvasBlockReason={canvas.blockReason}
-              onCanvasOutOfSync={canvas.markOutOfSync}
-              onOpenReport={() => {
-                openReport(view.sessionId)
+      )}
+      {/* Hidden, not unmounted, while the inspector is open (see above). */}
+      <div className="view" hidden={inspecting !== null}>
+        {view.kind === 'setup' ? (
+          <div className="setup">
+            <ScenarioPicker
+              selectedId={scenarioId}
+              onSelect={setScenarioId}
+              onOpenLesson={(id) => {
+                setView({ kind: 'lesson', scenarioId: id })
               }}
             />
-            <CanvasPanel autosave={canvas} readOnly={!canvasEditable} />
+            {settings}
+            <StartSession
+              scenarioId={scenarioId}
+              providers={providers}
+              choices={modelChoices}
+              onStarted={openChat}
+            />
+            <ReportHistory scenarioId={scenarioId} onOpen={openReport} />
+            {/* Every past session, through the existing hash links (M07 A11). */}
+            <SessionHistory
+              onOpenSession={openChat}
+              onOpenReport={openReport}
+              onInspect={(sessionId) => {
+                openInspector({ kind: 'session', sessionId })
+              }}
+            />
+            <p>
+              <button
+                type="button"
+                className="link"
+                onClick={() => {
+                  openInspector({ kind: 'list' })
+                }}
+              >
+                Open execution inspector
+              </button>
+            </p>
+            {/* Setup view only: the chat view's settings appear for a missing
+              key, and debug tracing is chosen before an interview (REA-50). */}
+            <DebugTracingSettings />
           </div>
-        </>
-      )}
+        ) : view.kind === 'lesson' ? (
+          <LessonView
+            key={view.scenarioId}
+            scenarioId={view.scenarioId}
+            onBack={() => {
+              setView({ kind: 'setup' })
+            }}
+          />
+        ) : view.kind === 'report' ? (
+          <>
+            {newInterview}{' '}
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                openChat(view.sessionId)
+              }}
+            >
+              Back to interview
+            </button>
+            <ReportPage key={view.sessionId} sessionId={view.sessionId} />
+          </>
+        ) : (
+          <>
+            {newInterview}{' '}
+            <button
+              type="button"
+              className="link"
+              onClick={() => {
+                openInspector({ kind: 'session', sessionId: view.sessionId })
+              }}
+            >
+              Inspect executions
+            </button>
+            {showSettings && settings}
+            {/* Chat and canvas side by side (stacked on narrow screens). */}
+            <div className="workspace">
+              <ChatView
+                sessionId={view.sessionId}
+                onConfigureKey={() => {
+                  setShowSettings(true)
+                }}
+                onStatusChange={setSessionStatus}
+                flushCanvas={canvas.flush}
+                canvasBlockReason={canvas.blockReason}
+                onCanvasOutOfSync={canvas.markOutOfSync}
+                onOpenReport={() => {
+                  openReport(view.sessionId)
+                }}
+              />
+              <CanvasPanel autosave={canvas} readOnly={!canvasEditable} />
+            </div>
+          </>
+        )}
+      </div>
     </main>
   )
 }

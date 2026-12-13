@@ -74,7 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.context.models import ContextItem
 from app.llm.contracts import AttemptTrace, ChatMessage, PromptRef
-from app.observability.logging import REDACTED, redact_value
+from app.observability.logging import REDACTED, mask_text, redact_value
 from app.observability.models import DebugTrace
 
 logger = structlog.stdlib.get_logger(__name__)
@@ -153,6 +153,13 @@ def _is_dropped_key(key: object) -> bool:
         return False
     lowered = key.lower()
     return "authorization" in lowered or lowered in _DROPPED_KEYS
+
+
+def redact_text(text: str) -> str:
+    """One display string with the same text rules: reasoning blocks cut, quoted
+    authorization masked, then the M00 masks. A read-side helper (the inspector,
+    REA-93); the writer does not use it."""
+    return mask_text(_clean_text(text))
 
 
 def redact_payload(payload: Mapping[str, Any]) -> dict[str, Any]:

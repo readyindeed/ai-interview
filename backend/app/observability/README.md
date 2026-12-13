@@ -118,6 +118,24 @@ local interview content. `debug_traces.py` holds the toggle, redaction, size cap
   (newest first, `limit` 1 to 200, default 50) and `DELETE /api/debug-traces[?session_id=]` (204,
   touches only `debug_traces`).
 
-## Not yet
+## Execution Inspector (M07 D9, A7; REA-93)
 
-No inspector (M07).
+Read-only views over the rows above (`inspector.py`, routes in `inspector_router.py`):
+
+- `GET /api/inspector/sessions/{id}/executions`: turns → `llm_calls` (with `tool_executions`),
+  phase summaries, report jobs → calls by `llm_calls.report_job_id`, grouped per job attempt by
+  `parent_execution_id`; calls that fit none of these are under `other_calls`. One query per table.
+  Carries the exact `call_count` and the session's usage totals.
+- `GET /api/inspector/executions/{id}`: one call with its tool executions, `context_meta`, its
+  debug traces (`debug_traces.llm_call_id`) and, only for the turn's last succeeded `decision`
+  call of a completed turn, the **committed turn decision** (`turns.decision`). Report calls have
+  no traces (M06 A24) and say so in `traces_note`.
+- `GET /api/inspector/report-jobs/{id}`: job state, timings, calls and usage totals.
+- 404 `not_found` for unknown IDs. Every child query also matches the owner's `session_id`.
+- Unknown numbers are `null` ("unknown" in the UI), never 0. Never returned: `params`, message
+  content, keys, `report_jobs.error_message` (only error codes). JSON documents go through
+  `redact_payload` again and then have their mapping keys masked; provider-sourced display strings
+  (model names, tool names, error codes, pricing source) go through `redact_text`. The M03 writer is
+  unchanged.
+- The session list in the UI is the REA-88 `GET /api/sessions` list (usage totals, no call
+  count); the exact call count is in the session detail.
