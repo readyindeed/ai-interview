@@ -20,12 +20,13 @@ LiteLLM, which takes seconds, and no row may stay locked that long. What it read
 
 import asyncio
 import uuid
-from collections.abc import Iterable
-from typing import Literal
+from collections.abc import Iterable, Sequence
+from typing import Literal, cast
 
 import structlog
 from pydantic import ValidationError
 from sqlalchemy import column, exists, func, or_, select, table, update
+from sqlalchemy.dialects.postgresql import distinct_on
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -38,6 +39,7 @@ from app.llm.capabilities import Eligibility, check_eligibility, required_for_pr
 from app.llm.contracts import ModelConfig
 from app.llm.gateway import model_capabilities
 from app.reports.errors import failure_message, failure_resumable
+from app.reports.events import JobStatus
 from app.reports.evidence import build_evidence, load_scenario
 from app.reports.models import (
     ONE_OPEN_JOB_INDEX,
@@ -466,3 +468,20 @@ async def list_reports(
             .order_by(FeedbackReport.created_at.desc(), FeedbackReport.id.desc())
         )
         return [(report, session) for report, session in rows]
+
+
+async def latest_job_statuses(
+    sessionmaker: Sessionmaker, session_ids: Sequence[uuid.UUID]
+) -> dict[uuid.UUID, JobStatus]:
+    """The status of each session's newest report job, for the session history list
+    (REA-88). A session without a job is absent. SQL only, never given to a model (D15)."""
+    if not session_ids:
+        return {}
+    async with sessionmaker() as db:
+        rows = await db.execute(
+            select(ReportJob.session_id, ReportJob.status)
+            .where(ReportJob.session_id.in_(session_ids))
+            .ext(distinct_on(ReportJob.session_id))
+            .order_by(ReportJob.session_id, ReportJob.created_at.desc(), ReportJob.id.desc())
+        )
+        return {session_id: cast(JobStatus, status) for session_id, status in rows}

@@ -39,7 +39,7 @@ from datetime import UTC, datetime
 from typing import Annotated, Literal
 
 import structlog
-from fastapi import APIRouter, Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Query, Request
 from fastapi.responses import JSONResponse
 from fastapi.sse import EventSourceResponse, ServerSentEvent
 from pydantic import (
@@ -53,7 +53,7 @@ from pydantic import (
 )
 
 from app.api.errors import ErrorBody, error_response
-from app.interview import lifecycle, service
+from app.interview import history, lifecycle, service
 from app.interview.domain.state import SessionStateView
 from app.interview.events import TurnEvent
 from app.interview.model_config import parse_model_config
@@ -67,7 +67,9 @@ from app.interview.service import (
 )
 from app.interview.workflow import runner
 from app.llm.contracts import ModelConfig
-from app.observability.llm_calls import session_usage_totals
+from app.observability.llm_calls import UsageTotals, session_usage_totals, sessions_usage_totals
+from app.reports.events import JobStatus
+from app.reports.service import latest_job_statuses
 
 router = APIRouter(tags=["sessions"])
 
@@ -217,6 +219,68 @@ async def create_session(body: CreateSessionBody, request: Request) -> JSONRespo
         return _error(exc)
     out = SessionOut.from_row(row)
     return JSONResponse(out.to_json(), status_code=201)
+
+
+class SessionListItem(BaseModel):
+    """One row of the session history (REA-88): these fields only, never a message,
+    the canvas, the snapshot or a key."""
+
+    id: uuid.UUID
+    scenario_id: str
+    scenario_title: str | None
+    provider: str
+    status: str
+    current_phase: str
+    completion_kind: str | None
+    created_at: datetime
+    updated_at: datetime
+    # The newest report job's status; ``None`` when no report was requested.
+    report_status: JobStatus | None
+    usage_totals: UsageTotals
+
+
+class SessionListPage(BaseModel):
+    items: list[SessionListItem]
+    next_cursor: str | None
+
+
+@router.get("/sessions", response_model=SessionListPage, responses={422: {"model": ErrorBody}})
+async def list_sessions(
+    request: Request,
+    limit: Annotated[int, Query(ge=1, le=history.MAX_LIMIT)] = history.DEFAULT_LIMIT,
+    cursor: Annotated[str | None, Query()] = None,
+) -> JSONResponse:
+    """The session history, newest first (M07 A11). A UI list only: no AI context
+    reads it."""
+    try:
+        after = history.decode_cursor(cursor) if cursor is not None else None
+    except history.InvalidCursor:
+        return error_response(422, "validation_error", "The cursor is not valid.")
+    sessionmaker = request.app.state.sessionmaker
+    page = await history.list_sessions(sessionmaker, limit=limit, cursor=after)
+    ids = [row.id for row in page.rows]
+    usage = await sessions_usage_totals(sessionmaker, ids)
+    reports = await latest_job_statuses(sessionmaker, ids)
+    body = SessionListPage(
+        items=[
+            SessionListItem(
+                id=row.id,
+                scenario_id=row.scenario_id,
+                scenario_title=row.scenario_title,
+                provider=row.provider,
+                status=row.status,
+                current_phase=row.current_phase,
+                completion_kind=row.completion_kind,
+                created_at=row.created_at,
+                updated_at=row.updated_at,
+                report_status=reports.get(row.id),
+                usage_totals=usage[row.id],
+            )
+            for row in page.rows
+        ],
+        next_cursor=page.next_cursor,
+    )
+    return JSONResponse(body.model_dump(mode="json"))
 
 
 @router.get("/sessions/{session_id}", responses={404: {"model": ErrorBody}})

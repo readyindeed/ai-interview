@@ -15,12 +15,13 @@ import ReportHistory from './reports/ReportHistory'
 import ReportPage from './reports/ReportPage'
 import ScenarioPicker from './components/ScenarioPicker'
 import ServiceStatus from './components/ServiceStatus'
+import SessionHistory from './components/SessionHistory'
 import StartSession from './components/StartSession'
 
 // No router (M00 D4): the current view is plain React state. "setup" picks the
-// scenario and provider; "lesson" shows a scenario's read-only lesson (REA-83,
-// not kept in the URL); "chat" runs one session; "report" shows its report
-// (M06 A12).
+// scenario and provider and lists past sessions (REA-88); "lesson" shows a
+// scenario's read-only lesson (REA-83, not kept in the URL); "chat" runs one
+// session; "report" shows its report (M06 A12).
 type View =
   | { kind: 'setup' }
   | { kind: 'lesson'; scenarioId: string }
@@ -148,6 +149,8 @@ export default function App() {
             onStarted={openChat}
           />
           <ReportHistory scenarioId={scenarioId} onOpen={openReport} />
+          {/* Every past session, through the existing hash links (M07 A11). */}
+          <SessionHistory onOpenSession={openChat} onOpenReport={openReport} />
           {/* Setup view only: the chat view's settings appear for a missing
               key, and debug tracing is chosen before an interview (REA-50). */}
           <DebugTracingSettings />

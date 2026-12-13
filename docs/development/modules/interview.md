@@ -661,6 +661,26 @@ All endpoints follow M00 D6 (error body) and D7 (Origin, `X-App-Request`, JSON c
 `confirm` must be the JSON value `true`; anything else is 422 `validation_error`. Unknown body fields
 are 422, as in M01. There is no report route in M02.
 
+### Session history: `GET /api/sessions` (REA-88, M07 A11)
+
+Approved by the developer on 2026-12-13 (the REA-88 plan). A read-only list for the setup view.
+
+- **Query.** `limit` 1–50, default 20; `cursor`, the opaque `next_cursor` of the previous page.
+  Anything else (0, 51, not a number, a cursor this server did not write, a cursor with any extra
+  character) is 422 `validation_error`.
+- **Answer.** `{items, next_cursor}`, newest first by `created_at`, then `id` (both descending).
+  `next_cursor` is `null` on the last page. Each item has exactly `id`, `scenario_id`,
+  `scenario_title` (from the session's own snapshot, `null` if it has none), `provider`, `status`,
+  `current_phase`, `completion_kind`, `created_at`, `updated_at`, `report_status` (the newest report
+  job's status, `null` without a job) and `usage_totals` (the same sums as `GET /api/sessions/{id}`).
+  No message, canvas, snapshot or key. The shape is `SessionListPage` in the generated OpenAPI schema.
+- **Paging.** Keyset paging on `(created_at, id)`, not `OFFSET`, so a session created between two page
+  loads does not shift the next page. The cursor is base64url JSON of that pair, checked strictly
+  (alphabet, JSON shape, canonical encoding) in `app/interview/history.py`.
+- **Isolation.** History is a UI list only: no workflow, prompt or report reads it, so there is no
+  cross-session memory. `tests/integration/test_session_history.py` checks that another session's
+  message and canvas label never reach a turn's provider requests.
+
 ### `SessionStateView`
 
 | Field | Type | Meaning |
@@ -868,17 +888,30 @@ is unchanged by them.
   `frontend/src/components/ChatView.tsx`). A generation counter drops an answer that arrives after a
   newer state. 30 s is not measured; adjust it if the notice feels late.
 - **Outdated sessions** (snapshot version 1, §5). `GET /state` answers 409 `session_outdated`; the UI
-  shows the transcript read-only with the backend's message and hides the stepper and the controls.
+  shows the transcript read-only with the `session_outdated` text of the error mapping (below) and
+  hides the stepper and the controls.
+- **Error messages (REA-88, M07 A11).** The chat shows one text per error code, from one mapping:
+  `frontend/src/api/errorMessages.ts`, not the backend's `message`. It covers the error event's
+  codes, the turn and lifecycle refusals and the page's own `connection_lost` and `canvas_not_saved`.
+  The text says "retry" exactly when the code is `retryable` (the Retry button), and follows
+  `user_action` (`configure_key` → open the provider settings). An unknown code gets a generic text
+  with the response's `X-Request-ID`. A failed canvas flush keeps its own reason under the text.
+  Report and canvas views keep their own messages.
 - **Finish confirmation** is an inline `role="dialog"` panel, not a modal. It has no focus trap yet
   (no UI kit, and jsdom has no `showModal`); revisit in UX polish.
 - **Completed view.** It shows `completion_kind` and each phase's `exit_reason`, states that
   completion is not a score. In M02 its report button was disabled; since M06 (REA-73) it offers
   **Request report** or **Open report** ([`reports.md`](reports.md) §13), and finishing still
   requests nothing. Labels
-  of unmet items are not shown: that needs a `SessionStateView` change (candidate follow-up REA-88).
+  of unmet items are not shown: that needs a `SessionStateView` change, left out of REA-88 (not
+  decided).
+- **Session history (REA-88).** The setup view lists every session (**Past interviews**), with
+  **Open interview** (`#/session/<id>`) and, once a report was requested, **Open report**
+  (`#/session/<id>/report`). No new hash or view.
 - **The E2E fixture is shared and ordered.** `tests/fixtures/llm_streams/e2e_session.yaml` is played
   from its start for every session. Every E2E spec that sends turns walks the same sequence, so a new
-  keyless flow (M04, M07, M08) appends turns and never reorders them. The invalid-output eval cases
+  keyless flow (M04, M07, M08) appends turns and never reorders them. REA-88 appended turns 4–6
+  (an `estimate_capacity` tool turn, then on to the wrap-up) for `full-session.spec.ts`. The invalid-output eval cases
   keep their own fake data and do not reuse this fixture.
 
 ## 16. Tools (M05)

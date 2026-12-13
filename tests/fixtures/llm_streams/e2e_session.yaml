@@ -7,7 +7,10 @@ description: >-
   with usage and a fake price. Turn 2: the decision does not parse
   (decision_invalid); the retry moves on to requirements_clarification with a
   slow answer. Turn 3: a long, slow answer for Stop; the retry moves on to
-  capacity_estimation. Later calls get the demo decision and answer.
+  capacity_estimation. REA-88 appends the rest of a complete session (only
+  full-session.spec.ts goes this far): turn 4 calls estimate_capacity, then
+  moves on to high_level_design; turns 5 and 6 move on to deep_dive and
+  tradeoffs_wrapup. Later calls get the demo decision and answer.
 pricing: {input_per_token: "7.5e-7", cached_input_per_token: "7.5e-8", output_per_token: "4.5e-6"}
 decisions:
   # Turn 1, first attempt and retry: ask a question, stay in the phase.
@@ -28,6 +31,29 @@ decisions:
   - json: {intent: move_on_request, proposed_action: advance_phase, coverage_updates: [],
            focus_item_id: null, hint_level: 0, assessment_note: "E2E turn 3 retry.",
            response_brief: "Open the capacity phase."}
+  # Turn 4, step 1 (REA-88): the model asks for a capacity estimate (a tool turn).
+  - content: ""
+    finish_reason: tool_calls
+    tool_calls:
+      - id: call_e2e_capacity
+        name: estimate_capacity
+        arguments_raw: >-
+          {"daily_active_users": 10000000, "reads_per_user_per_day": 10,
+          "writes_per_user_per_day": 1, "avg_read_response_bytes": 500,
+          "avg_write_payload_bytes": 500, "retention_days": 1825,
+          "replication_factor": 3, "peak_to_average_ratio": null}
+  # Turn 4, step 2: with the tool result, move on.
+  - json: {intent: move_on_request, proposed_action: advance_phase, coverage_updates: [],
+           focus_item_id: null, hint_level: 0, assessment_note: "E2E turn 4.",
+           response_brief: "Open the design phase."}
+  # Turn 5: move on from the design.
+  - json: {intent: move_on_request, proposed_action: advance_phase, coverage_updates: [],
+           focus_item_id: null, hint_level: 0, assessment_note: "E2E turn 5.",
+           response_brief: "Open the deep dive."}
+  # Turn 6: move on from the deep dive.
+  - json: {intent: move_on_request, proposed_action: advance_phase, coverage_updates: [],
+           focus_item_id: null, hint_level: 0, assessment_note: "E2E turn 6.",
+           response_brief: "Open the wrap-up."}
 streams:
   # Turn 1, first attempt: breaks after its first text.
   - events:
@@ -58,6 +84,19 @@ streams:
   - events:
       - text: "Now let us estimate the scale. "
       - text: "How many new links are created per second?"
+      - end: {finish_reason: stop, model_reported: fake-model}
+  # Turn 4 (REA-88, after the tool call): moves on to the design.
+  - events:
+      - text: "That is about 116 writes per second on average. "
+      - text: "Now sketch the high-level design on the canvas."
+      - end: {finish_reason: stop, model_reported: fake-model}
+  # Turn 5: moves on to the deep dive.
+  - events:
+      - text: "Let us go deeper into the redirect path."
+      - end: {finish_reason: stop, model_reported: fake-model}
+  # Turn 6: moves on to the wrap-up.
+  - events:
+      - text: "To wrap up, which trade-offs did you make?"
       - end: {finish_reason: stop, model_reported: fake-model}
 # Report calls (REA-73, M06 A14) are answered by criterion id, not in order: the
 # criteria run in parallel. The session finishes early in capacity_estimation, so

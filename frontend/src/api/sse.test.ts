@@ -272,4 +272,50 @@ describe('streamTurn', () => {
       message: 'A turn is running.',
     })
   })
+
+  it('keeps the request ID of an error event (REA-88)', async () => {
+    vi.stubGlobal('fetch', fetchMock)
+    const data = {
+      code: 'brand_new_code',
+      message: 'From a newer backend.',
+      retryable: false,
+      user_action: 'none',
+    }
+    const response = streamResponse([sseBlock('error', 2, data)])
+    response.headers.set('X-Request-ID', 'req-stream-1')
+    fetchMock.mockResolvedValue(response)
+    const outcome = await streamTurn('/x', null, {
+      signal: new AbortController().signal,
+      onEvent: () => undefined,
+    })
+    expect(outcome).toEqual({
+      kind: 'error',
+      error: data,
+      requestId: 'req-stream-1',
+    })
+  })
+
+  it('keeps the request ID of a refusal (REA-88)', async () => {
+    vi.stubGlobal('fetch', fetchMock)
+    fetchMock.mockResolvedValue(
+      new Response(
+        JSON.stringify({ error: { code: 'csrf_rejected', message: 'No.' } }),
+        {
+          status: 403,
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Request-ID': 'req-refusal-1',
+          },
+        },
+      ),
+    )
+    const error = await streamTurn('/x', null, {
+      signal: new AbortController().signal,
+      onEvent: () => undefined,
+    }).catch((e: unknown) => e)
+    expect(error).toMatchObject({
+      code: 'csrf_rejected',
+      requestId: 'req-refusal-1',
+    })
+  })
 })

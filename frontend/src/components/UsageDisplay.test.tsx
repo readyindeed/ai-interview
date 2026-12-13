@@ -48,6 +48,13 @@ describe('UsageDisplay', () => {
     )
     expect(row('Input tokens')).toBe('1,200 (partial)')
     expect(row('Estimated cost')).toBe('$0.002250 (partial)')
+    // REA-88: the `incomplete` flag is said in words too.
+    expect(screen.getByText('Some usage unknown.')).toBeDefined()
+  })
+
+  it('says nothing is unknown when every call is known', () => {
+    render(<UsageDisplay totals={KNOWN} lastCall={null} />)
+    expect(screen.queryByText('Some usage unknown.')).toBeNull()
   })
 
   it('shows "unknown" for the unknown values of the last call', () => {

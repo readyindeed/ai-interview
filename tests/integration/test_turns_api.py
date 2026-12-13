@@ -43,6 +43,7 @@ from app.llm.fake import (
     load_stream_fixture,
 )
 from app.llm.gateway import LlmGateway
+from app.observability.models import ToolExecution
 from tests.conftest import serve
 from tests.content_fixtures import SCENARIO_ID
 from tests.integration.interview_fixtures import fake_mode
@@ -974,7 +975,10 @@ async def test_the_default_factory_plays_the_fake_script_per_session(
        ``requirements_clarification``;
     3. a long answer the client leaves (Stop), then a retry that moves to
        ``capacity_estimation``;
-    4. the demo decision and answer once the script has run out.
+    4. (REA-88) an ``estimate_capacity`` tool turn that moves to
+       ``high_level_design``, then two turns that move to ``deep_dive`` and
+       ``tradeoffs_wrapup``;
+    5. the demo decision and answer once the script has run out.
     """
     settings = fake_mode(test_settings, fake_script=FIXTURES / "e2e_session.yaml")
     app = create_app(settings)
@@ -1043,7 +1047,28 @@ async def test_the_default_factory_plays_the_fake_script_per_session(
                 ("candidate", "features first"),
             ]
 
-            # 4. The script has run out: the demo decision and answer.
+            # 4.-6. (REA-88) A tool turn in capacity_estimation, then on to the wrap-up.
+            walked = []
+            for content in ("about 100 writes a second", "my design", "the redirect path"):
+                events = parse_sse((await post_turn(client, session_id, content)).text)
+                assert_well_ordered(events)
+                walked.append(next(e for e in events if e.event == "phase_changed").payload)
+            assert [(w["data"]["from"], w["data"]["to"]) for w in walked] == [
+                ("capacity_estimation", "high_level_design"),
+                ("high_level_design", "deep_dive"),
+                ("deep_dive", "tradeoffs_wrapup"),
+            ]
+            async with sessionmaker() as db:
+                tools = (
+                    await db.execute(
+                        select(ToolExecution.tool_name, ToolExecution.status).where(
+                            ToolExecution.session_id == session_id
+                        )
+                    )
+                ).all()
+            assert [tuple(t) for t in tools] == [("estimate_capacity", "succeeded")]
+
+            # 7. The script has run out: the demo decision and answer.
             after = parse_sse((await post_turn(client, session_id, "next")).text)
             assert after[-1].event == "turn_completed"
             assert "phase_changed" not in [e.event for e in after]

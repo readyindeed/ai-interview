@@ -559,9 +559,22 @@ class _Entry(_Fixture):
         return FakeStream(tuple(step.build() for step in self.events or ()))
 
 
+class _ToolCallSpec(_Fixture):
+    """A tool call the scripted model asks for (REA-88), as ``NormalizedToolCall``."""
+
+    id: str = Field(min_length=1)
+    name: str
+    arguments_raw: str
+
+    def build(self) -> NormalizedToolCall:
+        return NormalizedToolCall(id=self.id, name=self.name, arguments_raw=self.arguments_raw)
+
+
 class _DecisionSpec(_Fixture):
     """A scripted structured answer: ``json`` (an object, dumped as is), raw
-    ``content`` (for output that does not parse) or an ``error``."""
+    ``content`` (for output that does not parse) or an ``error``. ``tool_calls``
+    (REA-88, optional) makes it a decision step that asks for tools; without it a
+    decision is what it was before."""
 
     json_answer: dict[str, Any] | None = Field(default=None, alias="json")
     content: str | None = None
@@ -571,6 +584,7 @@ class _DecisionSpec(_Fixture):
     # REA-122: a cut-off, filtered or refused answer.
     finish_reason: FinishReason = "stop"
     refused: bool = False
+    tool_calls: list[_ToolCallSpec] = Field(default_factory=list)
 
     def build(self) -> StructuredEntry:
         given = [v for v in (self.json_answer, self.content, self.error) if v is not None]
@@ -585,6 +599,7 @@ class _DecisionSpec(_Fixture):
             pause=self.pause,
             finish_reason=self.finish_reason,
             refused=self.refused,
+            tool_calls=tuple(call.build() for call in self.tool_calls),
         )
 
 
