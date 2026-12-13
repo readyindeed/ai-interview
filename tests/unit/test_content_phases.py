@@ -186,7 +186,7 @@ def _replace(path: Path, old: str, new: str) -> None:
 
 def test_the_url_shortener_configures_all_six_phases() -> None:
     scenario = load_scenario(CONTENT_DIR / "scenarios" / SCENARIO_ID)
-    assert scenario.meta.schema_version == 2
+    assert scenario.meta.schema_version == 3
     for phase in INTERVIEW_PHASES:
         config = scenario.meta.phases.for_phase(phase)
         assert config.required_ids, phase

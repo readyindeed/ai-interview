@@ -1,0 +1,125 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 3
+id: file-sync-storage
+version: 1
+title: Design a File Sync and Storage Service
+summary: >-
+  Design a service that stores people's files in the cloud and keeps them in
+  sync across their laptops and phones, including edits made offline.
+difficulty: hard
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). Coverage decides only when a phase may
+# end: it is not a score, and many different designs are valid.
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (files saved on one device appear on the others, stored safely in the cloud)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: core-functions
+        label: Names the core functions, uploading, downloading and syncing changes between devices
+        required: true
+      - id: file-limits
+        label: Clarifies file sizes, storage per user and which file types are expected
+        required: true
+      - id: sharing-scope
+        label: Decides whether sharing with other people and version history are in scope
+        required: true
+      - id: durability-and-consistency
+        label: States durability needs and how quickly a change must reach other devices
+        required: true
+
+  capacity_estimation:
+    checklist:
+      - id: storage-total
+        label: Estimates total storage from users and storage per user
+        required: true
+      - id: change-rate
+        label: Estimates how many file changes per second the service handles
+        required: true
+      - id: transfer-bandwidth
+        label: Estimates upload and download bandwidth
+        required: false
+
+  high_level_design:
+    checklist:
+      - id: metadata-and-content-split
+        label: Separates file metadata (names, folders, versions) from file content
+        required: true
+      - id: chunking
+        label: Splits files into chunks so that a change uploads only the changed parts
+        required: true
+      - id: change-notification
+        label: Explains how other devices learn about a change
+        required: true
+      - id: client-sync-agent
+        label: Describes what the client on each device does, such as watching folders and keeping a local index
+        required: true
+      - id: deduplication
+        label: Avoids storing identical chunks twice, such as by content hash
+        required: false
+
+  deep_dive:
+    checklist:
+      - id: conflicts
+        label: Handles the same file edited on two devices before they sync
+        required: true
+      - id: consistency-of-metadata
+        label: Keeps metadata consistent when a change touches several records, such as a move or a new version
+        required: true
+      - id: durability
+        label: Explains how stored content survives disk, machine or site failures
+        required: true
+      - id: large-files-and-resume
+        label: Handles very large files and interrupted transfers
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: justifies-choices
+        label: Justifies the choices against the stated requirements
+        required: true
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). Original text written for this
+# project (REA-83).
+constraints:
+  - id: offline-edit-conflict
+    title: Two offline edits
+    candidate_text: >-
+      A person edits a report on their laptop during a flight, with no network.
+      Meanwhile a colleague with shared access edits the same report on their
+      own computer and syncs it. The laptop reconnects after landing.
+    interviewer_note: >-
+      Probes conflict detection and resolution: version numbers or hashes of
+      the base version, detecting that both changed the same base, keeping
+      both copies (conflict copy) rather than silently overwriting, and what
+      the user is shown.
+    related_checklist_ids: [conflicts, consistency-of-metadata]
+
+  - id: huge-upload-drops
+    title: A large upload keeps failing
+    candidate_text: >-
+      A video editor tries to upload a 40 GB project file over an unreliable
+      connection. The connection drops every 10 to 15 minutes, and so far the
+      upload has never finished.
+    interviewer_note: >-
+      Probes chunked, resumable uploads: uploading chunks independently,
+      tracking which chunks the server already has, retrying only missing
+      chunks, and committing the new version only after all chunks arrive.
+    related_checklist_ids: [large-files-and-resume, durability]

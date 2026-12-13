@@ -1,0 +1,204 @@
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-83).
+schema_version: 1
+rubric_version: 1
+scenario_id: chat-messaging
+scale: {min: 0, max: 4}
+criteria:
+  - id: requirements
+    phase: requirements_clarification
+    kind: performance
+    title: Requirements and scope
+    description: >-
+      Clarifies the core functions, the chat types and group size, the delivery
+      guarantees and the optional features.
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, or leaves out real
+        time delivery or message history.
+      "1": >-
+        Repeats the prompt with little added. Chat types, group size and
+        delivery needs stay vague.
+      "2": >-
+        Names the core functions and chat types, but leaves the delivery
+        guarantees or the group size undecided.
+      "3": >-
+        Names the core functions, decides chat types and group size, states
+        delivery guarantees and decides the optional features.
+      "4": >-
+        As 3, and explains how these choices shape the design, for example that
+        a small maximum group size allows delivering to each member.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - Features explicitly put in or out of scope
+      - Statements about lost messages, ordering or offline delivery
+    alternatives_note: >-
+      Any reasonable scope is valid. Leaving out media, presence or encryption
+      is a decision, not a gap. Stating an assumption counts as much as asking.
+
+  - id: capacity
+    phase: capacity_estimation
+    kind: performance
+    title: Capacity estimation
+    description: >-
+      Estimates message rate, concurrent connections and storage growth, and
+      uses the numbers in the design.
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates some of message rate, connections and storage with a workable
+        method, but with a gap or an inconsistency.
+      "3": >-
+        Estimates message rate, concurrent connections and storage with a
+        consistent method and stated assumptions.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example how many
+        connection servers are needed or how history must be partitioned.
+    evidence_hints:
+      - Messages per second derived from daily users
+      - Connected devices at peak
+      - Bytes per message multiplied over time
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different user counts and
+      message sizes are fine when they are used consistently.
+
+  - id: real-time-delivery
+    phase: high_level_design
+    kind: performance
+    title: Real-time delivery
+    description: >-
+      Chooses how clients receive messages without delay and how the server
+      holding a recipient's connection is found.
+    weight: 2
+    anchors:
+      "0": >-
+        The approach cannot deliver messages to an online recipient as
+        described.
+      "1": >-
+        Names a technique such as WebSockets only, with no word on how a message
+        reaches the right connection.
+      "2": >-
+        Uses persistent connections or another workable approach, but leaves
+        the routing to the recipient's server unclear.
+      "3": >-
+        Explains persistent connections and how a message is routed to the
+        server that holds each recipient's connection.
+      "4": >-
+        As 3, and weighs the approach against another, such as polling or a
+        broker, or explains how the routing stays correct as devices move.
+    evidence_hints:
+      - The connection type between client and server
+      - A registry, broker or other way to find a recipient's server
+      - How presence or heartbeats keep the routing up to date
+    alternatives_note: >-
+      WebSockets, long polling and server-sent streams are all acceptable when
+      explained. A routing registry and a publish-subscribe broker are equally
+      valid.
+
+  - id: architecture
+    phase: high_level_design
+    kind: performance
+    title: High-level architecture
+    description: >-
+      Describes the send path from sender to storage and recipient, a message
+      store that fits reading chat history, and offline delivery.
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not work. A message cannot be stored or cannot be read
+        back as described.
+      "1": >-
+        Lists components without saying how a message moves through them.
+      "2": >-
+        The send path and storage are there, but one has a gap, such as no plan
+        for offline recipients or a store chosen without a reason.
+      "3": >-
+        Describes a working send path, a store keyed for reading a chat's
+        history, and how offline recipients get their messages.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        storing before delivering so an acknowledged message is never lost.
+    evidence_hints:
+      - The components and connections on the canvas
+      - A step-by-step message from sender to recipient
+      - The partition key of the message store
+    alternatives_note: >-
+      Relational, wide-column and key-value stores can all fit. One service or
+      several are both fine. The canvas, the conversation or both may show the
+      design.
+
+  - id: reliability
+    phase: deep_dive
+    kind: performance
+    title: Ordering and reliability
+    description: >-
+      Keeps a consistent order within each chat, avoids lost or duplicated
+      messages when connections or servers fail, and delivers to groups.
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example ordering by device
+        clocks that can be far apart, or retries that duplicate messages.
+      "1": >-
+        Names techniques such as "add retries" or "use a queue" without saying
+        how they apply here.
+      "2": >-
+        Handles one or two of ordering, failures and group delivery properly;
+        the others are missing or thin.
+      "3": >-
+        Explains per-chat ordering, acknowledgements with retries and
+        de-duplication, and how a message reaches every group member.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as a reconnect
+        storm, very large groups or several devices per person.
+    evidence_hints:
+      - Sequence numbers or another ordering scheme
+      - Acknowledgements, retries and message IDs
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      At-least-once delivery with de-duplication and other correct schemes are
+      equally valid. Ordering per chat is enough; a global order is not needed.
+
+  - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as push against pull
+      delivery or storage layout against query needs, and justifies the choices.
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.

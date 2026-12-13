@@ -1,0 +1,203 @@
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-83).
+schema_version: 1
+rubric_version: 1
+scenario_id: video-streaming
+scale: {min: 0, max: 4}
+criteria:
+  - id: requirements
+    phase: requirements_clarification
+    kind: performance
+    title: Requirements and scope
+    description: >-
+      Clarifies the core functions, devices and qualities, optional features
+      such as live streaming, and the playback and processing needs.
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, or leaves out
+        uploading or watching.
+      "1": >-
+        Repeats the prompt with little added. Devices, qualities and scope stay
+        vague.
+      "2": >-
+        Names the core functions and some needs, but leaves live streaming,
+        qualities or playback needs undecided.
+      "3": >-
+        Names the core functions, clarifies devices and qualities, decides the
+        scope and states playback and processing needs.
+      "4": >-
+        As 3, and explains how these choices shape the design, for example that
+        weak connections require several qualities and quality switching.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - Features put in or out of scope, such as live streaming
+      - Statements about start time, buffering or processing time
+    alternatives_note: >-
+      Any reasonable scope is valid. Leaving out live streaming, comments or
+      recommendations is a decision, not a gap. Stating an assumption counts as
+      much as asking.
+
+  - id: capacity
+    phase: capacity_estimation
+    kind: performance
+    title: Capacity estimation
+    description: >-
+      Estimates upload storage across qualities and viewing bandwidth, and uses
+      the numbers in the design.
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates storage or bandwidth with a workable method, but not both, or
+        ignores the several qualities stored.
+      "3": >-
+        Estimates storage across qualities and outgoing bandwidth with a
+        consistent method and stated assumptions.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example that only a
+        CDN can carry the bandwidth, or that rarely watched videos drive storage.
+    evidence_hints:
+      - Hours uploaded per day multiplied by size per hour and qualities
+      - Concurrent viewers multiplied by bitrate
+      - A remark on how unevenly videos are watched
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different volumes and bitrates
+      are fine when they are used consistently.
+
+  - id: video-pipeline
+    phase: high_level_design
+    kind: performance
+    title: Upload and processing pipeline
+    description: >-
+      Describes uploading large files, transcoding into several qualities and
+      packaging them into segments with a manifest.
+    weight: 2
+    anchors:
+      "0": >-
+        The pipeline cannot produce playable video as described.
+      "1": >-
+        Names transcoding only, with no word on qualities, segments or how the
+        work runs.
+      "2": >-
+        Explains a workable pipeline, but misses an important part, such as
+        segments for quality switching or resumable uploads.
+      "3": >-
+        Explains the upload path, transcoding into several qualities and
+        packaging into segments with a manifest.
+      "4": >-
+        As 3, and explains how the work is split or prioritised to keep
+        processing time short, for example parallel chunks or low quality
+        first.
+    evidence_hints:
+      - How a large file reaches storage
+      - The qualities produced and how the work is run
+      - Segments and manifests
+    alternatives_note: >-
+      Pre-transcoding all qualities, popularity-based transcoding and
+      just-in-time packaging are all valid when explained.
+
+  - id: architecture
+    phase: high_level_design
+    kind: performance
+    title: High-level architecture
+    description: >-
+      Describes the components from upload to playback, delivers video from a
+      CDN, and stores metadata in a store that fits it.
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not work. Video cannot be uploaded or cannot be played
+        as described.
+      "1": >-
+        Lists components without saying how a video moves through them.
+      "2": >-
+        Upload and playback paths are there, but one has a gap, such as video
+        served from application servers.
+      "3": >-
+        Describes working upload and playback paths through named components,
+        with video delivered from a CDN and metadata in a suitable store.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        keeping video bytes off application servers entirely.
+    evidence_hints:
+      - The components and connections on the canvas
+      - A step-by-step path from upload to a viewer pressing play
+      - Where video files and metadata are stored
+    alternatives_note: >-
+      Managed CDNs, own edge caches and different storage products are all fine
+      if their behaviour is understood. The canvas, the conversation or both
+      may show the design.
+
+  - id: delivery
+    phase: deep_dive
+    kind: performance
+    title: Playback quality and delivery at scale
+    description: >-
+      Explains adaptive bitrate, caching for popular and rare videos, and how a
+      failing or slow pipeline is handled.
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example sending every cache
+        miss of a viral video to the origin at once.
+      "1": >-
+        Names techniques such as "use a CDN" without saying how they apply here.
+      "2": >-
+        Handles one or two of adaptive bitrate, caching and pipeline failures
+        properly; the others are missing or thin.
+      "3": >-
+        Explains how the player adapts quality, what is cached where, and how
+        failed or slow processing is handled.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as a viral
+        premiere or reducing cost for rarely watched videos.
+    evidence_hints:
+      - How the player chooses the next segment's quality
+      - Edge caching, origin shielding and popular against rare videos
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      Different caching and transcoding strategies are valid when their costs
+      are explained.
+
+  - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as storage cost against
+      quality choice or processing time against cost, and justifies the choices.
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.

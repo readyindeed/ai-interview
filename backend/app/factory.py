@@ -20,6 +20,7 @@ from app.api.errors import install_error_handlers
 from app.api.frontend import install_frontend
 from app.canvas import api as canvas_api
 from app.config import Settings
+from app.content.lessons import load_lessons
 from app.content.loader import CONTENT_DIR, ScenarioContentError, load_catalog
 from app.content.prompts import PROMPTS_DIR, PromptManifestError, default_registry, load_registry
 from app.interview import router as interview_router
@@ -154,12 +155,16 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     # is built (M01 D3). The files are small, but reading them still happens
     # off the event loop.
     content_dir: Path = app.state.content_dir
+    # Lessons follow the scenarios they belong to (REA-83); a lesson error is a
+    # ScenarioContentError too.
     try:
         catalog = await asyncio.to_thread(load_catalog, content_dir)
+        lessons = await asyncio.to_thread(load_lessons, content_dir, catalog)
     except ScenarioContentError as exc:
         logger.error("content_load_failed", error=str(exc))
         raise
     app.state.scenarios = catalog
+    app.state.lessons = lessons
     logger.info("content_loaded", scenarios=[s.meta.id for s in catalog.all()])
 
     # Prompts next (M03 D2): the manifest, the lock and the files must agree, or
@@ -284,7 +289,7 @@ def create_app(
 ) -> FastAPI:
     """Builds the app. Without ``readiness_check``, the lifespan installs the
     database check; tests pass their own to stay independent of PostgreSQL.
-    ``content_dir`` holds ``scenarios/``; the lifespan loads it, so building the
+    ``content_dir`` holds ``scenarios/`` and ``lessons/``; the lifespan loads it, so building the
     app reads no files. ``gateway_factory`` replaces the default
     (``create_gateway``); tests pass one that plays scripted fake streams.
     ``prompts_dir`` is the prompt root the lifespan validates; the calls always

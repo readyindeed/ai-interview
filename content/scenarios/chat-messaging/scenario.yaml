@@ -1,0 +1,126 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 3
+id: chat-messaging
+version: 1
+title: Design a Chat Messaging Service
+summary: >-
+  Design a messaging service for one-to-one and small group chats, with
+  real-time delivery, message history and online presence.
+difficulty: hard
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). Coverage decides only when a phase may
+# end: it is not a score, and many different designs are valid.
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (people send messages that others receive quickly and can read later)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: core-functions
+        label: Names the core functions, sending a message, receiving it in real time and reading history
+        required: true
+      - id: chat-types
+        label: Decides which chat types are in scope, such as one-to-one and group chats, and the largest group size
+        required: true
+      - id: delivery-guarantees
+        label: States delivery needs, such as no lost messages, ordering within a chat and delivery to offline users later
+        required: true
+      - id: optional-features
+        label: Decides which optional features are in or out of scope, such as read receipts, presence, media or end-to-end encryption
+        required: true
+
+  capacity_estimation:
+    checklist:
+      - id: message-rate
+        label: Estimates messages per second from daily users and activity
+        required: true
+      - id: concurrent-connections
+        label: Estimates how many devices are connected at the same time
+        required: true
+      - id: storage-growth
+        label: Estimates how message storage grows over time
+        required: true
+
+  high_level_design:
+    checklist:
+      - id: client-connection
+        label: Chooses how clients receive messages in real time, such as persistent connections
+        required: true
+      - id: send-path
+        label: Describes the path of a message from sender to stored and delivered
+        required: true
+      - id: connection-routing
+        label: Explains how the server that holds the recipient's connection is found
+        required: true
+      - id: message-store
+        label: Chooses a store for messages that fits reading a chat's recent history
+        required: true
+      - id: offline-delivery
+        label: Explains what happens when the recipient is offline
+        required: false
+
+  deep_dive:
+    checklist:
+      - id: ordering
+        label: Explains how messages in one chat keep a consistent order
+        required: true
+      - id: delivery-reliability
+        label: Explains how a message is not lost or duplicated when a connection or server fails
+        required: true
+      - id: group-fan-out
+        label: Explains how a message reaches every member of a group
+        required: true
+      - id: multi-device
+        label: Handles one person signed in on several devices
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: justifies-choices
+        label: Justifies the choices against the stated requirements
+        required: true
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). Original text written for this
+# project (REA-83).
+constraints:
+  - id: gateway-restart
+    title: A connection server restarts
+    candidate_text: >-
+      One of the servers that holds client connections crashes and restarts.
+      About 200,000 devices lose their connection at the same moment and try to
+      reconnect. Some of them had messages in flight.
+    interviewer_note: >-
+      Probes delivery reliability and reconnection storms: acknowledgements,
+      resending unacknowledged messages, de-duplication by message ID,
+      catching up from the last seen message, and backoff with jitter so the
+      reconnect wave does not overload other servers.
+    related_checklist_ids: [delivery-reliability, multi-device]
+
+  - id: large-groups
+    title: Groups get much larger
+    candidate_text: >-
+      The product team now wants groups of up to 50,000 members for
+      communities. Some of these groups are very active, with several messages
+      per second during events.
+    interviewer_note: >-
+      Probes group fan-out: per-member delivery becomes heavy, so storing the
+      message once per group, pushing only to online members, and letting
+      clients pull history becomes important. Also probes ordering within a
+      busy group.
+    related_checklist_ids: [group-fan-out, ordering]

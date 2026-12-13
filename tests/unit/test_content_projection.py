@@ -210,3 +210,24 @@ def test_only_the_report_projection_carries_the_reference_design(scenario: Scena
         assert scenario.reference_canary not in projection.from_snapshot(snapshot).model_dump_json()
     report = ReportProjection.from_snapshot(snapshot)
     assert scenario.reference_canary in report.model_dump_json()
+
+
+def test_the_snapshot_has_no_authorship(scenario: Scenario) -> None:
+    """REA-83: ``authors`` and ``reviewed_by`` never change an interview, so the
+    snapshot does not store them and keeps snapshot schema version 4."""
+    data = ScenarioSnapshot.from_scenario(scenario).model_dump(mode="json")
+    assert data["snapshot_schema_version"] == 4
+    assert data["scenario"]["schema_version"] == 3
+    assert "authors" not in data["scenario"]
+    assert "reviewed_by" not in data["scenario"]
+
+
+def test_a_snapshot_stored_before_rea83_still_validates(scenario: Scenario) -> None:
+    data = ScenarioSnapshot.from_scenario(scenario).model_dump(mode="json")
+    data["scenario"]["schema_version"] = 2
+    old = ScenarioSnapshot.model_validate(data)
+    assert old.scenario.schema_version == 2
+    with pytest.raises(ValidationError):
+        ScenarioSnapshot.model_validate(
+            {**data, "scenario": {**data["scenario"], "authors": ["x"]}}
+        )

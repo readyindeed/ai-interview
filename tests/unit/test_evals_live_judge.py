@@ -194,7 +194,7 @@ def test_insufficient_judge_budget_is_refused_before_execution(tmp_path):
 
     source = REPO_ROOT / "evals/experiments/m02_response_judge_fake.yaml"
     config = tmp_path / "budget.yaml"
-    config.write_text(source.read_text().replace("max_calls: 60", "max_calls: 1"))
+    config.write_text(source.read_text().replace("max_calls: 70", "max_calls: 1"))
     err = io.StringIO()
     code = cli.main(
         ["run", str(config), "--judge", "response_quality@1"],

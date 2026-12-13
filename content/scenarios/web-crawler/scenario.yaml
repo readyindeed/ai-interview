@@ -1,0 +1,125 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 3
+id: web-crawler
+version: 1
+title: Design a Web Crawler
+summary: >-
+  Design a crawler that downloads billions of public web pages for a search
+  index, politely, without fetching the same page over and over.
+difficulty: hard
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). Coverage decides only when a phase may
+# end: it is not a score, and many different designs are valid.
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (start from known pages, download them, follow links to find more)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: purpose-and-content
+        label: Clarifies the purpose and which content is collected, such as HTML pages only or also images and documents
+        required: true
+      - id: scale-and-freshness
+        label: Clarifies how many pages to crawl and how often pages should be fetched again
+        required: true
+      - id: politeness
+        label: Includes politeness, such as respecting robots.txt and not overloading any one site
+        required: true
+      - id: storage-of-results
+        label: Decides what is stored for each page and who uses it
+        required: false
+
+  capacity_estimation:
+    checklist:
+      - id: fetch-rate
+        label: Estimates pages per second from the target number of pages and the crawl period
+        required: true
+      - id: bandwidth
+        label: Estimates the download bandwidth needed
+        required: true
+      - id: storage-size
+        label: Estimates storage for page content and metadata
+        required: true
+
+  high_level_design:
+    checklist:
+      - id: url-frontier
+        label: Describes the frontier, the store of URLs waiting to be fetched, and how the next URL is chosen
+        required: true
+      - id: fetch-and-parse
+        label: Describes fetching a page and extracting its links
+        required: true
+      - id: url-deduplication
+        label: Avoids fetching the same URL again, such as with a set of seen URLs after normalising them
+        required: true
+      - id: content-storage
+        label: Stores page content and metadata in a store that fits the volume
+        required: true
+      - id: dns-handling
+        label: Considers name resolution as a possible bottleneck
+        required: false
+
+  deep_dive:
+    checklist:
+      - id: per-host-politeness
+        label: Explains how requests to one host are limited and spaced out
+        required: true
+      - id: distribution
+        label: Explains how work is split across many crawler machines
+        required: true
+      - id: traps-and-duplicates
+        label: Handles crawler traps and pages with duplicate content
+        required: true
+      - id: failure-recovery
+        label: Explains how the crawl continues after a machine fails without losing or repeating much work
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: justifies-choices
+        label: Justifies the choices against the stated requirements
+        required: true
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). Original text written for this
+# project (REA-83).
+constraints:
+  - id: infinite-calendar
+    title: The crawler finds an endless site
+    candidate_text: >-
+      Monitoring shows that 15 % of yesterday's fetches went to one site. It has
+      a calendar page where every day links to the next day, forever, and each
+      page also adds new query parameters to its links.
+    interviewer_note: >-
+      Probes crawler traps: depth or page limits per host, URL normalisation
+      (dropping session or tracking parameters), detecting near-identical
+      content, and per-host budgets so one site cannot take over the crawl.
+    related_checklist_ids: [traps-and-duplicates, per-host-politeness]
+
+  - id: site-complains
+    title: A site owner complains
+    candidate_text: >-
+      A small news site emails you: your crawler sent them 300 requests per
+      second this morning and took their site down. They have a robots.txt
+      that asks for one request every ten seconds.
+    interviewer_note: >-
+      Probes per-host politeness: one queue per host, a minimum delay between
+      requests to the same host, honouring robots.txt crawl-delay, caching
+      robots.txt, and making sure several crawler machines do not hit the same
+      host at once.
+    related_checklist_ids: [per-host-politeness, distribution]

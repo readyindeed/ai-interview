@@ -1,0 +1,127 @@
+# Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
+schema_version: 3
+id: news-feed
+version: 1
+title: Design a Social News Feed
+summary: >-
+  Design the home feed of a social app, where each person sees recent posts
+  from the accounts they follow, for hundreds of millions of users.
+difficulty: medium
+
+# Who wrote this scenario and who reviewed its correctness and originality
+# (REA-83). Handles, never emails. Not part of the session snapshot.
+authors: [developer-1]
+reviewed_by: [developer-2]
+
+# Coverage checklists for the structured interview (M02; format in
+# docs/development/modules/interview.md). Coverage decides only when a phase may
+# end: it is not a score, and many different designs are valid.
+phases:
+  problem_introduction:
+    checklist:
+      - id: restates-the-problem
+        label: Restates the problem in their own words (people post, followers see those posts in a feed)
+        required: true
+
+  requirements_clarification:
+    checklist:
+      - id: core-functions
+        label: Names the core functions, publishing a post and reading a feed of followed accounts
+        required: true
+      - id: feed-ordering
+        label: Decides how the feed is ordered, such as newest first or ranked
+        required: true
+      - id: scope-decisions
+        label: Decides which optional features are in or out of scope, such as media, likes, comments or ads
+        required: true
+      - id: freshness-and-latency
+        label: States how fresh the feed must be and how fast it must load
+        required: true
+
+  capacity_estimation:
+    checklist:
+      - id: post-rate
+        label: Estimates new posts per second from daily activity
+        required: true
+      - id: feed-read-rate
+        label: Estimates feed reads per second
+        required: true
+      - id: follower-distribution
+        label: Considers how many followers a typical account and a very popular account have
+        required: true
+      - id: storage-growth
+        label: Estimates how post storage grows over time
+        required: false
+
+  high_level_design:
+    checklist:
+      - id: publish-path
+        label: Describes the path that stores a new post
+        required: true
+      - id: feed-build-strategy
+        label: Chooses how a feed is built, precomputed when posts are written or assembled when it is read
+        required: true
+      - id: feed-read-path
+        label: Describes the path that serves a feed page to a reader
+        required: true
+      - id: data-stores
+        label: Chooses stores for posts, the follow graph and feeds that fit their access patterns
+        required: true
+      - id: pagination
+        label: Explains how a reader scrolls to older items
+        required: false
+
+  deep_dive:
+    checklist:
+      - id: celebrity-accounts
+        label: Handles accounts with millions of followers
+        required: true
+      - id: caching
+        label: Uses caching for feeds or posts and explains what is cached
+        required: true
+      - id: failure-handling
+        label: Explains what happens when a component or the background work falls behind
+        required: true
+      - id: inactive-users
+        label: Avoids wasted work for people who rarely open the app
+        required: false
+
+  tradeoffs_wrapup:
+    checklist:
+      - id: names-trade-offs
+        label: Names the main trade-offs of the chosen design
+        required: true
+      - id: push-versus-pull
+        label: Discusses building feeds on write against building them on read
+        required: true
+      - id: next-steps
+        label: Says what they would improve or do next with more time
+        required: false
+
+# Predefined constraints for Deep Dive (M05 D9; format in
+# docs/development/modules/interview.md §16). Original text written for this
+# project (REA-83).
+constraints:
+  - id: celebrity-post
+    title: A celebrity posts
+    candidate_text: >-
+      An account with 40 million followers publishes a post. Within the next
+      few minutes, about a quarter of those followers open the app and expect
+      to see it near the top of their feed.
+    interviewer_note: >-
+      Probes fan-out for very popular accounts: writing 40 million feed entries
+      is slow, so a hybrid that merges such posts at read time is common. Also
+      probes caching the post itself, since it is read millions of times.
+    related_checklist_ids: [celebrity-accounts, caching]
+
+  - id: fanout-backlog
+    title: The fan-out workers fall behind
+    candidate_text: >-
+      A bug slowed down the background workers that deliver new posts into
+      feeds. They are now about 30 minutes behind, and the backlog keeps
+      growing during the evening peak.
+    interviewer_note: >-
+      Probes failure handling for asynchronous work: queue backlog, scaling
+      workers, prioritising active users, and serving a fresh-enough feed by
+      falling back to read-time assembly for recent posts.
+    related_checklist_ids: [failure-handling, inactive-users]

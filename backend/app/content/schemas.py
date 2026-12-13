@@ -23,11 +23,18 @@ REA-21 (M06 D2, A3) gives ``rubric.yaml`` its report format: every criterion has
 a phase, an integer weight and five score anchors
 (``docs/development/modules/reports.md``). The M01 format stays as ``RubricV1``,
 only to read snapshots stored before that.
+
+REA-83 (M07 A6) makes ``scenario.yaml`` schema version 3: it records who wrote
+the scenario (``authors``) and who reviewed it (``reviewed_by``). These say
+where the content comes from; they never change an interview, so the loader
+keeps them out of ``ScenarioMeta`` and out of the session snapshot. Stored
+snapshots keep ``schema_version: 2`` in their meta and stay valid.
 """
 
 from typing import Annotated, Any, Literal, Self, get_args
 
 from pydantic import (
+    AfterValidator,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -54,7 +61,10 @@ def exact_int(value: Any) -> Any:
 
 
 # Schema versions are compared by value, so only a real int is accepted.
-SchemaVersion2 = Annotated[Literal[2], BeforeValidator(exact_int)]
+# ``ScenarioMeta`` is stored in every session snapshot: version 2 is what
+# snapshots made before REA-83 hold; content files are version 3.
+ScenarioSchemaVersion = Annotated[Literal[2, 3], BeforeValidator(exact_int)]
+ScenarioFileSchemaVersion = Annotated[Literal[3], BeforeValidator(exact_int)]
 
 # The phases that have turns, in order (M02 D1). The terminal ``completed``
 # phase has no turns, so content never configures it. T02's ``Phase`` enum is
@@ -186,9 +196,10 @@ class ScenarioConstraint(ContentModel):
 
 
 class ScenarioMeta(ContentModel):
-    """``scenario.yaml``. ``id`` must equal the folder name (checked by the loader)."""
+    """What a session snapshot keeps of ``scenario.yaml``: everything but the
+    authorship fields. ``id`` must equal the folder name (checked by the loader)."""
 
-    schema_version: SchemaVersion2
+    schema_version: ScenarioSchemaVersion
     id: Slug
     version: Annotated[int, Field(ge=1)]
     title: NonEmptyText
@@ -210,6 +221,47 @@ class ScenarioMeta(ContentModel):
         if unknown:
             raise ValueError(f"constraints: unknown checklist ids: {', '.join(unknown)}")
         return self
+
+
+def _unique_handles(handles: tuple[str, ...]) -> tuple[str, ...]:
+    _require_unique_ids(list(handles))
+    return handles
+
+
+# GitHub-style handles, never an email address or a full name: at least one,
+# each named once.
+AuthorHandles = Annotated[
+    tuple[
+        Annotated[str, StringConstraints(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=39)],
+        ...,
+    ],
+    Field(min_length=1, strict=False),
+    AfterValidator(_unique_handles),
+]
+
+
+class ScenarioAuthorship(ContentModel):
+    """Who wrote a scenario and who reviewed its correctness and originality
+    (REA-83). An agent may draft content; a human reviewer is named here."""
+
+    authors: AuthorHandles
+    reviewed_by: AuthorHandles
+
+
+class ScenarioFile(ScenarioMeta):
+    """``scenario.yaml`` as written on disk (schema version 3). The loader
+    splits it into ``ScenarioMeta`` and ``ScenarioAuthorship``."""
+
+    schema_version: ScenarioFileSchemaVersion
+    authors: AuthorHandles
+    reviewed_by: AuthorHandles
+
+    def split(self) -> tuple[ScenarioMeta, ScenarioAuthorship]:
+        meta = ScenarioMeta.model_validate(
+            {name: getattr(self, name) for name in ScenarioMeta.model_fields}
+        )
+        authorship = ScenarioAuthorship(authors=self.authors, reviewed_by=self.reviewed_by)
+        return meta, authorship
 
 
 MAX_SCORE = 4

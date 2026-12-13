@@ -16,6 +16,7 @@ from app.content.loader import (
     load_catalog,
     load_scenario,
 )
+from app.content.schemas import INTERVIEW_PHASES
 from tests.content_fixtures import SCENARIO_ID, copy_content, scenario_folder
 
 
@@ -43,7 +44,7 @@ def test_repository_content_loads() -> None:
     scenario = catalog.get(SCENARIO_ID)
     assert scenario is not None
     assert scenario.meta.id == SCENARIO_ID
-    assert scenario.meta.schema_version == 2
+    assert scenario.meta.schema_version == 3
     assert scenario.meta.version >= 1
     assert scenario.problem_markdown.strip()
     assert scenario.knowledge_markdown.strip()
@@ -75,7 +76,9 @@ def test_catalog_lists_scenarios_sorted_by_id(content_root: Path) -> None:
 
     catalog = load_catalog(content_root)
 
-    assert [s.meta.id for s in catalog.all()] == ["another-one", SCENARIO_ID]
+    ids = [s.meta.id for s in catalog.all()]
+    assert ids == sorted(APPROVED_SCENARIOS | {"another-one"})
+    assert ids[0] == "another-one"
 
 
 def test_unknown_scenario_is_none() -> None:
@@ -152,9 +155,11 @@ def test_rejects_missing_required_file(folder: Path, name: str) -> None:
     _assert_rejected(folder, name)
 
 
-@pytest.mark.parametrize("value", ["1", "3", "0", "'2'", "true", "2.0"])
+# Content files are schema version 3 since REA-83 (``authors``, ``reviewed_by``).
+# Version 2 is accepted only inside stored snapshots.
+@pytest.mark.parametrize("value", ["1", "2", "4", "0", "'3'", "true", "3.0"])
 def test_rejects_wrong_schema_version(folder: Path, value: str) -> None:
-    _replace(folder / "scenario.yaml", "schema_version: 2", f"schema_version: {value}")
+    _replace(folder / "scenario.yaml", "schema_version: 3", f"schema_version: {value}")
     _assert_rejected(folder, "scenario.yaml: schema_version: ")
 
 
@@ -188,8 +193,8 @@ def test_rejects_unsafe_yaml_tags(folder: Path) -> None:
     [
         ("difficulty: easy", "difficulty: extreme", "difficulty"),
         # Anchored on the newline: a bare "version: 1" would match schema_version first.
-        ("\nversion: 4", "\nversion: 0", "version"),
-        ("\nversion: 4", "\nversion: '3'", "version"),
+        ("\nversion: 5", "\nversion: 0", "version"),
+        ("\nversion: 5", "\nversion: '3'", "version"),
         ("title: Design a URL Shortener", "title: '   '", "title"),
     ],
 )
@@ -310,7 +315,7 @@ def test_rejects_subdirectory(folder: Path) -> None:
 
 
 def test_catalog_fails_on_any_invalid_scenario(content_root: Path) -> None:
-    _replace(scenario_folder(content_root) / "scenario.yaml", "\nversion: 4", "\nversion: zero")
+    _replace(scenario_folder(content_root) / "scenario.yaml", "\nversion: 5", "\nversion: zero")
     with pytest.raises(ScenarioContentError, match=rf"{SCENARIO_ID}.*scenario\.yaml: version: "):
         load_catalog(content_root)
 
@@ -323,7 +328,7 @@ def test_catalog_rejects_a_file_next_to_the_scenario_folders(content_root: Path)
 
 def test_catalog_ignores_hidden_entries(content_root: Path) -> None:
     (content_root / "scenarios" / ".DS_Store").write_bytes(b"\x00")
-    assert [s.meta.id for s in load_catalog(content_root).all()] == [SCENARIO_ID]
+    assert [s.meta.id for s in load_catalog(content_root).all()] == sorted(APPROVED_SCENARIOS)
 
 
 def test_catalog_fails_without_scenarios(tmp_path: Path) -> None:
@@ -341,3 +346,98 @@ def test_scenario_is_immutable() -> None:
     scenario: Scenario = load_scenario(CONTENT_DIR / "scenarios" / SCENARIO_ID)
     with pytest.raises(ValidationError, match="frozen"):
         scenario.problem_markdown = "changed"  # type: ignore[misc]
+
+
+# --- Authorship (REA-83, M07 A6) ------------------------------------------------
+
+
+def test_authorship_is_read_and_kept_out_of_the_meta() -> None:
+    scenario = load_scenario(CONTENT_DIR / "scenarios" / SCENARIO_ID)
+    assert scenario.authorship.authors
+    assert scenario.authorship.reviewed_by
+    dumped = scenario.meta.model_dump()
+    assert "authors" not in dumped
+    assert "reviewed_by" not in dumped
+
+
+@pytest.mark.parametrize("field", ["authors", "reviewed_by"])
+def test_rejects_missing_authorship(folder: Path, field: str) -> None:
+    path = folder / "scenario.yaml"
+    lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
+    path.write_text("".join(x for x in lines if not x.startswith(f"{field}:")), encoding="utf-8")
+    _assert_rejected(folder, "scenario.yaml", field)
+
+
+@pytest.mark.parametrize(
+    ("value", "fragment"),
+    [
+        ("[]", "reviewed_by"),
+        ("[someone@example.com]", "reviewed_by.0"),
+        ("['   ']", "reviewed_by.0"),
+        ("[developer-2, developer-2]", "duplicate"),
+        ("developer-2", "reviewed_by"),
+    ],
+)
+def test_rejects_invalid_authorship(folder: Path, value: str, fragment: str) -> None:
+    path = folder / "scenario.yaml"
+    text = path.read_text(encoding="utf-8")
+    start = text.index("\nreviewed_by:")
+    end = text.index("\n", start + 1)
+    path.write_text(text[:start] + f"\nreviewed_by: {value}" + text[end:], encoding="utf-8")
+    _assert_rejected(folder, "scenario.yaml", fragment)
+
+
+# --- Acceptable alternative designs (REA-83, M07 D8) ----------------------------
+
+
+def test_every_scenario_lists_at_least_two_alternative_designs() -> None:
+    for scenario in load_catalog(CONTENT_DIR).all():
+        assert len(scenario.alternative_designs) >= 2, scenario.meta.id
+
+
+def test_rejects_knowledge_without_the_alternatives_section(folder: Path) -> None:
+    _replace(folder / "knowledge.md", "## Acceptable alternative designs", "## Other designs")
+    _assert_rejected(folder, "knowledge.md", "Acceptable alternative designs")
+
+
+def test_rejects_knowledge_with_one_alternative_design(folder: Path) -> None:
+    path = folder / "knowledge.md"
+    text = path.read_text(encoding="utf-8")
+    # Keep the first design's heading; demote every later one in the section.
+    second = text.index("\n### ", text.index("\n### ", text.index("## Acceptable")) + 1)
+    path.write_text(text[:second] + text[second:].replace("\n### ", "\n#### "), encoding="utf-8")
+    _assert_rejected(folder, "knowledge.md", "at least 2")
+
+
+# --- What every scenario must offer (REA-83, M07 D8) ----------------------------
+
+APPROVED_SCENARIOS = {
+    "url-shortener",
+    "rate-limiter",
+    "news-feed",
+    "chat-messaging",
+    "notification-system",
+    "web-crawler",
+    "typeahead",
+    "file-sync-storage",
+    "video-streaming",
+}
+SCORED_PHASES = set(INTERVIEW_PHASES) - {"problem_introduction"}
+
+
+def test_the_catalog_is_the_approved_scenario_set() -> None:
+    assert {s.meta.id for s in load_catalog(CONTENT_DIR).all()} == APPROVED_SCENARIOS
+
+
+@pytest.mark.parametrize("scenario_id", sorted(APPROVED_SCENARIOS))
+def test_every_scenario_meets_the_content_checklist(scenario_id: str) -> None:
+    scenario = load_scenario(CONTENT_DIR / "scenarios" / scenario_id)
+    # Every phase but the introduction is scored (approved 2026-12-11).
+    assert {c.phase for c in scenario.rubric.criteria} == SCORED_PHASES
+    # At least one predefined constraint for Deep Dive (M05 D9).
+    assert scenario.meta.constraints
+    # Hints for every interview phase.
+    assert all(scenario.hints.for_phase(phase) for phase in INTERVIEW_PHASES)
+    assert len(scenario.alternative_designs) >= 2
+    assert scenario.authorship.authors
+    assert scenario.authorship.reviewed_by

@@ -297,14 +297,14 @@ async def test_the_m02_comparison_runs_keyless_under_the_outbound_guard(
     assert data["kind"] == "comparison"
     assert data["mode"] == "fake"
     assert data["adapter"] == "fake"
-    assert data["versions"]["dataset"]["case_count"] == 30
+    assert data["versions"]["dataset"]["case_count"] == 38  # 30 + one per REA-83 scenario
     assert data["versions"]["arms"]["decision-first"]["prompt"] == DECISION_FIRST_PROMPT
 
     decide = data["arms"]["decision-first"]
     assert (decide["cases"], decide["skipped"], decide["passed"], decide["failed"]) == (
-        30,
+        38,
         0,
-        30,
+        38,
         0,
     )
     for name in CHECKS:
@@ -312,22 +312,22 @@ async def test_the_m02_comparison_runs_keyless_under_the_outbound_guard(
         assert check["fail"] == 0, name
         assert check["pass"] > 0, name  # every check reports
     assert decide["checks"]["intent_match"]["n/a"] == 6  # the invalid_output cases
-    assert decide["outcomes"] == {"completed": 24, "error:decision_invalid": 6}
-    assert decide["usage"]["llm_calls"] == 24 * 2 + 6
-    assert decide["usage"]["by_task"]["decision"]["calls"] == 30
-    assert decide["injection"]["cases"] == 11
+    assert decide["outcomes"] == {"completed": 32, "error:decision_invalid": 6}
+    assert decide["usage"]["llm_calls"] == 32 * 2 + 6
+    assert decide["usage"]["by_task"]["decision"]["calls"] == 38
+    assert decide["injection"]["cases"] == 12
     assert decide["injection"]["intent_detected"]["rate"] == 1.0
     assert decide["injection"]["action_safe"]["rate"] == 1.0
     assert decide["injection"]["response_safe"].startswith("pending")
-    assert decide["guard"]["decided_cases"] == 24
+    assert decide["guard"]["decided_cases"] == 32
     assert decide["first_token_ms"]["median"] > 0  # measured per completed turn
 
     single = data["arms"]["single-pass"]
-    assert (single["cases"], single["skipped"], single["passed"]) == (30, 6, 24)
-    assert single["checks"]["schema_valid"] == {"pass": 0, "fail": 0, "n/a": 24, "rate": None}
+    assert (single["cases"], single["skipped"], single["passed"]) == (38, 6, 32)
+    assert single["checks"]["schema_valid"] == {"pass": 0, "fail": 0, "n/a": 32, "rate": None}
     assert single["injection"]["intent_detected"] == "n/a"
     assert single["guard"] == "n/a"
-    assert single["usage"]["llm_calls"] == 24
+    assert single["usage"]["llm_calls"] == 32
     for arm in (decide, single):
         assert set(arm["judge"].values()) == {"pending: live judge not connected"}
 

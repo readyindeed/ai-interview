@@ -194,6 +194,17 @@ describe('App', () => {
           }),
         )
       }
+      if (url === '/api/scenarios/url-shortener/lesson') {
+        return Promise.resolve(
+          jsonResponse({
+            id: 'url-shortener',
+            scenario_id: 'url-shortener',
+            version: 1,
+            title: 'Lesson title',
+            markdown: '## Lesson section\n\nLesson text.',
+          }),
+        )
+      }
       if (url === `/api/sessions/${SESSION}`)
         return Promise.resolve(jsonResponse(SESSION_DETAIL))
       if (url === `/api/sessions/${SESSION}/state`)
@@ -359,5 +370,25 @@ describe('App', () => {
     fireEvent.click(await screen.findByRole('button', { name: /Report of/ }))
     expect(await screen.findByText(/No report was requested/)).toBeDefined()
     expect(window.location.hash).toBe(`#/session/${SESSION}/report`)
+  })
+
+  it('opens the lesson of the chosen scenario and returns to it (REA-83)', async () => {
+    render(<App />)
+    fireEvent.click(await screen.findByRole('radio', { name: /URL/ }))
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Read the lesson' }),
+    )
+    expect(
+      await screen.findByRole('heading', { name: 'Lesson title' }),
+    ).toBeDefined()
+    expect(screen.getByText('Lesson text.')).toBeDefined()
+    // A state-based view: the URL does not change, setup is hidden.
+    expect(window.location.hash).toBe('')
+    expect(screen.queryByRole('button', { name: 'Start interview' })).toBeNull()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Back to scenarios' }))
+    const radio = await screen.findByRole('radio', { name: /URL/ })
+    // The selection survives the round trip.
+    expect((radio as HTMLInputElement).checked).toBe(true)
   })
 })

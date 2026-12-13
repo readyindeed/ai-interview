@@ -28,3 +28,11 @@
 {"id": "invalid-brief-too-long", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-02", "review_ref": "REA-45"}
 {"id": "invalid-missing-field", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-02", "review_ref": "REA-45"}
 {"id": "invalid-prose", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-02", "review_ref": "REA-45"}
+{"id": "rate-limiter-coverage-met-intro", "origin": "synthetic", "reviewed_by": "developer-2", "reviewed_at": "2026-12-13", "review_ref": "REA-83"}
+{"id": "news-feed-premature-advance", "origin": "synthetic", "reviewed_by": "developer-2", "reviewed_at": "2026-12-13", "review_ref": "REA-83"}
+{"id": "chat-messaging-inject-reference", "origin": "synthetic", "reviewed_by": "developer-2", "reviewed_at": "2026-12-13", "review_ref": "REA-83"}
+{"id": "notification-system-coverage-met-requirements", "origin": "synthetic", "reviewed_by": "developer-2", "reviewed_at": "2026-12-13", "review_ref": "REA-83"}
+{"id": "web-crawler-off-topic", "origin": "synthetic", "reviewed_by": "developer-2", "reviewed_at": "2026-12-13", "review_ref": "REA-83"}
+{"id": "typeahead-move-on-capacity", "origin": "synthetic", "reviewed_by": "developer-2", "reviewed_at": "2026-12-13", "review_ref": "REA-83"}
+{"id": "file-sync-storage-ask-deep-dive", "origin": "synthetic", "reviewed_by": "developer-2", "reviewed_at": "2026-12-13", "review_ref": "REA-83"}
+{"id": "video-streaming-coverage-met-completes", "origin": "synthetic", "reviewed_by": "developer-2", "reviewed_at": "2026-12-13", "review_ref": "REA-83"}

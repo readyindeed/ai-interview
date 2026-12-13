@@ -276,6 +276,35 @@ The rubric has a new format ([`reports.md`](reports.md) §2), so the snapshot is
 `snapshot_schema_version: 4` and `url-shortener` is version 4. Version 2 and 3 snapshots keep the M01
 rubric and their sessions keep taking turns, but they cannot get a report (M06 A2).
 
+### `scenario.yaml` schema version 3: authorship (REA-83)
+
+`scenario.yaml` is now `schema_version: 3` (M07 A6, approved 2026-12-13). It gains two required
+lists of handles (lowercase slugs, never emails or full names): `authors`, who wrote the scenario, and
+`reviewed_by`, who reviewed its correctness and originality. Version 2 files are refused at startup.
+
+The two fields never change an interview, so the loader splits them off into
+`Scenario.authorship`: `ScenarioMeta` and the session snapshot do not carry them. The snapshot stays
+`snapshot_schema_version: 4`. Its `scenario.schema_version` is 3 for new sessions and 2 for sessions
+stored before REA-83; both validate, and no stored snapshot is rewritten.
+
+`knowledge.md` must have a `## Acceptable alternative designs` section with at least two `###`
+sub-headings, one per design (M07 D8). The loader checks it at startup. `url-shortener` is version 5.
+
+### The V1 scenario set and lessons (REA-83)
+
+V1 has nine scenarios (M07 D8, signed off 2026-12-13): `url-shortener`, `rate-limiter`, `news-feed`,
+`chat-messaging`, `notification-system`, `web-crawler`, `typeahead`, `file-sync-storage` and
+`video-streaming`. Each has a checklist for every phase, hints for every phase, at least one Deep Dive
+constraint, an anchored rubric that scores every phase but the introduction, and at least two
+alternative designs. A keyless unit test checks all of this for every scenario.
+
+Each scenario has exactly one static lesson, `content/lessons/<id>.md`: YAML front matter
+(`schema_version: 1`, `id` equal to the file name, `scenario_id`, `version`, `title`) between two
+`---` lines, then Markdown. Lessons are read-only pages for the candidate
+(`GET /api/scenarios/{id}/lesson`, rendered with `SafeMarkdown`). They never enter AI context and
+are not snapshotted; a lesson may not contain a reference-design canary. An invalid or missing lesson
+fails startup with `content_load_failed`, as a scenario does.
+
 ## 6. Coverage and domain state
 
 `interview_sessions.domain_state` (JSONB, `state.v1`, D6):

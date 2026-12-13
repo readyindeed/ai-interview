@@ -1,0 +1,34 @@
+# Hints the interviewer may give, at most 2 per phase (M02 D4). Each hint is
+# given only in its `phase`, in file order, and its text is used as written.
+# Original text written for this project (REA-83).
+hints:
+  - id: restate-the-problem
+    phase: problem_introduction
+    text: In one or two sentences, who asks this service for what, and what does it do?
+  - id: urgent-or-bulk
+    phase: requirements_clarification
+    text: Are all notifications equally urgent? Compare a login code with a weekly summary.
+  - id: user-choice
+    phase: requirements_clarification
+    text: What if a user does not want emails, or only wants some kinds of notifications?
+  - id: campaign-peak
+    phase: capacity_estimation
+    text: What does a campaign to most of your users do to the sending rate?
+  - id: per-channel
+    phase: capacity_estimation
+    text: How does the volume split across push, email and text messages, and does any channel cost much more?
+  - id: caller-waits
+    phase: high_level_design
+    text: Should the team that asks for a notification wait until it is delivered?
+  - id: outside-services
+    phase: high_level_design
+    text: Who actually delivers an email or a text message, and how does your system talk to them?
+  - id: provider-errors
+    phase: deep_dive
+    text: The email provider returns an error. When do you retry, and how do you avoid sending twice?
+  - id: login-code-waits
+    phase: deep_dive
+    text: A big campaign is sending. What happens to a login code requested right now?
+  - id: promises
+    phase: tradeoffs_wrapup
+    text: Which delivery promise did you make, and what would a stronger one cost?

@@ -85,14 +85,24 @@ describe('ScenarioPicker', () => {
     })
     const onSelect = vi.fn()
     const { rerender } = render(
-      <ScenarioPicker selectedId={null} onSelect={onSelect} />,
+      <ScenarioPicker
+        selectedId={null}
+        onSelect={onSelect}
+        onOpenLesson={vi.fn()}
+      />,
     )
     fireEvent.click(
       await screen.findByRole('radio', { name: /Design a URL Shortener/ }),
     )
     expect(onSelect).toHaveBeenCalledWith('url-shortener')
 
-    rerender(<ScenarioPicker selectedId="url-shortener" onSelect={onSelect} />)
+    rerender(
+      <ScenarioPicker
+        selectedId="url-shortener"
+        onSelect={onSelect}
+        onOpenLesson={vi.fn()}
+      />,
+    )
     const problem = await screen.findByLabelText('Problem')
     // Shown as text: the markup is not rendered as HTML.
     expect(problem.textContent).toContain('<b>Design</b> it.')
@@ -120,19 +130,79 @@ describe('ScenarioPicker', () => {
     })
     const onSelect = vi.fn()
     const { rerender } = render(
-      <ScenarioPicker selectedId="url-shortener" onSelect={onSelect} />,
+      <ScenarioPicker
+        selectedId="url-shortener"
+        onSelect={onSelect}
+        onOpenLesson={vi.fn()}
+      />,
     )
     expect((await screen.findByRole('alert')).textContent).toBe(
       'The scenario could not be loaded.',
     )
 
     // Selecting again loads the problem; the old alert must go away.
-    rerender(<ScenarioPicker selectedId={null} onSelect={onSelect} />)
-    rerender(<ScenarioPicker selectedId="url-shortener" onSelect={onSelect} />)
+    rerender(
+      <ScenarioPicker
+        selectedId={null}
+        onSelect={onSelect}
+        onOpenLesson={vi.fn()}
+      />,
+    )
+    rerender(
+      <ScenarioPicker
+        selectedId="url-shortener"
+        onSelect={onSelect}
+        onOpenLesson={vi.fn()}
+      />,
+    )
     expect((await screen.findByLabelText('Problem')).textContent).toBe(
       'Design it.',
     )
     expect(screen.queryByRole('alert')).toBeNull()
+  })
+})
+
+describe('ScenarioPicker lesson link', () => {
+  it('offers the lesson of the selected scenario only', async () => {
+    fetchMock.mockImplementation((input) => {
+      if (input === '/api/scenarios') {
+        return Promise.resolve(
+          jsonResponse([
+            { id: 'url-shortener', title: 'Short', version: 5, summary: 'S.' },
+          ]),
+        )
+      }
+      return Promise.resolve(
+        jsonResponse({
+          id: 'url-shortener',
+          title: 'Short',
+          version: 5,
+          problem_markdown: 'Design it.',
+        }),
+      )
+    })
+    const onOpenLesson = vi.fn()
+    const { rerender } = render(
+      <ScenarioPicker
+        selectedId={null}
+        onSelect={vi.fn()}
+        onOpenLesson={onOpenLesson}
+      />,
+    )
+    await screen.findByRole('radio', { name: /Short/ })
+    expect(screen.queryByRole('button', { name: 'Read the lesson' })).toBeNull()
+
+    rerender(
+      <ScenarioPicker
+        selectedId="url-shortener"
+        onSelect={vi.fn()}
+        onOpenLesson={onOpenLesson}
+      />,
+    )
+    fireEvent.click(
+      await screen.findByRole('button', { name: 'Read the lesson' }),
+    )
+    expect(onOpenLesson).toHaveBeenCalledWith('url-shortener')
   })
 })
 

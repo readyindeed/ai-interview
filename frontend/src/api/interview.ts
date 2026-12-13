@@ -23,6 +23,15 @@ export interface ScenarioDetail {
   problem_markdown: string
 }
 
+/** A scenario's static lesson (REA-83): read-only Markdown, never AI context. */
+export interface LessonDetail {
+  id: string
+  scenario_id: string
+  version: number
+  title: string
+  markdown: string
+}
+
 /**
  * M07 D4 (REA-77): `verified` only after a smoke run; `unverified` when some
  * source says the model can do it; `unknown` without data; `known_incompatible`
@@ -200,6 +209,11 @@ export async function getScenarios(): Promise<ScenarioSummary[]> {
 export async function getScenario(id: string): Promise<ScenarioDetail> {
   const path = `/api/scenarios/${encodeURIComponent(id)}`
   return object(path, await fetchJson(path)) as unknown as ScenarioDetail
+}
+
+export async function getLesson(scenarioId: string): Promise<LessonDetail> {
+  const path = `/api/scenarios/${encodeURIComponent(scenarioId)}/lesson`
+  return object(path, await fetchJson(path)) as unknown as LessonDetail
 }
 
 export async function getProviders(): Promise<ProviderStatus[]> {

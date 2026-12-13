@@ -1,0 +1,205 @@
+# Report rubric (M06 D2; format in docs/development/modules/reports.md).
+# Used only in reports, never during the interview. Bump `rubric_version` when a
+# change alters how an interview would be scored.
+# Anchor keys are quoted on purpose: unquoted, YAML reads integers.
+# problem_introduction has no criterion, so that phase gets no score.
+# Original text written for this project (REA-83).
+schema_version: 1
+rubric_version: 1
+scenario_id: news-feed
+scale: {min: 0, max: 4}
+criteria:
+  - id: requirements
+    phase: requirements_clarification
+    kind: performance
+    title: Requirements and scope
+    description: >-
+      Clarifies the core functions, the feed ordering, the optional features
+      and the freshness and latency needs.
+    weight: 2
+    anchors:
+      "0": >-
+        Works from requirements that contradict the problem, or leaves out
+        publishing posts or reading a feed.
+      "1": >-
+        Repeats the prompt with little added. Ordering, scope and freshness
+        stay undecided.
+      "2": >-
+        Names the core functions and some needs, but leaves the ordering or the
+        freshness undecided.
+      "3": >-
+        Names the core functions, decides the ordering and the scope, and states
+        freshness and latency needs.
+      "4": >-
+        As 3, and explains how these choices shape the design, for example that
+        a delay of a minute allows asynchronous fan-out.
+    evidence_hints:
+      - Questions to the interviewer, or assumptions said out loud
+      - Features explicitly put in or out of scope
+      - Statements about ordering, freshness or load time
+    alternatives_note: >-
+      Any reasonable scope is valid. A ranked feed and a newest-first feed are
+      both fine. Leaving out media, comments or ads is a decision, not a gap.
+
+  - id: capacity
+    phase: capacity_estimation
+    kind: performance
+    title: Capacity estimation
+    description: >-
+      Estimates post and feed read rates and the fan-out volume, considers the
+      uneven follower distribution and uses the numbers in the design.
+    weight: 2
+    anchors:
+      "0": >-
+        The estimates are wrong by orders of magnitude, or the method makes no
+        sense, and the design would be misled by them.
+      "1": >-
+        Gives numbers without a method, or only one estimate with errors that
+        go unnoticed.
+      "2": >-
+        Estimates post and read rates with a workable method, but ignores the
+        follower distribution or the fan-out volume.
+      "3": >-
+        Estimates post rate, read rate and fan-out volume with a consistent
+        method, and notes that a few accounts have huge follower counts.
+      "4": >-
+        As 3, and draws conclusions from the numbers, for example that pushing
+        every post to every follower is too costly for popular accounts.
+    evidence_hints:
+      - Posts and feed reads per second derived from daily users
+      - Average followers multiplied by posts, giving feed insertions
+      - A remark on very popular accounts
+    alternatives_note: >-
+      Judge the method, not the exact figures. Different user counts and
+      activity levels are fine when they are used consistently.
+
+  - id: feed-construction
+    phase: high_level_design
+    kind: performance
+    title: Feed construction
+    description: >-
+      Chooses when feeds are built (on write, on read or a mix) and explains the
+      cost of that choice for writers and readers.
+    weight: 2
+    anchors:
+      "0": >-
+        The chosen approach cannot produce a correct feed, for example posts
+        from unfollowed accounts or missing posts from followed ones.
+      "1": >-
+        Names push or pull only, with no word on its cost.
+      "2": >-
+        Explains a workable approach, but misses its main cost, such as slow
+        writes for popular accounts or slow reads for heavy followers.
+      "3": >-
+        Explains the approach and its main cost, and why that cost is acceptable
+        for the stated numbers.
+      "4": >-
+        As 3, and compares it with the other approach or combines them, tied to
+        the follower distribution.
+    evidence_hints:
+      - When feed entries are written, and by which component
+      - The cost of publishing for an account with many followers
+      - The cost of reading for someone who follows many accounts
+    alternatives_note: >-
+      Push, pull and hybrid designs are all valid when their costs are
+      explained against the stated scale.
+
+  - id: architecture
+    phase: high_level_design
+    kind: performance
+    title: High-level architecture
+    description: >-
+      Describes the publish and feed read paths through named components, with
+      stores for posts, the follow graph and feeds that fit their access
+      patterns.
+    weight: 3
+    anchors:
+      "0": >-
+        The design does not work. A post cannot be published or a feed cannot
+        be read as described.
+      "1": >-
+        Lists components without saying how a request moves through them, or
+        describes only one of the two paths loosely.
+      "2": >-
+        Both paths are there, but one has a gap, or the stores are named without
+        a reason.
+      "3": >-
+        Describes a working publish path and feed read path, and chooses stores
+        that fit posts, the follow graph and feeds.
+      "4": >-
+        As 3, and justifies the structure by the requirements, for example
+        keeping fan-out off the publish request so posting stays fast.
+    evidence_hints:
+      - The components and connections on the canvas
+      - A step-by-step publish request and feed request
+      - How pagination continues to older posts
+    alternatives_note: >-
+      Relational, wide-column and key-value stores can all fit. One service or
+      several are both fine. The canvas, the conversation or both may show the
+      design.
+
+  - id: scaling
+    phase: deep_dive
+    kind: performance
+    title: Scaling and reliability
+    description: >-
+      Handles very popular accounts, caches feeds or posts, and explains what
+      happens when a component or the background work fails or falls behind.
+    weight: 3
+    anchors:
+      "0": >-
+        The measures would make things worse, for example retrying a failed
+        fan-out without limit until the queue collapses.
+      "1": >-
+        Names techniques such as "add a cache" or "use a queue" without saying
+        how they apply here.
+      "2": >-
+        Handles one or two of popular accounts, caching and failures properly;
+        the others are missing or thin.
+      "3": >-
+        Explains how popular accounts are handled, what is cached, and what
+        readers see when a component fails or falls behind.
+      "4": >-
+        As 3, and handles a harder case with its trade-off, such as avoiding
+        work for inactive users or recovering from a large backlog.
+    evidence_hints:
+      - The path for an account with millions of followers
+      - What is cached, where, and how entries expire
+      - The answer to a new constraint the interviewer introduced
+    alternatives_note: >-
+      A hybrid fan-out, read-time merging with caches, or limits on fan-out are
+      all valid. Managed queues and stores are fine if their behaviour is
+      understood.
+
+  - id: trade-offs
+    phase: tradeoffs_wrapup
+    kind: performance
+    title: Trade-offs
+    description: >-
+      Names the trade-offs of the chosen design, such as fan-out on write
+      against fan-out on read, and justifies the choices.
+    weight: 2
+    anchors:
+      "0": >-
+        The reasoning is wrong, for example claiming a benefit the choice does
+        not have.
+      "1": >-
+        Says that trade-offs exist, or calls a choice better, without naming
+        what it costs.
+      "2": >-
+        Names one real trade-off with both sides, but does not connect it to
+        the requirements.
+      "3": >-
+        Names the main trade-offs of the design with both sides, and justifies
+        the choices by the stated requirements.
+      "4": >-
+        As 3, and says when the choice would change, or names the weakest point
+        of the design and what to do about it next.
+    evidence_hints:
+      - A choice compared with an alternative, with a cost on each side
+      - A reason that refers back to a stated requirement
+      - Limits of the design, or next steps, named by the candidate
+    alternatives_note: >-
+      Any trade-off that really applies to the candidate's own design counts,
+      not only the ones named here. Trade-offs discussed in an earlier phase
+      count too.

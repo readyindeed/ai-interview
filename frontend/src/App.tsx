@@ -9,6 +9,7 @@ import CanvasPanel from './canvas/CanvasPanel'
 import { useCanvasAutosave } from './canvas/useCanvasAutosave'
 import ChatView from './components/ChatView'
 import DebugTracingSettings from './components/DebugTracingSettings'
+import LessonView from './components/LessonView'
 import ProviderSettings from './components/ProviderSettings'
 import ReportHistory from './reports/ReportHistory'
 import ReportPage from './reports/ReportPage'
@@ -17,10 +18,12 @@ import ServiceStatus from './components/ServiceStatus'
 import StartSession from './components/StartSession'
 
 // No router (M00 D4): the current view is plain React state. "setup" picks the
-// scenario and provider; "chat" runs one session; "report" shows its report
+// scenario and provider; "lesson" shows a scenario's read-only lesson (REA-83,
+// not kept in the URL); "chat" runs one session; "report" shows its report
 // (M06 A12).
 type View =
   | { kind: 'setup' }
+  | { kind: 'lesson'; scenarioId: string }
   | { kind: 'chat'; sessionId: string }
   | { kind: 'report'; sessionId: string }
 
@@ -130,7 +133,13 @@ export default function App() {
 
       {view.kind === 'setup' ? (
         <div className="setup">
-          <ScenarioPicker selectedId={scenarioId} onSelect={setScenarioId} />
+          <ScenarioPicker
+            selectedId={scenarioId}
+            onSelect={setScenarioId}
+            onOpenLesson={(id) => {
+              setView({ kind: 'lesson', scenarioId: id })
+            }}
+          />
           {settings}
           <StartSession
             scenarioId={scenarioId}
@@ -143,6 +152,14 @@ export default function App() {
               key, and debug tracing is chosen before an interview (REA-50). */}
           <DebugTracingSettings />
         </div>
+      ) : view.kind === 'lesson' ? (
+        <LessonView
+          key={view.scenarioId}
+          scenarioId={view.scenarioId}
+          onBack={() => {
+            setView({ kind: 'setup' })
+          }}
+        />
       ) : view.kind === 'report' ? (
         <>
           {newInterview}{' '}
