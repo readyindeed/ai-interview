@@ -50,8 +50,13 @@ done
 sub="$1"; shift
 case "$sub" in
   config)
-    echo '{"services": {"app": {"ports": [{"host_ip": "127.0.0.1", "target": 8000}]},'
-    echo '              "db": {}, "migrate": {}}}' ;;
+    # The published port follows the env file, as in Compose: 8000 when it sets none.
+    published="$(sed -n 's/^APP_HOST_PORT=//p' "$FAKE_DIR/smoke.env")"
+    host_ip="${FAKE_HOST_IP:-127.0.0.1}"
+    echo "{\"services\": {\"app\": {\"ports\": [{\"host_ip\": \"$host_ip\","
+    echo "  \"target\": 8000, \"published\": \"${FAKE_PUBLISHED:-${published:-8000}}\","
+    echo "  \"protocol\": \"tcp\", \"mode\": \"ingress\"}]},"
+    echo "  \"db\": {${FAKE_DB:-}}, \"migrate\": {}}}" ;;
   ps) echo fake-db-container ;;
   exec)
     sql="${*: -1}"
@@ -126,7 +131,7 @@ def _providers(*, key_required: bool) -> str:
     )
 
 
-def run_smoke(tmp_path: Path, providers: str) -> subprocess.CompletedProcess[str]:
+def run_smoke(tmp_path: Path, providers: str, **fake_env: str) -> subprocess.CompletedProcess[str]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
     for name, text in (("docker", FAKE_DOCKER), ("curl", FAKE_CURL)):
@@ -139,6 +144,7 @@ def run_smoke(tmp_path: Path, providers: str) -> subprocess.CompletedProcess[str
         "FAKE_BIN": str(bin_dir),
         "FAKE_DIR": tmp_path.as_posix(),
         "FAKE_PROVIDERS": providers,
+        **fake_env,
     }
     env.pop("SMOKE_PORT", None)
     # Git for Windows' bash.exe puts /mingw64/bin (which has a real curl) in
@@ -163,7 +169,7 @@ def test_smoke_passes_in_fake_mode_and_no_shell_llm_setting_reaches_compose(
 ) -> None:
     result = run_smoke(tmp_path, _providers(key_required=False))
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "5/8 the app runs the fake adapter" in result.stdout
+    assert "6/9 the app runs the fake adapter" in result.stdout
 
     # Every compose call ran without the shell's LLM settings...
     names = set((tmp_path / "compose_env_names").read_text(encoding="utf-8").split())
@@ -178,10 +184,45 @@ def test_smoke_fails_when_a_provider_requires_a_key(tmp_path: Path) -> None:
     result = run_smoke(tmp_path, _providers(key_required=True))
     assert result.returncode != 0
     assert "the smoke app is not in fake mode" in result.stderr
-    assert "6/8" not in result.stdout
+    assert "7/9" not in result.stdout
 
 
 def test_smoke_fails_when_no_provider_is_listed(tmp_path: Path) -> None:
     result = run_smoke(tmp_path, "[]")
     assert result.returncode != 0
     assert "the smoke app is not in fake mode" in result.stderr
+
+
+# --- Effective Compose config (M07 D11, REA-99) -------------------------------------
+
+
+def test_smoke_checks_the_default_port_and_its_own(tmp_path: Path) -> None:
+    """Step 1 reads `docker compose config` twice: with the install's defaults (no
+    APP_HOST_PORT) the app is published exactly as 127.0.0.1:8000:8000, and the smoke
+    project's own config publishes only its port, on loopback."""
+    result = run_smoke(tmp_path, _providers(key_required=False))
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "1/9 effective config of a default install" in result.stdout
+    assert "2/9 effective config of the smoke project" in result.stdout
+    assert "default install publishes 127.0.0.1:8000:8000" in result.stdout
+
+
+@pytest.mark.parametrize(
+    ("fake", "message"),
+    [
+        pytest.param({"FAKE_HOST_IP": "0.0.0.0"}, "not bound to loopback", id="all-interfaces"),  # noqa: S104
+        pytest.param({"FAKE_PUBLISHED": "9999"}, "published on 9999", id="wrong-port"),
+        pytest.param(
+            {"FAKE_DB": '"ports": [{"target": 5432, "published": "5432"}]'},
+            "db publishes ports",
+            id="db-published",
+        ),
+    ],
+)
+def test_smoke_fails_on_a_wrong_published_port(
+    tmp_path: Path, fake: dict[str, str], message: str
+) -> None:
+    result = run_smoke(tmp_path, _providers(key_required=False), **fake)
+    assert result.returncode != 0
+    assert message in result.stderr
+    assert "3/9" not in result.stdout

@@ -16,6 +16,7 @@ A license outside the D11 allowlist must have an entry in
 
 import json
 import re
+import sys
 import tomllib
 from importlib.metadata import metadata
 from pathlib import Path
@@ -50,12 +51,24 @@ REQUIRED = {
     )
 } | {
     ("PyPI", name)
-    for name in ("psycopg", "psycopg-binary", "psycopg-pool", "langgraph-checkpoint-postgres")
+    for name in (
+        "psycopg",
+        "psycopg-binary",
+        "psycopg-pool",
+        "langgraph-checkpoint-postgres",
+        # REA-99: the audit's exception and the package M06 A27 left out.
+        "regex",
+        "tzdata",
+    )
 }
+
+# Locked for one platform only (a uv.lock marker): elsewhere it is not installed, so
+# only the locked version is checked. Its license was read from PyPI's metadata.
+PLATFORM_ONLY = {"tzdata": "win32"}
 
 _ROW = re.compile(
     r"^\|\s*`(?P<name>[^`]+)`\s*\|\s*(?P<eco>npm|PyPI)\s*\|\s*(?P<version>[^|\s]+)\s*\|"
-    r"\s*(?P<license>[^|\s]+)\s*\|"
+    r"\s*(?P<license>[^|]*[^|\s])\s*\|"
 )
 
 
@@ -103,9 +116,12 @@ def test_an_npm_row_matches_the_lock(row: dict[str, str]) -> None:
 @pytest.mark.parametrize("row", listed("PyPI"), ids=lambda r: r["name"])
 def test_a_python_row_matches_the_lock_and_the_installed_metadata(row: dict[str, str]) -> None:
     assert row["version"] == uv_versions().get(row["name"]), "version differs from uv.lock"
+    platform = PLATFORM_ONLY.get(row["name"])
+    if platform is not None and sys.platform != platform:
+        return  # not installed here; the version check above still holds
     installed = metadata(row["name"])
     assert installed["Version"] == row["version"]
-    assert installed["License-Expression"] == row["license"]
+    assert (installed["License-Expression"] or installed["License"]) == row["license"]
 
 
 def test_every_license_outside_the_allowlist_has_an_exception() -> None:

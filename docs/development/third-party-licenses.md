@@ -1,11 +1,13 @@
 # Third-party licenses
 
-The licenses of the third-party packages the app ships, with their locked versions. This file grows with
-each package that needs a note. The full audit of every dependency is M07-T08 (REA-99); until then, the
-list holds the packages that milestone reviews asked to record:
+The licenses of the third-party packages the app ships, with their locked versions. The table rows
+are the packages that need a note:
 
 * the canvas packages M04 added (REA-96, deferred to the end of M06);
-* the report checkpointer packages M06 added (REA-64; M06 Technical Decisions A17).
+* the report checkpointer packages M06 added (REA-64; M06 Technical Decisions A17);
+* the license exception and the platform-only package the M07 audit found (REA-99).
+
+Every other runtime dependency was checked by the audit below and is on the allowlist.
 
 A license outside the allowlist (M07 Technical Decisions D11: MIT, BSD-2-Clause, BSD-3-Clause, Apache-2.0,
 ISC, PSF-2.0, MPL-2.0) has an entry with its reason in [license-exceptions.md](license-exceptions.md).
@@ -53,3 +55,20 @@ the test re-reads; each distribution also ships its license text in `*.dist-info
 | `psycopg` | PyPI | 3.3.9 | LGPL-3.0-only | metadata, LICENSE.txt | **Exception**, see [license-exceptions.md](license-exceptions.md) |
 | `psycopg-binary` | PyPI | 3.3.9 | LGPL-3.0-only | metadata, LICENSE.txt | **Exception**, same entry. The wheel bundles native libraries |
 | `psycopg-pool` | PyPI | 3.3.3 | LGPL-3.0-only | metadata, LICENSE.txt | **Exception**, same entry |
+| `regex` | PyPI | 2026.11.19 | Apache-2.0 AND CNRI-Python | metadata, LICENSE.txt | **Exception**, see [license-exceptions.md](license-exceptions.md#2-regex-apache-20-and-cnri-python). Through `tiktoken` (LiteLLM) |
+| `tzdata` | PyPI | 2026.6 | Apache-2.0 | PyPI metadata (`License`) | Windows only (`sys_platform == 'win32'` in `uv.lock`); the test checks the installed metadata on Windows |
+
+## Audit (M07-T08, REA-99, 2026-12-13)
+
+Run with temporary tools, none of them a project dependency (M07 Technical Decisions D11). The gate is
+the runtime dependency tree; dev tools are not shipped.
+
+| Check | Command | Result |
+|---|---|---|
+| Python advisories | `uv export --no-hashes --format requirements.txt --no-emit-project`, then `uvx pip-audit -r <file> --disable-pip --no-deps` | Before: `filelock` 4.2.12 (30 advisories, fixed in 4.3.0) and `orjson` 3.13.0 (4, no fix). After the update to `filelock` 4.3.3: `orjson` only, accepted in M06 A19 (3.13.0 is still the latest release) |
+| Python licenses | `uvx pip-licenses --python .venv/bin/python --from=mixed` | Outside the allowlist: `psycopg`, `psycopg-binary`, `psycopg-pool` (LGPL-3.0-only) and `regex` (Apache-2.0 AND CNRI-Python), both exceptions. Every other entry is an allowlisted license, written as a classifier name (for example "BSD License"), an `AND`/`OR` of allowlisted licenses, or the MIT text itself. `--python` matters: without it, `uvx` lists its own environment |
+| npm advisories | `npm audit --omit=dev --audit-level=high` (in `frontend/`) | 0. A full `npm audit` lists one low finding in the dev-only `minimatch` |
+| npm licenses | `npx license-checker-rseidelsohn@5.0.1 --production --excludePrivatePackages --onlyAllow "MIT;BSD-2-Clause;BSD-3-Clause;Apache-2.0;ISC;PSF-2.0;MPL-2.0"` | Pass: MIT 118, ISC 9, BSD-3-Clause 1. `--excludePrivatePackages` skips the app's own unpublished package (`UNLICENSED`). Version 5.0.1 is from 2026-05; a 6.0.0 release candidate followed in 2026-07, so the tool is maintained |
+
+`pip-audit` and `npm audit` see packages only: the native libraries bundled inside `psycopg-binary` (see
+[license-exceptions.md](license-exceptions.md)) are outside both.

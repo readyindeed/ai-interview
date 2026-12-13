@@ -1,6 +1,7 @@
 import { fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import LessonView from './LessonView'
+import { expectInert, HOSTILE_MARKDOWN } from '../test/hostileContent'
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -31,6 +32,15 @@ afterEach(() => {
 })
 
 describe('LessonView', () => {
+  it('keeps a hostile lesson inert (REA-99)', async () => {
+    fetchMock.mockResolvedValue(jsonResponse(lesson(HOSTILE_MARKDOWN)))
+    const { container } = render(
+      <LessonView scenarioId="url-shortener" onBack={vi.fn()} />,
+    )
+    expect(await screen.findByText(/Intro/)).toBeTruthy()
+    expectInert(container)
+  })
+
   it('loads the lesson of the scenario and renders its Markdown', async () => {
     fetchMock.mockResolvedValue(
       jsonResponse(

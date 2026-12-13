@@ -489,3 +489,119 @@ def test_production_app_has_only_the_approved_mutation_routes(env_name: Environm
     mutations = {(m, p) for m, p in routes if m not in {"GET", "HEAD"}}
     assert mutations == APPROVED_MUTATIONS
     assert not any("__test__" in path for _, path in routes)
+
+
+# --- Route matrix (M07 D11, REA-99) -------------------------------------------------
+#
+# Every route of the production app, enumerated at collection time with the walk
+# above (routers under prefixes and the SSE endpoint included), so a new route
+# cannot escape. ``test_production_app_has_only_the_approved_mutation_routes``
+# pins the mutation list itself. Every rejection here comes from the middleware,
+# before any handler or database, so the app needs no database.
+
+PLACEHOLDER_ID = "00000000-0000-4000-8000-000000000099"
+
+
+def _production_routes() -> list[tuple[str, str]]:
+    settings = Settings(env="production", database_url=SENTINEL_DATABASE_URL)  # type: ignore[arg-type]
+    return sorted(set(_api_routes(create_app(settings).routes)))
+
+
+def _fill(path: str) -> str:
+    parts = []
+    for segment in path.split("/"):
+        if segment == "{provider}":
+            parts.append("openai")
+        elif segment.startswith("{") and segment.endswith("}"):
+            parts.append(PLACEHOLDER_ID)
+        else:
+            parts.append(segment)
+    return "/".join(parts)
+
+
+ALL_ROUTES = _production_routes()
+MUTATION_ROUTES = [(m, p) for m, p in ALL_ROUTES if m not in {"GET", "HEAD", "OPTIONS"}]
+READ_ROUTES = [(m, p) for m, p in ALL_ROUTES if m == "GET"]
+# Paths outside /api: the SPA fallback and static assets go through the same middleware.
+NON_API_PATHS = [("GET", "/"), ("GET", "/index.html"), ("GET", "/assets/app.js")]
+
+
+def _ids(routes: Iterable[tuple[str, str]]) -> list[str]:
+    return [f"{m} {p}" for m, p in routes]
+
+
+def test_the_matrix_sees_every_kind_of_route() -> None:
+    """The walk reaches prefixed routers, the SSE stream and every M07 route."""
+    assert set(MUTATION_ROUTES) == APPROVED_MUTATIONS
+    for route in [
+        ("GET", "/api/report-jobs/{job_id}/events"),  # SSE (M06)
+        ("GET", "/api/sessions"),  # session history (REA-88)
+        ("GET", "/api/inspector/sessions/{session_id}/executions"),  # REA-93
+        ("GET", "/api/inspector/executions/{execution_id}"),
+        ("GET", "/api/inspector/report-jobs/{job_id}"),
+        ("GET", "/api/settings/providers/{provider}/models"),  # REA-77
+        ("POST", "/api/settings/providers/{provider}/models/discover"),
+    ]:
+        assert route in ALL_ROUTES, route
+
+
+# (headers to send, expected status, expected code)
+CSRF_CASES = [
+    pytest.param(
+        {"Origin": FOREIGN_ORIGIN, "X-App-Request": "1"}, 403, "forbidden_origin", id="foreign"
+    ),
+    pytest.param({"Origin": "null", "X-App-Request": "1"}, 403, "forbidden_origin", id="null"),
+    pytest.param({"X-App-Request": "1"}, 403, "csrf_rejected", id="no-origin"),
+    pytest.param({"Origin": PRODUCTION_ORIGIN}, 403, "csrf_rejected", id="no-app-request"),
+    pytest.param(
+        {**_mutation_headers(), "Content-Type": "text/plain"},
+        403,
+        "csrf_rejected",
+        id="non-json-body",
+    ),
+]
+
+
+@pytest.mark.parametrize(("method", "path"), MUTATION_ROUTES, ids=_ids(MUTATION_ROUTES))
+@pytest.mark.parametrize(("headers", "status", "code"), CSRF_CASES)
+async def test_every_mutation_route_rejects_each_csrf_failure(
+    client: httpx.AsyncClient,
+    method: str,
+    path: str,
+    headers: dict[str, str],
+    status: int,
+    code: str,
+) -> None:
+    body = b'{"a": 1}'
+    send = {"Content-Type": "application/json", **headers}
+    response = await client.request(method, _fill(path), content=body, headers=send)
+    _assert_error(response, status, code)
+    _assert_security_headers(response)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"),
+    [*ALL_ROUTES, *NON_API_PATHS],
+    ids=_ids([*ALL_ROUTES, *NON_API_PATHS]),
+)
+@pytest.mark.parametrize("host", ["evil.example", "evil.example:8000"])
+async def test_every_route_rejects_a_foreign_host(
+    client: httpx.AsyncClient, method: str, path: str, host: str
+) -> None:
+    """Valid Origin and CSRF headers do not help: the Host check runs first."""
+    headers = {"Host": host, **_mutation_headers(), "Content-Type": "application/json"}
+    response = await client.request(method, _fill(path), content=b"{}", headers=headers)
+    _assert_error(response, 400, "invalid_host")
+    _assert_security_headers(response)
+
+
+@pytest.mark.parametrize(
+    ("method", "path"), [*READ_ROUTES, *NON_API_PATHS], ids=_ids([*READ_ROUTES, *NON_API_PATHS])
+)
+@pytest.mark.parametrize("origin", [FOREIGN_ORIGIN, "null"])
+async def test_every_read_route_rejects_a_foreign_or_null_origin(
+    client: httpx.AsyncClient, method: str, path: str, origin: str
+) -> None:
+    response = await client.request(method, _fill(path), headers={"Origin": origin})
+    _assert_error(response, 403, "forbidden_origin")
+    _assert_security_headers(response)
