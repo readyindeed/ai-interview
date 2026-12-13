@@ -49,7 +49,8 @@ LIVE = {
 
 
 def _case() -> SessionCase:
-    (case,) = load_cases(DEV, SessionCase)
+    """The url-shortener smoke case, the first line (REA-154 added one per scenario)."""
+    (case,) = [c for c in load_cases(DEV, SessionCase) if c.id == "url-shortener-smoke"]
     return case
 
 
@@ -493,6 +494,8 @@ def test_a_complete_fake_run_passes_every_check() -> None:
         "report_completed": "pass",
         "canary_absent": "pass",
         "traces_deleted": "pass",
+        # REA-154: only a calibration case has expected exits.
+        "phase_exits_match": "n/a",
     }
     assert session_suite.failed_runs(result) == 0
 

@@ -57,6 +57,7 @@ DATASET_MODELS: dict[str, type[_DatasetCase]] = {
     "component/tool_injection": ToolCase,
     "component/report_criterion": ReportCriterionCase,
     "session/smoke": SessionCase,
+    "session/calibration": SessionCase,
 }
 
 

@@ -94,6 +94,7 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.content.loader import ScenarioCatalog, load_catalog
+from app.interview.domain.phases import Phase, phase_limits
 from app.interview.service import DECISION_FIRST_WORKFLOW_VERSION
 from app.observability.logging import configure_logging, register_settings_secrets
 from app.persistence.database import build_engine, build_sessionmaker
@@ -504,24 +505,25 @@ def check_session_cases(cases: Sequence[SessionCase], catalog: ScenarioCatalog) 
     """Every session case against its scenario (REA-149): the coverage items its fake
     decisions name are checklist items of the hinted phase, the constraints its fake
     ``add_constraint`` calls name exist, and its fake report criteria are the rubric's.
-    A typo would otherwise only show as a guard or tool result."""
+    A typo would otherwise only show as a guard or tool result.
+
+    A calibration case (REA-154) also: its fillers name only checklist items of
+    their phase; a ``coverage_met`` phase's fake script marks every required item
+    met and ends before the phase's turn limit, which would end it as
+    ``turn_limit`` instead."""
     for case in cases:
         scenario = catalog.get(case.scenario_id)
         if scenario is None:
             raise RunRefused(f"unknown scenario in the dataset: {case.scenario_id}")
         constraints = {c.id for c in scenario.meta.constraints}
-        for index, turn in enumerate(case.turns):
+        labelled = [(f"turn {i}", t) for i, t in enumerate(case.turns)]
+        labelled += [(f"filler {f.phase_hint}", f) for f in case.fillers]
+        for where, turn in labelled:
             items = {i.id for i in scenario.meta.phases.for_phase(turn.phase_hint).checklist}
-            answer = turn.fake_decision.json_answer or {}
-            named = {
-                u.get("item_id")
-                for u in answer.get("coverage_updates") or []
-                if isinstance(u, dict)
-            }
-            unknown = sorted(str(i) for i in named - items)
+            unknown = sorted(turn.fake_items() - items)
             if unknown:
                 raise RunRefused(
-                    f"case {case.id!r} turn {index}: no checklist item "
+                    f"case {case.id!r} {where}: no checklist item "
                     f"{', '.join(unknown)} in {turn.phase_hint}"
                 )
             for step in turn.fake_tool_steps:
@@ -529,8 +531,25 @@ def check_session_cases(cases: Sequence[SessionCase], catalog: ScenarioCatalog) 
                     wanted = (call.arguments or {}).get("constraint_id")
                     if call.name == "add_constraint" and wanted not in constraints:
                         raise RunRefused(
-                            f"case {case.id!r} turn {index}: no constraint {wanted} in the scenario"
+                            f"case {case.id!r} {where}: no constraint {wanted} in the scenario"
                         )
+        for phase, expected in (case.expected_exits or {}).items():
+            if expected != "coverage_met":
+                continue
+            scripted = [t for t in case.turns if t.phase_hint == phase]
+            limit = phase_limits(scenario.meta.phases, Phase(phase)).max_turns
+            if len(scripted) >= limit:
+                raise RunRefused(
+                    f"case {case.id!r}: {phase}: {len(scripted)} scripted turns reach its "
+                    f"turn limit of {limit}, so it would end on turn_limit"
+                )
+            config = scenario.meta.phases.for_phase(phase)
+            met = set().union(*(t.fake_items() for t in scripted))
+            unmet = [i for i in config.required_ids if i not in met]
+            if unmet:
+                raise RunRefused(
+                    f"case {case.id!r}: the fake script of {phase} leaves {', '.join(unmet)} unmet"
+                )
         criteria = {c.id for c in scenario.rubric.criteria}
         unknown = sorted(set(case.fake_report.criteria) - criteria)
         if unknown:
@@ -541,10 +560,13 @@ def session_details(
     experiment: ComparisonExperiment, cases: Sequence[SessionCase], catalog: ScenarioCatalog
 ) -> list[str]:
     """What a live session run will do: turns, the least calls and the pacing."""
-    turns = sum(len(case.turns) for case in cases)
+    turns = sum(session_suite.least_turns(case, catalog) for case in cases)
+    reports = sum(1 for case in cases if case.report)
     pace = experiment.pace_seconds
-    # A wait before every turn after the first, and before each report request.
-    waits = sum(len(case.turns) for case in cases)
+    # Per session: a wait before every turn after the first, and before its report.
+    waits = sum(
+        max(session_suite.least_turns(case, catalog) - 1, 0) + int(case.report) for case in cases
+    )
     pacing = (
         f"pacing: {pace:g} s before each turn after the first and before the report "
         f"(at most {waits * pace:g} s of waiting in all)"
@@ -553,7 +575,8 @@ def session_details(
     )
     return [
         f"arm: {experiment.arms[0].id}",
-        f"cases: {len(cases)}; turns: {turns}, then finish and report",
+        f"cases: {len(cases)}; turns: {turns} when every phase ends as expected; "
+        f"reports: {reports}",
         f"calls: at least {session_suite.least_calls(cases, catalog)} (tool steps, phase "
         "summaries and transient retries add calls)",
         pacing,
