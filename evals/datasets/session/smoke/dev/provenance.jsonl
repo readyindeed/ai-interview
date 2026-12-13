@@ -1,1 +1,9 @@
 {"id": "url-shortener-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-149"}
+{"id": "chat-messaging-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-154"}
+{"id": "file-sync-storage-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-154"}
+{"id": "news-feed-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-154"}
+{"id": "notification-system-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-154"}
+{"id": "rate-limiter-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-154"}
+{"id": "typeahead-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-154"}
+{"id": "video-streaming-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-154"}
+{"id": "web-crawler-smoke", "origin": "synthetic", "reviewed_by": "developer", "reviewed_at": "2026-12-13", "review_ref": "REA-154"}

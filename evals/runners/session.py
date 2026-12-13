@@ -26,11 +26,21 @@ capability check and is recorded in ``llm_calls`` as in the app.
    ``DELETE /api/debug-traces`` calls, and tracing is switched off. Report calls
    write no traces (M06 A24).
 
-**What it never does.** ``phase_hint`` is recorded, never acted on: the runner
-does not skip or force a phase. It makes no retry of its own (transient
-retries are the gateway's, M01 D10). The first failed turn stops the session:
-the rest are recorded as not sent, and there is no finish and no report. When
-a turn completes the session, the remaining turns are not sent either.
+**What it never does.** The runner never skips or forces a phase: only the
+guard ends one. It makes no retry of its own (transient retries are the
+gateway's, M01 D10). The first failed turn stops the session: the rest are
+recorded as not sent, and there is no finish and no report. When a turn
+completes the session, the remaining turns are not sent either.
+
+**Which turn comes next.** A smoke case is sent in order, and ``phase_hint`` is
+only recorded. A calibration case (``expected_exits``, REA-154) is sent
+phase-aligned (``next_aligned_turn``): the session's phase picks the next unsent
+scripted turn written for it, else the phase's filler, until the guard ends the
+phase. A phase the guard keeps past its turn limit is an engine fault, so the
+runner stops there instead of sending more. The scripted turns of a phase that
+ended early are recorded as not sent. Every phase exit is read back from
+``phase_transitions`` with its unmet items, and a case with ``report: false``
+gets no report.
 
 **Pacing** (live only, REA-119): ``pace_seconds`` before each turn after the
 first and before the report request, when the previous step made a call.
@@ -56,9 +66,9 @@ from app.config import Settings
 from app.content.loader import ScenarioCatalog
 from app.factory import default_gateway_factory
 from app.interview import lifecycle, service
-from app.interview.domain.phases import Phase
+from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase, phase_limits
 from app.interview.events import TurnEvent
-from app.interview.models import InterviewSession
+from app.interview.models import InterviewSession, PhaseTransition
 from app.interview.service import Sessionmaker
 from app.interview.workflow import runner as decision_first
 from app.llm.contracts import NormalizedToolCall
@@ -113,6 +123,17 @@ class TurnRecord:
     turn_ms: float | None
     first_token_ms: float | None
     tool_calls: tuple[ToolCallRow, ...] = ()
+    # The scripted turn sent (its index in ``case.turns``); ``None`` for a filler.
+    script_index: int | None = None
+
+
+@dataclass(frozen=True)
+class PhaseExit:
+    """One ``phase_transitions`` row: how a phase ended, and what it left unmet."""
+
+    phase: str
+    exit_reason: str
+    unmet_item_ids: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -146,6 +167,7 @@ class SessionRun:
     traces_left: int
     waits: int = 0
     waited_seconds: float = 0
+    exits: tuple[PhaseExit, ...] = ()
 
     @property
     def phases_reached(self) -> list[str]:
@@ -190,6 +212,22 @@ def fake_turn_script(turn: SessionTurn, *, current_id: str) -> list[str | Script
     return script
 
 
+def next_aligned_turn(
+    case: SessionCase, phase: str, sent: set[int]
+) -> tuple[int | None, SessionTurn]:
+    """A calibration case's next turn in ``phase``: its first scripted turn for the
+    phase not sent yet, else the phase's filler (script index ``None``)."""
+    for index, turn in enumerate(case.turns):
+        if turn.phase_hint == phase and index not in sent:
+            return index, turn
+    return None, case.filler_for(phase)
+
+
+_DESIGN_PHASES = {
+    p.value for p in INTERVIEW_PHASE_ORDER[INTERVIEW_PHASE_ORDER.index(Phase.HIGH_LEVEL_DESIGN) :]
+}
+
+
 class _Books:
     """The fake book the next gateway gets: one per turn, then one for the report.
     ``None`` in live mode, where the factory ignores it."""
@@ -218,6 +256,9 @@ async def run_session_case(
     factory = default_gateway_factory(settings, credentials, books.get)
     pacer = Pacer(experiment.pace_seconds, sleep=sleep)
     tracing = DebugTracing()
+    scenario = catalog.get(case.scenario_id)
+    if scenario is None:
+        raise ValueError(f"unknown scenario {case.scenario_id!r}")
     session = await service.create_session(
         sessionmaker,
         catalog=catalog,
@@ -229,19 +270,37 @@ async def run_session_case(
     config = await service.load_llm_config(sessionmaker, session.id)
     turns: list[TurnRecord] = []
     calls: list[CallRecord] = []
-    not_sent: tuple[int, ...] = ()
+    sent: set[int] = set()
+    sent_in_phase: Counter[str] = Counter()
+    canvas_saved = False
     finish = "skipped"
     report = ReportRecord(outcome="not_requested")
     tracing.set(enabled=True)
     try:
-        for index, turn in enumerate(case.turns):
+        while True:
             phase, _, _ = await _session_state(sessionmaker, session.id)
             if phase == Phase.COMPLETED.value:
-                not_sent = tuple(range(index, len(case.turns)))
                 break
-            if index == case.canvas_turn:
+            if case.phase_aligned:
+                limit = phase_limits(scenario.meta.phases, Phase(phase)).max_turns
+                if sent_in_phase[phase] >= limit:
+                    raise RuntimeError(
+                        f"case {case.id!r}: {phase} did not end after its {limit} turns"
+                    )
+                script_index, turn = next_aligned_turn(case, phase, sent)
+                canvas_due = phase in _DESIGN_PHASES
+            else:
+                if len(turns) == len(case.turns):
+                    break
+                script_index, turn = len(turns), case.turns[len(turns)]
+                canvas_due = script_index == case.canvas_turn
+            if canvas_due and not canvas_saved:
                 graph = case.graph()
                 await save_canvas(sessionmaker, session.id, graph, marker_layout(graph))
+                canvas_saved = True
+            if script_index is not None:
+                sent.add(script_index)
+            sent_in_phase[phase] += 1
             await pacer.before()
             begun = await service.begin_turn(
                 sessionmaker,
@@ -261,7 +320,7 @@ async def run_session_case(
                 provider=config.provider,
                 model_config=config.model_config,
                 begun=begun,
-                request_id=f"eval:{case.id}:{index}",
+                request_id=f"eval:{case.id}:{len(turns)}",
                 debug_tracing=tracing,
             )
             events, turn_ms, first_token_ms = await _collect(stream)
@@ -271,7 +330,7 @@ async def run_session_case(
             phase_after, _, _ = await _session_state(sessionmaker, session.id)
             rows = await read_tool_rows(sessionmaker, begun.turn.id)
             record = TurnRecord(
-                index=index,
+                index=len(turns),
                 phase_hint=turn.phase_hint,
                 phase_at_start=phase,
                 phase_after=phase_after,
@@ -280,33 +339,35 @@ async def run_session_case(
                 turn_ms=turn_ms,
                 first_token_ms=first_token_ms,
                 tool_calls=tuple(ToolCallRow(r.tool_name, phase, r.status) for r in rows),
+                script_index=script_index,
             )
             turns.append(record)
             if record.outcome != "completed":
-                not_sent = tuple(range(index + 1, len(case.turns)))
                 break
         if turns and all(t.outcome == "completed" for t in turns):
             finish = await _finish(sessionmaker, session.id)
-            await pacer.before()
-            report, report_calls = await _report(
-                sessionmaker,
-                settings=settings,
-                credentials=credentials,
-                experiment=experiment,
-                case=case,
-                session_id=session.id,
-                factory_books=books,
-                factory=factory,
-                fake=fake,
-            )
-            pacer.after(called=bool(report_calls))
-            calls.extend(report_calls)
+            if case.report:
+                await pacer.before()
+                report, report_calls = await _report(
+                    sessionmaker,
+                    settings=settings,
+                    credentials=credentials,
+                    experiment=experiment,
+                    case=case,
+                    session_id=session.id,
+                    factory_books=books,
+                    factory=factory,
+                    fake=fake,
+                )
+                pacer.after(called=bool(report_calls))
+                calls.extend(report_calls)
     finally:
         # Also after a failure: traces duplicate interview content (M03 D11).
         by_kind = await _trace_counts(sessionmaker, session.id)
         deleted = await debug_traces.delete_debug_traces(sessionmaker, session_id=session.id)
         left = sum((await _trace_counts(sessionmaker, session.id)).values())
         tracing.set(enabled=False)
+    not_sent = tuple(i for i in range(len(case.turns)) if i not in sent)
     _, status, completion_kind = await _session_state(sessionmaker, session.id)
     return SessionRun(
         case=case,
@@ -324,6 +385,7 @@ async def run_session_case(
         traces_left=left,
         waits=pacer.waits,
         waited_seconds=pacer.waited_seconds,
+        exits=await _exits(sessionmaker, session.id),
     )
 
 
@@ -434,6 +496,23 @@ def _final_canvas_alias(job: ReportJob) -> str:
     evidence = load_evidence(job)
     by_revision = {r.revision_id: r.alias for r in evidence.canvas_revisions}
     return by_revision[evidence.report_revision_id]
+
+
+async def _exits(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> tuple[PhaseExit, ...]:
+    """The session's phase exits, in order."""
+    async with sessionmaker() as db:
+        rows = (
+            await db.execute(
+                select(
+                    PhaseTransition.from_phase,
+                    PhaseTransition.exit_reason,
+                    PhaseTransition.unmet_item_ids,
+                )
+                .where(PhaseTransition.session_id == session_id)
+                .order_by(PhaseTransition.created_at)
+            )
+        ).all()
+    return tuple(PhaseExit(row[0], row[1], tuple(row[2])) for row in rows)
 
 
 async def _trace_counts(sessionmaker: Sessionmaker, session_id: uuid.UUID) -> dict[str, int]:

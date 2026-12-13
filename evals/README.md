@@ -12,6 +12,7 @@ uv run python -m evals run evals/experiments/m03_context_retention.yaml        #
 uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml         # M04 canvas grounding
 uv run python -m evals run evals/experiments/m05_tools.yaml                    # M05 tool use
 uv run python -m evals run evals/experiments/m07_session_smoke.yaml            # M07 whole session
+uv run python -m evals run evals/experiments/m07_session_calibration.yaml      # M07 checklist calibration
 uv run python -m evals rejudge evals/experiments/m04_canvas_grounding.yaml evals/results/<run>.json --judge canvas_grounding@3
 uv run python -m evals relabel evals/results/<report run>.json                 # report labels, no calls
 uv run python -m evals validate                                                # keyless data checks (CI)
@@ -45,7 +46,8 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `runners/grounding.py` | Saves a `CanvasGroundingCase`'s graph as the draft (with a marker layout), lets `begin_turn` freeze it, then runs a `component: decision` arm (REA-94) |
 | `runners/tools.py` | Seeds a `ToolCase` (canvas and active constraints included) and runs its turn through the bounded tool loop, with the phase's tools or with none (REA-92) |
 | `runners/report.py` | Seeds a completed interview from a report case, requests its report and runs one criterion call or the whole report graph; `without_anchors` is the eval-only unanchored renderer (REA-79) |
-| `datasets/session/smoke/dev/cases.jsonl` | 1 scripted `url-shortener` session (REA-149), validated as `SessionCase`: 10 candidate turns through every phase, a 7-node canvas, the three target tools and the fake answers. No held-out split |
+| `datasets/session/smoke/dev/cases.jsonl` | 9 scripted sessions, one per scenario (`url-shortener` from REA-149, the others from REA-154), validated as `SessionCase`: 10 or 11 candidate turns through every phase, a canvas of 7 to 9 nodes, the three target tools and the fake answers. No held-out split |
+| `datasets/session/calibration/dev/cases.jsonl` | 18 calibration sessions (REA-154): a strong and a weak scripted candidate per scenario, with `expected_exits` (strong: `coverage_met`, weak: `turn_limit` in every phase), one filler turn per phase and no report. No held-out split |
 | `runners/session.py`, `session.py` | Runs a `SessionCase` as one whole session through the app's services, then finish and report, and writes its result (REA-149) |
 | `runners/reasoning.py` | The eval-only Baseten adapter that sends `reasoning_effort="none"` for a `reasoning_effort: none` arm. The app never imports it |
 | `evaluators/deterministic.py` | M01's five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
@@ -263,7 +265,7 @@ app's own services, not HTTP. It is the runner of the D13 provider smoke runs (R
 - **Tools.** Each target tool is `exercised` (a successful call in its phase) or `not exercised`,
   never a pass or a fail. Every tool call is listed with its status.
 - **Checks:** `turns_completed`, `all_phases_reached`, `finished`, `report_completed`,
-  `canary_absent`, `traces_deleted`.
+  `canary_absent`, `traces_deleted`, and `phase_exits_match` for a calibration case.
 - **Result** (`kind: "session"`): per turn the hint, the phase, the outcome, the reply and the tool
   calls; the finish, the report's statuses, the failures with their error codes, the pacing waits
   and the trace counts (never a payload). Per arm the usage with the unknown cost apart and the
@@ -272,6 +274,29 @@ app's own services, not HTTP. It is the runner of the D13 provider smoke runs (R
   `call_pace_seconds` between the report's criterion call starts.
 - **Fake mode** plays each turn's own tool steps and decision (`$current` is the turn's message)
   and the case's `fake_report`. It checks the wiring, not the model.
+
+### Checklist calibration (REA-154)
+
+A calibration case asks whether a scenario's checklists are too strict or too loose: a strong
+candidate should leave every phase on `coverage_met`, a weak one on `turn_limit`.
+
+- **`expected_exits`** names the exit of every phase. **`fillers`** has one turn per phase, and
+  **`report: false`** skips the report (rubric calibration is a separate task).
+- **Phase-aligned sending.** The session's phase picks the next turn: the first unsent scripted
+  turn written for it, else its filler. A phase that ends early leaves its remaining scripted turns
+  not sent; a phase that stays open gets the filler until the guard ends it, so one phase's
+  result never shifts the next phase's script. The runner still never forces a phase: only the
+  guard ends one. A phase kept past its turn limit stops the run (an engine fault).
+- **`phase_exits_match`** compares each phase's exit (`phase_transitions`) with the expected one;
+  it is `n/a` for a smoke case. Every result case lists `exits` per phase with `expected`,
+  `actual`, `match` and the `unmet_item_ids`; the arm summary counts matched phases.
+- **The catalog check** also refuses a calibration script that cannot end as expected: a
+  `coverage_met` phase whose fake decisions leave a required item unmet, or whose scripted turns
+  reach the phase's turn limit.
+- **Calls.** A strong phase sends its scripted turns, a weak phase its whole turn limit (45 turns
+  per weak session at the default limits), two calls per turn plus tool steps, phase summaries
+  and retries. The paid prompt prints the least number of calls.
+- Results and decisions: [`M07-scenario-calibration.md`](../docs/development/experiments/M07-scenario-calibration.md).
 
 ## Pacing and retries (REA-119)
 
@@ -399,7 +424,8 @@ Live experiment configurations (each new run needs its own approval):
 | `m04_canvas_grounding_baseten_live.yaml` | canvas grounding on the dev cases, one decision call per case, with the optional `canvas_grounding@3` judge; also the configuration of a live `rejudge` of a stored dev run (judge calls only) |
 | `m05_tools_baseten_live.yaml` | tool use on the dev cases, with tools and with tools disabled; 1 to 4 decision calls per tool-enabled run, `pace_seconds: 12` |
 | `m07_tool_selection_baseten_live.yaml` | the M05 tool run on the `tool_selection` dataset alone, so `--split heldout` can run it (the argument and injection datasets have no held-out split) (REA-150) |
-| `m07_session_smoke_openai_live.yaml`, `m07_session_smoke_baseten_live.yaml` | the D13 smoke run (REA-104): the `session/smoke` case through every phase, finish and report, with pacing; at least 27 calls |
+| `m07_session_smoke_openai_live.yaml`, `m07_session_smoke_baseten_live.yaml` | the D13 smoke run (REA-104): the nine `session/smoke` cases through every phase, finish and report, with pacing; at least 259 calls |
+| `m07_session_calibration_baseten_live.yaml` | checklist calibration (REA-154): the 18 `session/calibration` cases, phase-aligned, no report; at least 1,006 calls (503 turns), `pace_seconds: 12` |
 | `m06_report_provider_smoke_baseten_live.yaml` | one report job per strategy on one case (9 calls without retries), to see whether Baseten accepts the report calls; no judge |
 | `m06_report_single_vs_parallel_baseten_live.yaml` | whole report jobs, parallel vs single-pass, on the workflow dev cases, `call_pace_seconds: 4`, with the optional `report_evidence_support@1` judge |
 | `m06_report_anchored_vs_unanchored_baseten_live.yaml` | one criterion call per component dev case, with and without the score anchors, with the optional judge |

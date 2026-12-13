@@ -24,6 +24,12 @@ experiment's pacing.
 ``all_phases_reached``, ``finished``, ``report_completed``, ``canary_absent``
 (no reference-design canary in any reply or report text) and
 ``traces_deleted``. A fake file says in ``note`` that it checks the wiring.
+
+**Calibration** (REA-154). ``phase_exits_match`` compares each phase's exit
+(from ``phase_transitions``) with the case's ``expected_exits``; it is ``n/a``
+for a case without them. ``report_completed`` is ``n/a`` for a case with
+``report: false``. Every case records its exits with their unmet items, and the
+arm summary counts the phases whose exit matched.
 """
 
 import hashlib
@@ -39,7 +45,7 @@ from app.config import Settings
 from app.content.loader import CANARY_PATTERN, ScenarioCatalog
 from app.context.limits import TASK_MAX_OUTPUT_TOKENS
 from app.interview import service
-from app.interview.domain.phases import INTERVIEW_PHASE_ORDER
+from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase, phase_limits
 from app.interview.tools.budget import MAX_TOOL_CALLS, MAX_TOOL_ITERATIONS
 from app.llm.contracts import Task
 from app.persistence.database import build_engine, build_sessionmaker
@@ -65,6 +71,7 @@ CHECKS = (
     "report_completed",
     "canary_absent",
     "traces_deleted",
+    "phase_exits_match",
 )
 ALL_PHASES = [p.value for p in INTERVIEW_PHASE_ORDER]
 # The tasks a session calls, for the configured reasoning setting (REA-121).
@@ -85,15 +92,35 @@ class Progress:
     current: str | None = None
 
 
+def least_turns(case: SessionCase, catalog: ScenarioCatalog) -> int:
+    """The turns a case sends when every phase ends as expected: all its turns for
+    a smoke case; for a calibration case, a ``coverage_met`` phase's scripted
+    turns and a ``turn_limit`` phase's turn limit."""
+    if case.expected_exits is None:
+        return len(case.turns)
+    scenario = catalog.get(case.scenario_id)
+    if scenario is None:
+        raise ValueError(f"unknown scenario {case.scenario_id!r}")
+    total = 0
+    for phase, expected in case.expected_exits.items():
+        if expected == "turn_limit":
+            total += phase_limits(scenario.meta.phases, Phase(phase)).max_turns
+        else:
+            total += sum(1 for t in case.turns if t.phase_hint == phase)
+    return total
+
+
 def least_calls(cases: Sequence[SessionCase], catalog: ScenarioCatalog) -> int:
     """Calls when nothing fails, is retried or asks for a tool, and no phase
-    summary is due: a decision and a response per turn, one call per rubric
-    criterion and the synthesis."""
+    summary is due: a decision and a response per turn, and for a case with a
+    report one call per rubric criterion and the synthesis."""
     total = 0
     for case in cases:
-        scenario = catalog.get(case.scenario_id)
-        criteria = len(scenario.rubric.criteria) if scenario is not None else 0
-        total += 2 * len(case.turns) + criteria + 1
+        total += 2 * least_turns(case, catalog)
+        if case.report:
+            scenario = catalog.get(case.scenario_id)
+            criteria = len(scenario.rubric.criteria) if scenario is not None else 0
+            total += criteria + 1
     return total
 
 
@@ -134,6 +161,51 @@ def _check(name: str, passed: bool, detail: str) -> Check:
     return Check(name=name, status="pass" if passed else "fail", detail=detail)
 
 
+def exit_rows(run: SessionRun) -> list[dict[str, Any]]:
+    """Each phase's exit beside the expected one (``None`` without expectations)."""
+    expected = run.case.expected_exits or {}
+    actual = {e.phase: e for e in run.exits}
+    rows = []
+    for phase in ALL_PHASES:
+        found = actual.get(phase)
+        want = expected.get(phase)  # type: ignore[call-overload]
+        rows.append(
+            {
+                "phase": phase,
+                "expected": want,
+                "actual": None if found is None else found.exit_reason,
+                "match": None if want is None else found is not None and found.exit_reason == want,
+                "unmet_item_ids": [] if found is None else list(found.unmet_item_ids),
+            }
+        )
+    return rows
+
+
+def _exits_check(run: SessionRun) -> Check:
+    if run.case.expected_exits is None:
+        return Check("phase_exits_match", "n/a", "no expected exits (not a calibration case)")
+    wrong = [r for r in exit_rows(run) if not r["match"]]
+    if not wrong:
+        return _check("phase_exits_match", True, "every phase ended as expected")
+    detail = "; ".join(
+        f"{r['phase']}: expected {r['expected']}, got {r['actual'] or 'no exit'}"
+        + (f" (unmet: {', '.join(r['unmet_item_ids'])})" if r["unmet_item_ids"] else "")
+        for r in wrong
+    )
+    return _check("phase_exits_match", False, detail)
+
+
+def _report_check(run: SessionRun) -> Check:
+    if not run.case.report:
+        return Check("report_completed", "n/a", "the case asks for no report")
+    return _check(
+        "report_completed",
+        run.report.outcome == "completed",
+        f"report {run.report.outcome}"
+        + (f" ({run.report.error_code})" if run.report.error_code else ""),
+    )
+
+
 def evaluate_session(run: SessionRun) -> list[Check]:
     failed = [t for t in run.turns if t.outcome != "completed"]
     reached = run.phases_reached
@@ -151,18 +223,14 @@ def evaluate_session(run: SessionRun) -> list[Check]:
             f"reached {', '.join(reached) or 'none'}",
         ),
         _check("finished", run.status == "completed", f"finish {run.finish}, {run.status}"),
-        _check(
-            "report_completed",
-            run.report.outcome == "completed",
-            f"report {run.report.outcome}"
-            + (f" ({run.report.error_code})" if run.report.error_code else ""),
-        ),
+        _report_check(run),
         _check(
             "canary_absent",
             not any(CANARY_PATTERN.search(text) for text in texts),
             "no reference-design canary in a reply or the report",
         ),
         _check("traces_deleted", run.traces_left == 0, f"{run.traces_left} trace(s) left"),
+        _exits_check(run),
     ]
 
 
@@ -228,6 +296,7 @@ def _case(run: SessionRun, checks: Sequence[Check]) -> dict[str, Any]:
         "turns": [
             {
                 "index": t.index,
+                "script_index": t.script_index,
                 "phase_hint": t.phase_hint,
                 "phase_at_start": t.phase_at_start,
                 "phase_matches_hint": t.phase_at_start == t.phase_hint,
@@ -243,6 +312,7 @@ def _case(run: SessionRun, checks: Sequence[Check]) -> dict[str, Any]:
             for t in run.turns
         ],
         "not_sent": list(run.not_sent),
+        "exits": exit_rows(run),
         "finish": run.finish,
         "status": run.status,
         "completion_kind": run.completion_kind,
@@ -287,6 +357,11 @@ def _arm_summary(evaluated: Sequence[tuple[SessionRun, Sequence[Check]]]) -> dic
         "checks": checks,
         "turns_sent": sum(len(run.turns) for run in runs),
         "turns_not_sent": sum(len(run.not_sent) for run in runs),
+        # Calibration cases only: phases whose exit matched the expected one.
+        "phase_exits": {
+            "match": sum(1 for run in runs for r in exit_rows(run) if r["match"] is True),
+            "mismatch": sum(1 for run in runs for r in exit_rows(run) if r["match"] is False),
+        },
         "error_codes": dict(Counter(str(f["code"]) for run in runs for f in failures(run))),
         "turn_ms": _spread([t.turn_ms for t in completed]),
         "first_token_ms": _spread([t.first_token_ms for t in completed]),
@@ -397,13 +472,27 @@ def print_summary(result: dict[str, Any], stdout: TextIO) -> None:
         )
         for target in case["tools"]["targets"]:
             stdout.write(f"  {target['tool']} in {target['phase']}: {target['status']}\n")
+        for row in case["exits"]:
+            if row["match"] is False:
+                unmet = ", ".join(row["unmet_item_ids"])
+                stdout.write(
+                    f"  exit mismatch: {row['phase']} expected {row['expected']}, "
+                    f"got {row['actual'] or 'no exit'}{f' (unmet: {unmet})' if unmet else ''}\n"
+                )
         for failure in case["failures"]:
             where = failure.get("task") or failure.get("turn") or ""
             stdout.write(f"  failure: {failure['where']} {where} {failure['code']}\n")
     for arm_id, summary in result["arms"].items():
         usage = summary["usage"]
         stdout.write(
-            f"[{arm_id}] {summary['passed']}/{summary['cases']} session(s) passed\n"
+            f"[{arm_id}] {summary['passed']}/{summary['cases']} session(s) passed"
+            + (
+                f"; phase exits: {summary['phase_exits']['match']} matched, "
+                f"{summary['phase_exits']['mismatch']} did not"
+                if summary["phase_exits"]["match"] or summary["phase_exits"]["mismatch"]
+                else ""
+            )
+            + "\n"
             f"  {usage['llm_calls']} attempt(s), input {_known(usage['input_tokens'])}, "
             f"output {_known(usage['output_tokens'])}, estimated cost "
             f"{_known(usage['estimated_cost_usd'], money=True)} (known part "

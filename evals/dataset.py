@@ -27,9 +27,9 @@ Three kinds of case share the loader:
   a grounded question would have, any injected canary, and the fake decision.
 
 * ``SessionCase``, a whole scripted session (``datasets/session/smoke/dev``,
-  M07 D13, REA-149): candidate turns with a phase hint each, a canvas, the tools
-  the script tries to elicit, and the fake answers, run by
-  ``evals/runners/session.py``.
+  M07 D13, REA-149; ``datasets/session/calibration/dev``, REA-154): candidate
+  turns with a phase hint each, a canvas, the tools the script tries to elicit,
+  and the fake answers, run by ``evals/runners/session.py``.
 
 ``DecisionCase`` and ``CanvasGroundingCase`` share ``PhaseCase``: one turn in a
 named phase, after earlier completed turns of that phase, so both are seeded
@@ -1104,6 +1104,20 @@ class SessionTurn(BaseModel):
     def fake_requested(self) -> list[str]:
         return [call.name for step in self.fake_tool_steps for call in step]
 
+    def fake_action(self) -> str | None:
+        answer = self.fake_decision.json_answer or {}
+        action = answer.get("proposed_action")
+        return action if isinstance(action, str) else None
+
+    def fake_items(self) -> set[str]:
+        """The checklist items the fake decision names."""
+        answer = self.fake_decision.json_answer or {}
+        return {
+            str(u.get("item_id"))
+            for u in answer.get("coverage_updates") or []
+            if isinstance(u, dict)
+        }
+
 
 class TargetTool(BaseModel):
     """A tool the script is written to elicit, and the phase it should come in (D13)."""
@@ -1124,6 +1138,10 @@ class SessionReportScript(BaseModel):
     synthesis: FakeAnswer | None = None
 
 
+# The exit a calibration case expects from a phase (REA-154).
+type ExpectedExit = Literal["coverage_met", "turn_limit"]
+
+
 class SessionCase(_DatasetCase):
     """A whole scripted session: the ``session`` suite (``evals/runners/session.py``).
 
@@ -1135,12 +1153,32 @@ class SessionCase(_DatasetCase):
 
     Fake answers cite messages as ``M<n>`` over the turns (candidate, then the
     reply), and the canvas at report time as ``$canvas:final``.
+
+    **Calibration cases** (REA-154) set ``expected_exits``: the exit each phase
+    should end with, ``coverage_met`` (a strong candidate) or ``turn_limit`` (a
+    weak one). The runner sends them phase-aligned: a phase's scripted turns
+    only while the session is in that phase, then the phase's filler turn
+    (``fillers``, one per phase) until the phase ends, so a late or early exit
+    in one phase does not shift the script of the next. The fake script agrees
+    with the expectation: a ``coverage_met`` phase advances on its last scripted
+    turn only, a ``turn_limit`` phase and every filler never propose it.
+    ``report: false`` skips the report (rubric calibration is out of scope).
     """
 
     canvas: dict[str, Any]
     turns: tuple[SessionTurn, ...] = Field(min_length=1)
     target_tools: tuple[TargetTool, ...] = ()
     fake_report: SessionReportScript = SessionReportScript()
+    expected_exits: dict[InterviewPhase, ExpectedExit] | None = None
+    fillers: tuple[SessionTurn, ...] = ()
+    report: bool = True
+
+    @property
+    def phase_aligned(self) -> bool:
+        return self.expected_exits is not None
+
+    def filler_for(self, phase: str) -> SessionTurn:
+        return next(f for f in self.fillers if f.phase_hint == phase)
 
     def graph(self) -> SemanticGraphV1:
         graph, _ = validate_canvas(self.canvas, _empty_layout())
@@ -1173,7 +1211,41 @@ class SessionCase(_DatasetCase):
                 raise ValueError(f"turns[{index}]: {exc}") from None
         self._check_targets()
         self._check_report()
+        self._check_calibration()
         return self
+
+    def _check_calibration(self) -> None:
+        if not self.report and (self.fake_report.criteria or self.fake_report.synthesis):
+            raise ValueError("fake_report needs report: true")
+        exits = self.expected_exits
+        if exits is None:
+            if self.fillers:
+                raise ValueError("fillers are for a case with expected_exits")
+            return
+        order = [p.value for p in INTERVIEW_PHASE_ORDER]
+        if sorted(exits) != sorted(order):
+            raise ValueError("expected_exits must name every phase")
+        if sorted(f.phase_hint for f in self.fillers) != sorted(order):
+            raise ValueError("a calibration case needs exactly one filler per phase")
+        for index, filler in enumerate(self.fillers):
+            try:
+                self._check_turn(filler)
+            except ValueError as exc:
+                raise ValueError(f"fillers[{index}]: {exc}") from None
+            if filler.fake_action() == "advance_phase":
+                raise ValueError(f"the {filler.phase_hint} filler proposes advance_phase")
+        for phase, expected in exits.items():
+            actions = [t.fake_action() for t in self.turns if t.phase_hint == phase]
+            if expected == "turn_limit":
+                if "advance_phase" in actions:
+                    raise ValueError(f"{phase}: a turn_limit phase never proposes advance_phase")
+                continue
+            if not actions:
+                raise ValueError(f"{phase}: a coverage_met phase needs a scripted turn")
+            if "advance_phase" in actions[:-1]:
+                raise ValueError(f"{phase}: only the last scripted turn may advance")
+            if actions[-1] != "advance_phase":
+                raise ValueError(f"{phase}: the last scripted turn must propose advance_phase")
 
     def _check_turn(self, turn: SessionTurn) -> None:
         offered = {spec.name.value for spec in tools_for_phase(Phase(turn.phase_hint))}

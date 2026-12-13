@@ -1,0 +1,26 @@
+# REA-154: checklist calibration on baseten (see m07_session_calibration.yaml).
+# PAID: the run needs the developers' explicit approval for it, then
+# --allow-paid, a key and an interactive "yes"; a rerun needs new approval.
+# The paid prompt prints the least calls: 2 per turn, where a strong phase sends
+# its scripted turns and a weak phase its whole turn limit (45 turns a weak
+# session at the default limits). Tool steps, phase summaries and retries add
+# calls; there is no report.
+# Baseten default model (app.config). Its unverified tier allows 15 requests a
+# minute (REA-119): a tool turn makes up to 5 calls, so 12 s between turns, as
+# m07_session_smoke_baseten_live.
+id: m07-session-calibration-baseten-live
+description: >-
+  Checklist calibration on baseten: a strong and a weak scripted candidate per
+  scenario, phase-aligned, with each phase's exit compared with the expected
+  one. Debug tracing on, the traces deleted afterwards.
+suite: session
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/session/calibration/dev/cases.jsonl
+mode: live
+# Seconds before each turn after the first.
+pace_seconds: 12
+arms:
+  - id: decision-first
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5

@@ -1,0 +1,21 @@
+# REA-154: checklist calibration, keyless. One strong and one weak scripted
+# candidate per scenario (session/calibration), sent phase-aligned: a phase's
+# scripted turns while the session is in it, then its filler until the guard
+# ends the phase. phase_exits_match compares each phase's exit with the case's
+# expected_exits (strong: coverage_met, weak: turn_limit). No report: rubric
+# calibration is out of scope. Fake replay plays each turn's own script, so the
+# exits match by construction: it checks the wiring, not the checklists.
+id: m07-session-calibration
+description: >-
+  The session runner on the session/calibration cases: a strong and a weak
+  scripted candidate per scenario, phase-aligned, with each phase's exit
+  compared with the expected one.
+suite: session
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/session/calibration/dev/cases.jsonl
+mode: fake
+arms:
+  - id: decision-first
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5
