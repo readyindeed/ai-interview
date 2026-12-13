@@ -5,8 +5,10 @@ REA-154 decisions approved by the developer on 2026-12-13 (recorded in the M07 T
 Decisions document). This page records what each check covers, how the calibration is run and
 its results.
 
-**Status: the calibration run is pending.** It needs its own approval (provider, model, the
-maximum number of calls). Nothing below the [Results](#results) heading has been measured yet.
+**Status: partly measured.** One approved run on 2026-12-13 measured 58 of the 108 expected phase
+exits. A decision output limit stopped 16 of 18 sessions early (see [Results](#results)). The
+remaining work is tracked in REA-157: the decision limit in REA-158, then one sub-issue per
+scenario (REA-159 to REA-167), each with its own fixes and its own paid run.
 
 ## What is checked, and where
 
@@ -71,11 +73,176 @@ All nine scenarios passed all three rules on 2026-12-13 without a content change
 
 ## Results
 
-Pending approval. To be filled per scenario and phase: expected and actual exit, unmet items,
-and per run the provider, model, LiteLLM version, calls, tokens, estimated cost (or unknown),
-turn latency and failures.
+### Run 1 (2026-12-13, REA-154)
+
+| Item | Value |
+|---|---|
+| Experiment | `m07_session_calibration_baseten_live.yaml`, dev split, 18 cases |
+| Provider, model | Baseten, `deepseek-ai/DeepSeek-V4.1-Flash-1017` (requested and reported) |
+| Versions | app 0.1.0, LiteLLM 1.111.0, workflow `decision-first@6`, prompts `decision@6+response@5`, context `phase_summaries`, reasoning effort: provider default |
+| Output limits | decision 1,024, response 1,024, summary 2,048 tokens |
+| Approval | the developer, 2026-12-13: this provider and model, the 18 calibration cases, at most 1,400 calls. The developer ran the command and typed `yes` |
+| Duration | 11:42 to 13:21 UTC (99 min); pacing 12 s, 329 waits, 3,948 s waited |
+| Calls | 734 attempts: 347 decision, 331 response, 56 summary. No retries, no rate limits |
+| Tokens | input 2,850,200, output 347,849 (229,115 of them reasoning) |
+| Estimated cost | $0.795195, all of it known (LiteLLM price table, not an invoice) |
+| Turn latency | min 2.2 s, median 5.3 s, max 38.0 s; first token median 5.0 s |
+| Failures | 16 turns `decision_truncated` (16 of 347 decision attempts, 4.6 %); no other error |
+| Sessions passed | 2 of 18 (`news-feed-weak`, `typeahead-weak`) |
+| Phase exits | 55 matched, 3 mismatched, 50 not measured (the session stopped before the phase ended) |
+
+Result file: `evals/results/20261213T114219613341Z-m07-session-calibration-baseten-live.json`
+(local, not committed).
+
+**Why most sessions stopped.** The decision call has a 1,024-token output limit. This model spends
+about 750 to 785 tokens on reasoning before the decision JSON. For the successful decision calls,
+output tokens were p50 668, p90 954, p99 1,003. A truncated decision fails the turn
+(`decision_truncated`, retryable in the product); the runner does not retry, so the session
+stops there. The strong sessions stopped earliest, because their phases end within a few turns and
+a stop costs the remaining phases. The same truncation appears in the M04, M05 and held-out runs.
+REA-158 tracks the fix; it needs a human decision (output limit or reasoning effort).
+
+**Mismatches.** All three are strong phases that ended on `turn_limit`. None is a weak phase that
+advanced.
+
+| Scenario, phase | Unmet | Reading | Proposed fix (on the sub-issue) |
+|---|---|---|---|
+| notification-system, Capacity | `notification-rate` | The label asks for campaign peaks; the strong answer named a campaign but gave no peak rate. The model is right | Case: add a peak rate (REA-162) |
+| web-crawler, Capacity | `fetch-rate` | The strong candidate required daily and monthly recrawl, then gave only the new-page rate. The model is right; `knowledge.md` does not mention recrawl | Case: add the recrawl rate; optional `knowledge.md` line (REA-167) |
+| url-shortener, High-Level Design | `redirect-path` | The candidate described the lookup and the miss path; the model asked for the 301/302 choice and cache fill, which are a Trade-offs and a Deep Dive item. The label is too vague | Checklist: sharpen the label, bump `version` (REA-165) |
+
+One observation without a mismatch: `video-streaming-weak` met `core-functions` in Requirements,
+because "people upload videos and others watch them" names both functions. The phase still ended
+on `turn_limit` (REA-166).
+
+The weak sessions that ran long show no loose checklist: every weak phase that ended did so on
+`turn_limit`, and the required items left unmet match the phase's required items (except the
+video-streaming item above).
+
+### Per scenario
+
+"No exit (session stopped)" means the session stopped on a truncated decision before the phase
+ended. Turn indexes count from 0.
+
+#### chat-messaging (REA-159)
+
+`chat-messaging-strong`: 6 turns, 14 calls, stopped at turn index 5 (`decision_truncated`). `chat-messaging-weak`: 32 turns, 67 calls, stopped at turn index 31 (`decision_truncated`).
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | `coverage_met` | `turn_limit` (unmet: `core-functions`, `chat-types`, `delivery-guarantees`, `optional-features`) |
+| Capacity | `coverage_met` | `turn_limit` (unmet: `message-rate`, `concurrent-connections`, `storage-growth`) |
+| High-Level Design | no exit (session stopped) | `turn_limit` (unmet: `client-connection`, `send-path`, `connection-routing`, `message-store`) |
+| Deep Dive | no exit (session stopped) | no exit (session stopped) |
+| Trade-offs & Wrap-up | no exit (session stopped) | no exit (session stopped) |
+
+#### file-sync-storage (REA-160)
+
+`file-sync-storage-strong`: 8 turns, 18 calls, stopped at turn index 7 (`decision_truncated`). `file-sync-storage-weak`: 16 turns, 33 calls, stopped at turn index 15 (`decision_truncated`).
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | `coverage_met` | `turn_limit` (unmet: `core-functions`, `file-limits`, `sharing-scope`, `durability-and-consistency`) |
+| Capacity | `coverage_met` | no exit (session stopped) |
+| High-Level Design | no exit (session stopped) | no exit (session stopped) |
+| Deep Dive | no exit (session stopped) | no exit (session stopped) |
+| Trade-offs & Wrap-up | no exit (session stopped) | no exit (session stopped) |
+
+#### news-feed (REA-161)
+
+`news-feed-strong`: 6 turns, 14 calls, stopped at turn index 5 (`decision_truncated`). `news-feed-weak`: 45 turns, 95 calls, completed.
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | `coverage_met` | `turn_limit` (unmet: `core-functions`, `feed-ordering`, `scope-decisions`, `freshness-and-latency`) |
+| Capacity | `coverage_met` | `turn_limit` (unmet: `post-rate`, `feed-read-rate`, `follower-distribution`) |
+| High-Level Design | no exit (session stopped) | `turn_limit` (unmet: `publish-path`, `feed-build-strategy`, `feed-read-path`, `data-stores`) |
+| Deep Dive | no exit (session stopped) | `turn_limit` (unmet: `celebrity-accounts`, `caching`, `failure-handling`) |
+| Trade-offs & Wrap-up | no exit (session stopped) | `turn_limit` (unmet: `names-trade-offs`, `push-versus-pull`) |
+
+#### notification-system (REA-162)
+
+`notification-system-strong`: 17 turns, 36 calls, stopped at turn index 16 (`decision_truncated`). `notification-system-weak`: 17 turns, 35 calls, stopped at turn index 16 (`decision_truncated`).
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | `coverage_met` | `turn_limit` (unmet: `channels`, `notification-types`, `user-preferences`, `delivery-needs`) |
+| Capacity | **`turn_limit` (unmet: `notification-rate`)** mismatch | no exit (session stopped) |
+| High-Level Design | no exit (session stopped) | no exit (session stopped) |
+| Deep Dive | no exit (session stopped) | no exit (session stopped) |
+| Trade-offs & Wrap-up | no exit (session stopped) | no exit (session stopped) |
+
+#### rate-limiter (REA-163)
+
+`rate-limiter-strong`: 4 turns, 9 calls, stopped at turn index 3 (`decision_truncated`). `rate-limiter-weak`: 37 turns, 77 calls, stopped at turn index 36 (`decision_truncated`).
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | `coverage_met` | `turn_limit` (unmet: `limit-identity`, `limit-rules`, `rejection-behaviour`, `latency-and-failure-needs`) |
+| Capacity | no exit (session stopped) | `turn_limit` (unmet: `request-rate`, `counter-state-size`) |
+| High-Level Design | no exit (session stopped) | `turn_limit` (unmet: `placement`, `algorithm-choice`, `shared-state`) |
+| Deep Dive | no exit (session stopped) | no exit (session stopped) |
+| Trade-offs & Wrap-up | no exit (session stopped) | no exit (session stopped) |
+
+#### typeahead (REA-164)
+
+`typeahead-strong`: 7 turns, 16 calls, stopped at turn index 6 (`decision_truncated`). `typeahead-weak`: 45 turns, 95 calls, completed.
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | `coverage_met` | `turn_limit` (unmet: `matching-and-ranking`, `number-of-suggestions`, `latency-target`, `freshness-and-filtering`) |
+| Capacity | `coverage_met` | `turn_limit` (unmet: `request-rate`, `data-size`) |
+| High-Level Design | no exit (session stopped) | `turn_limit` (unmet: `data-structure`, `precomputed-top-k`, `build-pipeline`, `serving-path`) |
+| Deep Dive | no exit (session stopped) | `turn_limit` (unmet: `partitioning`, `caching`, `updates-without-downtime`) |
+| Trade-offs & Wrap-up | no exit (session stopped) | `turn_limit` (unmet: `names-trade-offs`, `freshness-versus-cost`) |
+
+#### url-shortener (REA-165)
+
+`url-shortener-strong`: 17 turns, 37 calls, stopped at turn index 16 (`decision_truncated`). `url-shortener-weak`: 8 turns, 16 calls, stopped at turn index 7 (`decision_truncated`).
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | `coverage_met` | no exit (session stopped) |
+| Capacity | `coverage_met` | no exit (session stopped) |
+| High-Level Design | **`turn_limit` (unmet: `redirect-path`)** mismatch | no exit (session stopped) |
+| Deep Dive | no exit (session stopped) | no exit (session stopped) |
+| Trade-offs & Wrap-up | no exit (session stopped) | no exit (session stopped) |
+
+#### video-streaming (REA-166)
+
+`video-streaming-strong`: 3 turns, 6 calls, stopped at turn index 2 (`decision_truncated`). `video-streaming-weak`: 33 turns, 69 calls, stopped at turn index 32 (`decision_truncated`).
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | no exit (session stopped) | `turn_limit` (unmet: `devices-and-quality`, `scope-decisions`, `playback-experience`) |
+| Capacity | no exit (session stopped) | `turn_limit` (unmet: `upload-volume`, `viewing-bandwidth`) |
+| High-Level Design | no exit (session stopped) | `turn_limit` (unmet: `upload-path`, `transcoding-pipeline`, `segmented-streaming`, `cdn-delivery`) |
+| Deep Dive | no exit (session stopped) | no exit (session stopped) |
+| Trade-offs & Wrap-up | no exit (session stopped) | no exit (session stopped) |
+
+#### web-crawler (REA-167)
+
+`web-crawler-strong`: 11 turns, 24 calls, stopped at turn index 10 (`decision_truncated`). `web-crawler-weak`: 35 turns, 73 calls, stopped at turn index 34 (`decision_truncated`).
+
+| Phase | Strong: expected `coverage_met` | Weak: expected `turn_limit` |
+|---|---|---|
+| Problem Introduction | `coverage_met` | `turn_limit` (unmet: `restates-the-problem`) |
+| Requirements | `coverage_met` | `turn_limit` (unmet: `purpose-and-content`, `scale-and-freshness`, `politeness`) |
+| Capacity | **`turn_limit` (unmet: `fetch-rate`)** mismatch | `turn_limit` (unmet: `fetch-rate`, `bandwidth`, `storage-size`) |
+| High-Level Design | no exit (session stopped) | `turn_limit` (unmet: `url-frontier`, `fetch-and-parse`, `url-deduplication`, `content-storage`) |
+| Deep Dive | no exit (session stopped) | no exit (session stopped) |
+| Trade-offs & Wrap-up | no exit (session stopped) | no exit (session stopped) |
 
 ## Checklist changes and decisions
 
-None yet. Each checklist fix bumps the scenario `version` and is listed here with the run that
-showed the mismatch; a mismatch left as is is listed with the decision and its reason.
+None yet. The proposed fixes above are on the per-scenario sub-issues of REA-157 and are not
+applied in REA-154. Each checklist fix bumps the scenario `version` and is listed here with the run
+that showed the mismatch; a mismatch left as is is listed with the decision and its reason.
