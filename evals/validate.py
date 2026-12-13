@@ -35,6 +35,7 @@ from evals.dataset import (
     DecisionCase,
     ReportCase,
     ReportCriterionCase,
+    SessionCase,
     ToolCase,
     _DatasetCase,
     load_cases,
@@ -55,6 +56,7 @@ DATASET_MODELS: dict[str, type[_DatasetCase]] = {
     "component/tool_arguments": ToolCase,
     "component/tool_injection": ToolCase,
     "component/report_criterion": ReportCriterionCase,
+    "session/smoke": SessionCase,
 }
 
 

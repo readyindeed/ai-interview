@@ -61,6 +61,13 @@ provider's rate limit. It is eval pacing only: the gateway's retry policy (M01
 D10) is unchanged, and a fake run, which calls no provider, may not set it.
 ``call_pace_seconds`` (REA-145) paces the calls inside one ``report`` run, which
 starts up to three at once (``evals.pacing``); live runs only.
+
+``suite: session`` (M07 D10, D13; REA-149) runs ``SessionCase``s: one whole
+scripted session per case through the app's services, then an explicit finish
+and an explicit report (``evals/runners/session.py``). It has exactly one arm, a
+whole ``decision-first`` turn on the runtime settings, and no judge. In a live
+session ``pace_seconds`` is the wait before each turn after the first and before
+the report request, and ``call_pace_seconds`` paces the report's criterion calls.
 """
 
 from pathlib import Path
@@ -108,7 +115,13 @@ type ReasoningEffort = Literal["runtime", "none"]
 type ContextStrategy = Literal["phase_summaries", "full_history"]
 # The kind of cases a comparison runs (REA-57).
 type Suite = Literal[
-    "decision", "context_retention", "canvas_grounding", "tools", "report_criterion", "report"
+    "decision",
+    "context_retention",
+    "canvas_grounding",
+    "tools",
+    "report_criterion",
+    "report",
+    "session",
 ]
 # Whether a tools-suite arm offers the phase's tools (REA-92).
 type ToolsMode = Literal["enabled", "disabled"]
@@ -281,9 +294,11 @@ class ComparisonExperiment(BaseModel):
             raise ValueError("pace_seconds is for live runs: a fake run calls no provider")
         if self.call_pace_seconds and self.mode != "live":
             raise ValueError("call_pace_seconds is for live runs: a fake run calls no provider")
-        if self.call_pace_seconds and self.suite != "report":
+        if self.call_pace_seconds and self.suite not in ("report", "session"):
             # Only a whole report job makes several calls at once (M06 A18).
-            raise ValueError("call_pace_seconds is for the report suite only")
+            raise ValueError("call_pace_seconds is for the report and session suites only")
+        if self.suite == "session":
+            self._session_arms()
         if self.suite in DECISION_ONLY_SUITES and any(a.component != "decision" for a in self.arms):
             # A18, D16: these arms are decision calls; the turn graph is not changed.
             raise ValueError(f"a {self.suite} suite runs component: decision arms only")
@@ -307,6 +322,18 @@ class ComparisonExperiment(BaseModel):
             # The D11 table sends reasoning_effort to Baseten only.
             raise ValueError("reasoning_effort other than runtime is for baseten only")
         return self
+
+    def _session_arms(self) -> None:
+        """A session runs the app's whole turns, one configuration (REA-149)."""
+        if len(self.arms) != 1:
+            raise ValueError("a session suite has exactly one arm")
+        (arm,) = self.arms
+        if arm.workflow_version != DECISION_FIRST_WORKFLOW_VERSION or arm.component is not None:
+            raise ValueError("a session suite runs whole decision-first turns (no component)")
+        if arm.reasoning_effort != "runtime":
+            raise ValueError("a session suite runs the runtime reasoning setting")
+        if self.judge is not None:
+            raise ValueError("a session suite has no judge")
 
     @property
     def dataset_path(self) -> Path:

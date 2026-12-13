@@ -33,7 +33,15 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, TextIO
 
-RUN_KINDS = ("workflow", "comparison", "context_retention", "canvas_grounding", "tools", "report")
+RUN_KINDS = (
+    "workflow",
+    "comparison",
+    "context_retention",
+    "canvas_grounding",
+    "tools",
+    "report",
+    "session",
+)
 CONFIG_KEYS = ("mode", "adapter", "split", "heldout_confirmed", "experiment", "versions", "aborted")
 RETRY_FIELDS = ("llm_calls", "retry_attempts", "retried_calls", "rate_limited_attempts")
 UNKNOWN = "unknown"

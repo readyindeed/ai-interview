@@ -1,0 +1,26 @@
+# M07-T10 (REA-104) smoke run configuration for openai, built in REA-149.
+# PAID: each run needs the developers' explicit approval, then --allow-paid, a
+# key and an interactive "yes" (M07 D13: a rerun needs new approval). At least
+# 27 calls without tool steps, summaries or retries: 2 per turn for 10 turns,
+# 6 criterion calls and 1 synthesis. Tool steps (up to 3 more decision calls
+# in a tool turn) and one summary per phase change add calls.
+# OpenAI default model (app.config). The pacing is a cautious guess: OpenAI's
+# limits for the key used are unverified.
+id: m07-session-smoke-openai-live
+description: >-
+  The D13 smoke run on openai: the session/smoke case through every phase,
+  the three tools, finish and report, with debug tracing on and the traces
+  deleted afterwards.
+suite: session
+provider: openai
+model: gpt-5.4-mini
+dataset: evals/datasets/session/smoke/dev/cases.jsonl
+mode: live
+# Seconds before each turn after the first, and before the report request.
+pace_seconds: 4
+# Seconds between two criterion call starts inside the report (evals/pacing.py).
+call_pace_seconds: 1
+arms:
+  - id: decision-first
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5

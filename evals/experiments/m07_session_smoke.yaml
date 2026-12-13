@@ -1,0 +1,20 @@
+# M07-T12 (REA-149): one whole scripted session, keyless (M07 D10, D13, A8).
+# The runner drives the app's own services: scripted candidate turns through
+# every phase (decision-first turns with the bounded tool loop), the canvas
+# saved before the first High-Level Design turn, an explicit finish and an
+# explicit report. Debug tracing is on for the run; the session's traces are
+# deleted afterwards (A10). Fake replay plays each turn's own script: it checks
+# the wiring, not the model. No key, no cost.
+id: m07-session-smoke
+description: >-
+  The session runner on the session/smoke case: every phase, the three tools,
+  finish and report, through the app's services.
+suite: session
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/session/smoke/dev/cases.jsonl
+mode: fake
+arms:
+  - id: decision-first
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5
