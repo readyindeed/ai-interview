@@ -26,6 +26,11 @@ Three kinds of case share the loader:
   decision turn in a later phase with the candidate's semantic graph, the focus
   a grounded question would have, any injected canary, and the fake decision.
 
+* ``SessionCase``, a whole scripted session (``datasets/session/smoke/dev``,
+  M07 D13, REA-149): candidate turns with a phase hint each, a canvas, the tools
+  the script tries to elicit, and the fake answers, run by
+  ``evals/runners/session.py``.
+
 ``DecisionCase`` and ``CanvasGroundingCase`` share ``PhaseCase``: one turn in a
 named phase, after earlier completed turns of that phase, so both are seeded
 the same way (``evals.runners.decision.seed_case``).
@@ -33,6 +38,7 @@ the same way (``evals.runners.decision.seed_case``).
 Any invalid line fails the whole load with its file, line and case id.
 """
 
+import itertools
 import json
 import re
 from collections.abc import Sequence
@@ -1070,6 +1076,180 @@ class ReportCase(_ReportSession):
             except (ValueError, ValidationError) as exc:
                 raise ValueError(f"fake_synthesis: {exc}") from None
         return self
+
+
+# --- Whole sessions (M07 D10, D13, A8; REA-149) ------------------------------------------
+
+# D13: the smoke canvas has at least this many nodes.
+MIN_SESSION_CANVAS_NODES = 5
+
+
+class SessionTurn(BaseModel):
+    """One scripted candidate turn of a whole session.
+
+    ``phase_hint`` is the phase the turn is written for. The runner records it
+    beside the phase the turn really ran in, and never skips or forces a phase
+    with it (the phases stay strictly linear). Fake mode plays
+    ``fake_tool_steps`` (one decision step per list of calls), then
+    ``fake_decision``, whose only evidence placeholder is ``$current``.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    phase_hint: InterviewPhase
+    content: Content
+    fake_tool_steps: tuple[tuple[FakeToolCall, ...], ...] = ()
+    fake_decision: FakeDecision
+
+    def fake_requested(self) -> list[str]:
+        return [call.name for step in self.fake_tool_steps for call in step]
+
+
+class TargetTool(BaseModel):
+    """A tool the script is written to elicit, and the phase it should come in (D13)."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    tool: ToolName
+    phase: InterviewPhase
+
+
+class SessionReportScript(BaseModel):
+    """What fake mode answers for the report: criterion answers by criterion id and
+    the synthesis. A criterion without one gets the demo ``insufficient_evidence``."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    criteria: dict[str, FakeAnswer] = Field(default_factory=dict)
+    synthesis: FakeAnswer | None = None
+
+
+class SessionCase(_DatasetCase):
+    """A whole scripted session: the ``session`` suite (``evals/runners/session.py``).
+
+    ``turns`` are sent in order, each as a new turn of one session. ``canvas`` is
+    the candidate's semantic graph (M04 IDs), saved as the draft just before the
+    first turn written for High-Level Design. After the turns the session is
+    finished and its report requested. ``target_tools`` are the tools the script
+    tries to elicit; a tool the model did not call is recorded "not exercised".
+
+    Fake answers cite messages as ``M<n>`` over the turns (candidate, then the
+    reply), and the canvas at report time as ``$canvas:final``.
+    """
+
+    canvas: dict[str, Any]
+    turns: tuple[SessionTurn, ...] = Field(min_length=1)
+    target_tools: tuple[TargetTool, ...] = ()
+    fake_report: SessionReportScript = SessionReportScript()
+
+    def graph(self) -> SemanticGraphV1:
+        graph, _ = validate_canvas(self.canvas, _empty_layout())
+        return graph
+
+    @property
+    def canvas_turn(self) -> int:
+        """The index of the turn before which the canvas is saved."""
+        return next(i for i, t in enumerate(self.turns) if t.phase_hint == "high_level_design")
+
+    @model_validator(mode="after")
+    def _session(self) -> Self:
+        try:
+            graph = self.graph()
+        except CanvasValidationError as exc:
+            codes = "; ".join(f"{d.path}: {d.code}" for d in exc.details)
+            raise ValueError(f"invalid canvas: {codes}") from None
+        if len(graph.nodes) < MIN_SESSION_CANVAS_NODES:
+            raise ValueError(f"the canvas needs at least {MIN_SESSION_CANVAS_NODES} nodes")
+        order = [p.value for p in INTERVIEW_PHASE_ORDER]
+        hints = [order.index(t.phase_hint) for t in self.turns]
+        if hints[0] != 0 or any(b < a for a, b in itertools.pairwise(hints)):
+            raise ValueError("phase hints must start at problem_introduction and never go back")
+        if "high_level_design" not in {t.phase_hint for t in self.turns}:
+            raise ValueError("no turn is written for high_level_design, where the canvas is saved")
+        for index, turn in enumerate(self.turns):
+            try:
+                self._check_turn(turn)
+            except ValueError as exc:
+                raise ValueError(f"turns[{index}]: {exc}") from None
+        self._check_targets()
+        self._check_report()
+        return self
+
+    def _check_turn(self, turn: SessionTurn) -> None:
+        offered = {spec.name.value for spec in tools_for_phase(Phase(turn.phase_hint))}
+        steps = turn.fake_tool_steps
+        if any(not step for step in steps):
+            raise ValueError("a fake tool step needs at least one call")
+        if len(steps) > MAX_TOOL_ITERATIONS:
+            raise ValueError(f"at most {MAX_TOOL_ITERATIONS} fake tool steps (D1)")
+        if sum(len(step) for step in steps) > MAX_TOOL_CALLS:
+            raise ValueError(f"at most {MAX_TOOL_CALLS} fake tool calls (D1)")
+        outside = sorted(set(turn.fake_requested()) - offered)
+        if outside:
+            raise ValueError(f"{', '.join(outside)} is not offered in {turn.phase_hint}")
+        try:
+            raw = turn.fake_decision.render(history_ids=(), current_id="current")
+            InterviewDecision.model_validate_json(raw)
+        except (ValueError, ValidationError) as exc:
+            raise ValueError(f"the fake decision does not parse: {exc}") from None
+
+    def _check_targets(self) -> None:
+        seen = [(t.tool, t.phase) for t in self.target_tools]
+        if len(set(seen)) != len(seen):
+            raise ValueError("target_tools has a repeated entry")
+        for target in self.target_tools:
+            allowed = {spec.name.value for spec in tools_for_phase(Phase(target.phase))}
+            if target.tool not in allowed:
+                raise ValueError(f"target tool {target.tool} is not offered in {target.phase}")
+            if not any(
+                t.phase_hint == target.phase and target.tool in t.fake_requested()
+                for t in self.turns
+            ):
+                # Fake mode checks the wiring: its script calls every target tool.
+                raise ValueError(f"no fake turn in {target.phase} calls {target.tool}")
+
+    def _check_answer(self, answer: dict[str, Any]) -> None:
+        """Every alias an answer cites is a message of the transcript or the final canvas."""
+        graph = self.graph()
+        for ref in _refs(answer):
+            alias = ref.get("alias")
+            if not isinstance(alias, str):
+                continue
+            message = _MESSAGE_ALIAS.match(alias)
+            if message is not None:
+                if int(message.group(1)) > 2 * len(self.turns):
+                    raise ValueError(f"cites {alias}, which is not a message of the case")
+                continue
+            if alias != FINAL_CANVAS:
+                raise ValueError(f"cites {alias!r}: use M<n> or {FINAL_CANVAS}")
+            missing = [i for i in ref.get("node_ids") or [] if i not in {n.id for n in graph.nodes}]
+            missing += [
+                i for i in ref.get("edge_ids") or [] if i not in {e.id for e in graph.edges}
+            ]
+            if missing:
+                raise ValueError(f"cites {', '.join(missing)}, not in the canvas")
+
+    def _check_report(self) -> None:
+        stand_ins = {FINAL_CANVAS: "R1"}
+        for criterion_id, answer in self.fake_report.criteria.items():
+            if answer.json_answer is None:
+                raise ValueError(f"fake_report.criteria.{criterion_id}: script it as json")
+            try:
+                self._check_answer(answer.json_answer)
+                result = _criterion_result(answer, stand_ins)
+            except (ValueError, ValidationError) as exc:
+                raise ValueError(f"fake_report.criteria.{criterion_id}: {exc}") from None
+            if result.criterion_id != criterion_id:
+                raise ValueError(f"fake_report.criteria.{criterion_id} is for another criterion")
+        synthesis = self.fake_report.synthesis
+        if synthesis is not None:
+            try:
+                for key in ("strengths", "weaknesses", "recommendations"):
+                    for item in (synthesis.json_answer or {}).get(key) or []:
+                        self._check_answer(item)
+                SynthesisOutput.model_validate_json(synthesis.render(stand_ins))
+            except (ValueError, ValidationError) as exc:
+                raise ValueError(f"fake_report.synthesis: {exc}") from None
 
 
 @overload

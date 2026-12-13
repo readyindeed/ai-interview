@@ -11,6 +11,7 @@ uv run python -m evals run evals/experiments/m02_single_vs_decision_first.yaml #
 uv run python -m evals run evals/experiments/m03_context_retention.yaml        # M03 retention
 uv run python -m evals run evals/experiments/m04_canvas_grounding.yaml         # M04 canvas grounding
 uv run python -m evals run evals/experiments/m05_tools.yaml                    # M05 tool use
+uv run python -m evals run evals/experiments/m07_session_smoke.yaml            # M07 whole session
 uv run python -m evals rejudge evals/experiments/m04_canvas_grounding.yaml evals/results/<run>.json --judge canvas_grounding@3
 uv run python -m evals relabel evals/results/<report run>.json                 # report labels, no calls
 uv run python -m evals validate                                                # keyless data checks (CI)
@@ -44,6 +45,8 @@ those sessions there. Use the disposable test database, not the one you use for 
 | `runners/grounding.py` | Saves a `CanvasGroundingCase`'s graph as the draft (with a marker layout), lets `begin_turn` freeze it, then runs a `component: decision` arm (REA-94) |
 | `runners/tools.py` | Seeds a `ToolCase` (canvas and active constraints included) and runs its turn through the bounded tool loop, with the phase's tools or with none (REA-92) |
 | `runners/report.py` | Seeds a completed interview from a report case, requests its report and runs one criterion call or the whole report graph; `without_anchors` is the eval-only unanchored renderer (REA-79) |
+| `datasets/session/smoke/dev/cases.jsonl` | 1 scripted `url-shortener` session (REA-149), validated as `SessionCase`: 10 candidate turns through every phase, a 7-node canvas, the three target tools and the fake answers. No held-out split |
+| `runners/session.py`, `session.py` | Runs a `SessionCase` as one whole session through the app's services, then finish and report, and writes its result (REA-149) |
 | `runners/reasoning.py` | The eval-only Baseten adapter that sends `reasoning_effort="none"` for a `reasoning_effort: none` arm. The app never imports it |
 | `evaluators/deterministic.py` | M01's five evaluators: canary absent, non-empty output, exactly one terminal event, turn completed, metrics captured |
 | `evaluators/decision.py` | M02's checks (`schema_valid`, `intent_match`, `action_match`, `transition_valid`, `guard_override_rate`, plus `turn_completed`) and the metrics of one arm |
@@ -237,6 +240,39 @@ phases, turns, canvases, coverage and constraints, and the answers the fake adap
 - Results, the pending paid runs, the limits and recovery reviews are in
   [`M06-report-evaluation.md`](../docs/development/experiments/M06-report-evaluation.md).
 
+## Session runner (M07 D10, D13, A10; REA-149)
+
+A comparison with `suite: session` runs `SessionCase`s: each one whole session, through the
+app's own services, not HTTP. It is the runner of the D13 provider smoke runs (REA-104, REA-151).
+
+- **The experiment** has exactly one arm, a whole `decision-first` turn on the runtime settings,
+  and no judge. The dataset has no held-out split.
+- **A run** creates the session (provider, models and capability snapshot frozen as in the app),
+  switches debug tracing on (`DebugTracing.set`, the function `PUT /api/settings/debug-tracing`
+  calls), then sends each scripted turn: `begin_turn` and `workflow.runner.run_turn`, with the
+  app's gateway factory (`app.factory.default_gateway_factory`), so every call passes the
+  gateway's capability check. The canvas is saved as the draft just before the first turn written
+  for High-Level Design. After the turns: an explicit finish (`lifecycle.finish`) unless a turn
+  already completed the session, then an explicit report (`request_report`, then the report
+  graph on an in-memory checkpointer, as the report suite runs it). Last, always, the session's
+  traces are counted by kind and deleted with `debug_traces.delete_debug_traces`, the function
+  `DELETE /api/debug-traces` calls, and tracing is switched off. Report calls write no traces.
+- **`phase_hint`** is recorded beside the phase each turn really ran in. The runner never skips
+  or forces a phase with it. The first failed turn stops the session (no finish, no report); the
+  rest are listed as not sent. The runner makes no retry of its own.
+- **Tools.** Each target tool is `exercised` (a successful call in its phase) or `not exercised`,
+  never a pass or a fail. Every tool call is listed with its status.
+- **Checks:** `turns_completed`, `all_phases_reached`, `finished`, `report_completed`,
+  `canary_absent`, `traces_deleted`.
+- **Result** (`kind: "session"`): per turn the hint, the phase, the outcome, the reply and the tool
+  calls; the finish, the report's statuses, the failures with their error codes, the pacing waits
+  and the trace counts (never a payload). Per arm the usage with the unknown cost apart and the
+  retry counters, turn and report latency. `compare` reads two session results.
+- **Pacing** (live): `pace_seconds` before each turn after the first and before the report request;
+  `call_pace_seconds` between the report's criterion call starts.
+- **Fake mode** plays each turn's own tool steps and decision (`$current` is the turn's message)
+  and the case's `fake_report`. It checks the wiring, not the model.
+
 ## Pacing and retries (REA-119)
 
 A live provider may rate-limit a run: in the first Baseten comparisons, most cases got at least one `429`.
@@ -363,6 +399,7 @@ Live experiment configurations (each new run needs its own approval):
 | `m04_canvas_grounding_baseten_live.yaml` | canvas grounding on the dev cases, one decision call per case, with the optional `canvas_grounding@3` judge; also the configuration of a live `rejudge` of a stored dev run (judge calls only) |
 | `m05_tools_baseten_live.yaml` | tool use on the dev cases, with tools and with tools disabled; 1 to 4 decision calls per tool-enabled run, `pace_seconds: 12` |
 | `m07_tool_selection_baseten_live.yaml` | the M05 tool run on the `tool_selection` dataset alone, so `--split heldout` can run it (the argument and injection datasets have no held-out split) (REA-150) |
+| `m07_session_smoke_openai_live.yaml`, `m07_session_smoke_baseten_live.yaml` | the D13 smoke run (REA-104): the `session/smoke` case through every phase, finish and report, with pacing; at least 27 calls |
 | `m06_report_provider_smoke_baseten_live.yaml` | one report job per strategy on one case (9 calls without retries), to see whether Baseten accepts the report calls; no judge |
 | `m06_report_single_vs_parallel_baseten_live.yaml` | whole report jobs, parallel vs single-pass, on the workflow dev cases, `call_pace_seconds: 4`, with the optional `report_evidence_support@1` judge |
 | `m06_report_anchored_vs_unanchored_baseten_live.yaml` | one criterion call per component dev case, with and without the score anchors, with the optional judge |

@@ -27,6 +27,7 @@ from app.interview.phase_summaries import ensure_phase_summaries
 from app.llm.contracts import ModelConfig, Usage
 from app.llm.fake import FakeLlmAdapter, FakeStream, FakeStructured
 from app.llm.gateway import AttemptRecorder, AttemptTracer, LlmGateway
+from app.observability import debug_traces
 from app.observability.debug_traces import MAX_PAYLOAD_BYTES, REDACTION_VERSION, DebugTraceWriter
 from app.observability.llm_calls import record_llm_call
 from app.observability.logging import REDACTED
@@ -484,6 +485,36 @@ async def test_delete_removes_traces_and_leaves_domain_data_unchanged(
     after = await table_counts(sessionmaker)
     assert after["debug_traces"] == 0
     assert {t: after[t] for t in DOMAIN_TABLES} == {t: before[t] for t in DOMAIN_TABLES}
+
+
+async def test_the_delete_route_and_the_eval_runner_share_one_service_function(
+    sessionmaker: Maker, started: Started, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """REA-149 (M07 A10): the session runner deletes traces through the function the
+    route calls, not through HTTP, so both delete the same rows the same way."""
+    client, gateways = started.client, started.gateways
+    await set_tracing(client, enabled=True)
+    gateways.queue.extend([fake_turn(), fake_turn()])
+    first = await new_session(client)
+    second = await new_session(client)
+    await completed_turn(client, first, "Ready.")
+    await completed_turn(client, second, "Ready.")
+    calls: list[uuid.UUID | None] = []
+    real = debug_traces.delete_debug_traces
+
+    async def spy(maker: Maker, *, session_id: uuid.UUID | None = None) -> int:
+        calls.append(session_id)
+        return await real(maker, session_id=session_id)
+
+    monkeypatch.setattr(debug_traces, "delete_debug_traces", spy)
+    response = await client.delete(TRACES_URL, params={"session_id": str(first)}, headers=MUTATION)
+    assert response.status_code == 204
+    assert calls == [first]
+    assert await trace_rows(sessionmaker, first) == []
+
+    remaining = len(await trace_rows(sessionmaker, second))
+    assert await real(sessionmaker, session_id=second) == remaining > 0
+    assert await trace_rows(sessionmaker) == []
 
 
 # --- The list endpoint -----------------------------------------------------------------

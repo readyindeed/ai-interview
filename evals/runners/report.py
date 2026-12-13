@@ -430,7 +430,7 @@ async def run_report_case(
     if isinstance(case, ReportCriterionCase):
         run = await _criterion_call(gateway, given, job, case, arm)
     else:
-        run = await _whole_report(sessionmaker, gateway, job, case, call_pace_seconds)
+        run = await run_report_job(sessionmaker, gateway, job, call_pace_seconds)
     calls = await read_job_calls(sessionmaker, job.id)
     return ReportRun(
         case=case,
@@ -448,7 +448,7 @@ async def run_report_case(
 
 
 @dataclass(frozen=True)
-class _Outcome:
+class ReportOutcome:
     outcome: str
     error_code: str | None = None
     results: tuple[CriterionResult, ...] = ()
@@ -459,7 +459,7 @@ class _Outcome:
 
 async def _criterion_call(
     gateway: LlmGateway, given: ReportInput, job: ReportJob, case: ReportCriterionCase, arm: Arm
-) -> _Outcome:
+) -> ReportOutcome:
     correlation = report_correlation(
         session_id=job.session_id, job_id=job.id, parent_execution_id=uuid.uuid4()
     )
@@ -470,8 +470,8 @@ async def _criterion_call(
     try:
         evaluation = await evaluate(gateway, given, case.criterion_id, correlation=correlation)
     except (LlmError, ReportRunError) as exc:
-        return _Outcome("failed", exc.code, job_ms=_ms(started))
-    return _Outcome("completed", results=(evaluation.result,), job_ms=_ms(started))
+        return ReportOutcome("failed", exc.code, job_ms=_ms(started))
+    return ReportOutcome("completed", results=(evaluation.result,), job_ms=_ms(started))
 
 
 def with_call_pacing(deps: ReportDeps, call_pace_seconds: float) -> ReportDeps:
@@ -486,13 +486,16 @@ def with_call_pacing(deps: ReportDeps, call_pace_seconds: float) -> ReportDeps:
     )
 
 
-async def _whole_report(
+async def run_report_job(
     sessionmaker: Sessionmaker,
     gateway: LlmGateway,
     job: ReportJob,
-    case: ReportCase,
     call_pace_seconds: float,
-) -> _Outcome:
+) -> ReportOutcome:
+    """The whole report of a ``pending`` job, as the app's runner runs it: marked
+    running, the graph on the job's evidence, ``failed`` with the error's code.
+    On an in-memory checkpointer, paced when ``call_pace_seconds`` is set. The
+    session runner (REA-149) uses it too."""
     # Here, not at the top: app.reports.graph has set the offline environment by now.
     from langgraph.checkpoint.memory import InMemorySaver
 
@@ -524,7 +527,7 @@ async def _whole_report(
     evaluations = values.get("evaluations", {})
     results = tuple(evaluations[c].result for c in order if c in evaluations)
     scores = values.get("scores")
-    return _Outcome(
+    return ReportOutcome(
         "failed" if code is not None else "completed",
         code,
         results=results,

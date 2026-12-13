@@ -218,8 +218,9 @@ def test_call_pacing_is_for_live_runs() -> None:
         _experiment("report", REPORT_DEV, {"id": "p"}, call_pace_seconds=4)
 
 
-def test_call_pacing_is_for_the_report_suite_only() -> None:
-    with pytest.raises(ValidationError, match="call_pace_seconds is for the report suite"):
+def test_call_pacing_is_for_the_report_and_session_suites_only() -> None:
+    # REA-149: a session's report job paces its criterion calls too.
+    with pytest.raises(ValidationError, match="call_pace_seconds is for the report and session"):
         _experiment(
             "report_criterion", CRITERION_DEV, {"id": "p"}, mode="live", call_pace_seconds=4
         )

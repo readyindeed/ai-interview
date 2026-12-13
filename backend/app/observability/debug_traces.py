@@ -341,7 +341,24 @@ class DebugTraceWriter:
             await self.write(kind, payload, llm_call_id=llm_call_id)
 
 
-# --- Retention ----------------------------------------------------------------------
+# --- Deletion and retention ---------------------------------------------------------
+
+
+async def delete_debug_traces(
+    sessionmaker: Sessionmaker, *, session_id: uuid.UUID | None = None
+) -> int:
+    """Deletes every trace, or one session's; returns how many.
+
+    ``DELETE /api/debug-traces`` calls it, and so does the eval session runner
+    (REA-149, M07 A10), which deletes its session's traces without HTTP. Only
+    ``debug_traces`` is touched: sessions, turns, messages and ``llm_calls`` stay.
+    """
+    statement = delete(DebugTrace)
+    if session_id is not None:
+        statement = statement.where(DebugTrace.session_id == session_id)
+    async with sessionmaker() as db, db.begin():
+        result = await db.execute(statement)
+    return int(result.rowcount or 0)  # type: ignore[attr-defined]
 
 
 async def prune_debug_traces(sessionmaker: Sessionmaker, *, now: datetime) -> int:

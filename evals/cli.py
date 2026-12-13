@@ -64,6 +64,11 @@ after the paid ``yes`` when live; no judge. Every result records its ``split``
 and ``heldout_confirmed``. The paid prompt also shows the split and an
 estimated cost, which is unknown before a run.
 
+A comparison with ``suite: session`` (M07 D10, D13; REA-149) runs ``SessionCase``s
+(``evals.session``): one whole scripted session per case through the app's
+services, then an explicit finish and an explicit report, with debug tracing on
+and the session's traces deleted afterwards (``evals/runners/session.py``).
+
 ``python -m evals validate`` (REA-97) checks datasets, provenance, judges,
 experiments and labels without a database or a key (``evals.validate``); exit 1
 lists every problem. ``python -m evals compare <a.json> <b.json>`` prints the
@@ -95,6 +100,7 @@ from app.persistence.database import build_engine, build_sessionmaker
 from app.settings.credentials import CredentialStore
 from evals import comparison, grounding, rejudge, relabel, retention
 from evals import report as report_suite
+from evals import session as session_suite
 from evals import tools as tool_suite
 from evals.dataset import (
     CanvasGroundingCase,
@@ -105,6 +111,7 @@ from evals.dataset import (
     PhaseCase,
     ReportCase,
     ReportCriterionCase,
+    SessionCase,
     ToolCase,
     load_cases,
 )
@@ -400,6 +407,7 @@ def select_cases[
     | ToolCase
     | ReportCriterionCase
     | ReportCase
+    | SessionCase
 ](experiment: ComparisonExperiment, cases: Sequence[C]) -> list[C]:
     """The experiment's ``cases``, in their order; every case when it names none."""
     if experiment.cases is None:
@@ -490,6 +498,68 @@ def check_report_cases(
                 f"case {case.id!r}: fake_results must script the rubric's criteria "
                 f"({', '.join(missing)})"
             )
+
+
+def check_session_cases(cases: Sequence[SessionCase], catalog: ScenarioCatalog) -> None:
+    """Every session case against its scenario (REA-149): the coverage items its fake
+    decisions name are checklist items of the hinted phase, the constraints its fake
+    ``add_constraint`` calls name exist, and its fake report criteria are the rubric's.
+    A typo would otherwise only show as a guard or tool result."""
+    for case in cases:
+        scenario = catalog.get(case.scenario_id)
+        if scenario is None:
+            raise RunRefused(f"unknown scenario in the dataset: {case.scenario_id}")
+        constraints = {c.id for c in scenario.meta.constraints}
+        for index, turn in enumerate(case.turns):
+            items = {i.id for i in scenario.meta.phases.for_phase(turn.phase_hint).checklist}
+            answer = turn.fake_decision.json_answer or {}
+            named = {
+                u.get("item_id")
+                for u in answer.get("coverage_updates") or []
+                if isinstance(u, dict)
+            }
+            unknown = sorted(str(i) for i in named - items)
+            if unknown:
+                raise RunRefused(
+                    f"case {case.id!r} turn {index}: no checklist item "
+                    f"{', '.join(unknown)} in {turn.phase_hint}"
+                )
+            for step in turn.fake_tool_steps:
+                for call in step:
+                    wanted = (call.arguments or {}).get("constraint_id")
+                    if call.name == "add_constraint" and wanted not in constraints:
+                        raise RunRefused(
+                            f"case {case.id!r} turn {index}: no constraint {wanted} in the scenario"
+                        )
+        criteria = {c.id for c in scenario.rubric.criteria}
+        unknown = sorted(set(case.fake_report.criteria) - criteria)
+        if unknown:
+            raise RunRefused(f"case {case.id!r}: no criterion {', '.join(unknown)} in the rubric")
+
+
+def session_details(
+    experiment: ComparisonExperiment, cases: Sequence[SessionCase], catalog: ScenarioCatalog
+) -> list[str]:
+    """What a live session run will do: turns, the least calls and the pacing."""
+    turns = sum(len(case.turns) for case in cases)
+    pace = experiment.pace_seconds
+    # A wait before every turn after the first, and before each report request.
+    waits = sum(len(case.turns) for case in cases)
+    pacing = (
+        f"pacing: {pace:g} s before each turn after the first and before the report "
+        f"(at most {waits * pace:g} s of waiting in all)"
+        if pace
+        else "pacing: none"
+    )
+    return [
+        f"arm: {experiment.arms[0].id}",
+        f"cases: {len(cases)}; turns: {turns}, then finish and report",
+        f"calls: at least {session_suite.least_calls(cases, catalog)} (tool steps, phase "
+        "summaries and transient retries add calls)",
+        pacing,
+        _call_pacing(experiment),
+        "debug tracing: on for the run; the session's traces are deleted afterwards",
+    ]
 
 
 def tools_details(experiment: ComparisonExperiment, cases: Sequence[ToolCase]) -> list[str]:
@@ -955,6 +1025,56 @@ def execute_report(
     return EXIT_PASSED if report_suite.failed_runs(result) == 0 else EXIT_FAILED
 
 
+def execute_session(
+    experiment: ComparisonExperiment,
+    cases: Sequence[SessionCase],
+    catalog: ScenarioCatalog,
+    settings: Settings,
+    *,
+    results_dir: Path,
+    stdout: TextIO,
+    stderr: TextIO,
+    heldout_confirmed: bool = False,
+) -> int:
+    """``execute_tools`` for a session suite: every case as one whole session."""
+    configure_logging(settings, stream=stderr)
+    register_settings_secrets(settings)
+    progress = session_suite.Progress()
+    aborted: dict[str, str | None] | None = None
+    started_at = datetime.now(UTC)
+    try:
+        asyncio.run(
+            session_suite.run_all(
+                settings, credentials_for(settings), catalog, experiment, cases, progress
+            )
+        )
+    except (Exception, KeyboardInterrupt, asyncio.CancelledError) as exc:
+        # The type only: exception text can quote the database URL or request content.
+        logger.error("eval_run_failed", error_type=type(exc).__name__, case=progress.current)
+        aborted = {"error_type": type(exc).__name__, "at_case": progress.current}
+    result = session_suite.build_session_result(
+        experiment=experiment,
+        adapter=settings.llm_adapter,
+        catalog=catalog,
+        cases=cases,
+        runs=progress.runs,
+        started_at=started_at,
+        finished_at=datetime.now(UTC),
+        aborted=aborted,
+    )
+    _stamp(result, experiment, heldout_confirmed)
+    path = write_result(results_dir, result)
+    session_suite.print_summary(result, stdout)
+    stdout.write(f"result: {path}\n")
+    if aborted is not None:
+        stderr.write(
+            f"error: the run stopped at {aborted['at_case']!r} ({aborted['error_type']}); "
+            f"the {len(progress.runs)} finished session(s) are in {path}\n"
+        )
+        return EXIT_REFUSED
+    return EXIT_PASSED if session_suite.failed_runs(result) == 0 else EXIT_FAILED
+
+
 def execute_tools(
     experiment: ComparisonExperiment,
     datasets: Sequence[tuple[Path, Sequence[ToolCase]]],
@@ -1060,6 +1180,7 @@ def main(
     tool_datasets: list[tuple[Path, list[ToolCase]]] = []
     tool_cases: list[ToolCase] = []
     report_cases: list[ReportCriterionCase | ReportCase] = []
+    session_cases: list[SessionCase] = []
     try:
         experiment = with_split(load_experiment(args.experiment), args.split)
         heldout = args.split == "heldout"
@@ -1133,6 +1254,12 @@ def main(
                         f"judge call budget {experiment.judge.max_calls} is below the "
                         f"{most} calls the run could need (8 per criterion result)"
                     )
+        elif isinstance(experiment, ComparisonExperiment) and experiment.suite == "session":
+            cases = []
+            session_cases = select_cases(
+                experiment, load_cases(experiment.dataset_path, SessionCase)
+            )
+            check_session_cases(session_cases, catalog)
         elif isinstance(experiment, ComparisonExperiment) and experiment.suite == "tools":
             cases = []
             tool_datasets = load_tool_datasets(experiment)
@@ -1198,6 +1325,8 @@ def main(
                     details = tools_details(experiment, tool_cases)
                 elif experiment.suite in REPORT_SUITES:
                     details = report_details(experiment, report_cases, catalog)
+                elif experiment.suite == "session":
+                    details = session_details(experiment, session_cases, catalog)
                 else:
                     details = comparison_details(experiment, decision_cases)
             if args.judge is not None and isinstance(experiment, ComparisonExperiment):
@@ -1238,6 +1367,7 @@ def main(
                 + len(grounding_cases)
                 + len(tool_cases)
                 + len(report_cases)
+                + len(session_cases)
             )
             confirm_heldout(experiment, selected, stdin=stdin, stdout=stdout)
     except (ExperimentError, DatasetError, RunRefused) as exc:
@@ -1254,6 +1384,17 @@ def main(
             stderr=stderr,
             heldout_confirmed=heldout,
             **({"judge_name": args.judge} if args.judge is not None else {}),
+        )
+    if isinstance(experiment, ComparisonExperiment) and experiment.suite == "session":
+        return execute_session(
+            experiment,
+            session_cases,
+            catalog,
+            settings,
+            results_dir=args.results_dir,
+            stdout=stdout,
+            stderr=stderr,
+            heldout_confirmed=heldout,
         )
     if isinstance(experiment, ComparisonExperiment) and experiment.suite == "tools":
         return execute_tools(

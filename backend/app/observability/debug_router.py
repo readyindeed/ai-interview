@@ -6,7 +6,8 @@
 * ``GET /debug-traces?session_id=&turn_id=&limit=`` -> ``{items}``, newest
   first; ``limit`` 1 to 200, default 50.
 * ``DELETE /debug-traces[?session_id=]`` -> 204. Deletes from ``debug_traces``
-  only; sessions, turns, messages, ``llm_calls`` and summaries stay.
+  only (``debug_traces.delete_debug_traces``); sessions, turns, messages,
+  ``llm_calls`` and summaries stay.
 
 PUT and DELETE are unsafe methods, so ``OriginMiddleware`` applies the M00 D7
 CSRF checks first. Errors use the M00 D6 body. The stored payloads are already
@@ -19,8 +20,9 @@ from typing import Annotated, Any
 
 from fastapi import APIRouter, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, StrictBool
-from sqlalchemy import delete, select
+from sqlalchemy import select
 
+from app.observability import debug_traces
 from app.observability.debug_traces import DebugTracing, Sessionmaker
 from app.observability.models import DebugTrace
 
@@ -100,9 +102,6 @@ async def list_debug_traces(
 
 @router.delete("/debug-traces", status_code=204, response_class=Response)
 async def delete_debug_traces(request: Request, session_id: uuid.UUID | None = None) -> Response:
-    statement = delete(DebugTrace)
-    if session_id is not None:
-        statement = statement.where(DebugTrace.session_id == session_id)
-    async with _sessionmaker(request)() as db, db.begin():
-        await db.execute(statement)
+    # The service function, shared with the eval session runner (REA-149).
+    await debug_traces.delete_debug_traces(_sessionmaker(request), session_id=session_id)
     return Response(status_code=204)
