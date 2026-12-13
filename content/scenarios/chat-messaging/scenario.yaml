@@ -1,7 +1,7 @@
 # Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
 schema_version: 3
 id: chat-messaging
-version: 1
+version: 2
 title: Design a Chat Messaging Service
 summary: >-
   Design a messaging service for one-to-one and small group chats, with

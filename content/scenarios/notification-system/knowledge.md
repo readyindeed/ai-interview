@@ -27,7 +27,7 @@ many different designs are valid.
 - Text messages cost money per message; email and push are much cheaper. The
   channel mix affects cost and provider limits.
 - Each notification record with its status is a few hundred bytes; keeping 90
-  days of history is tens of terabytes.
+  days of history (about 45 billion records) is about ten to twenty terabytes.
 
 ## Building blocks
 

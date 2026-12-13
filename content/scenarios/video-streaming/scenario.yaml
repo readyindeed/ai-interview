@@ -1,7 +1,7 @@
 # Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
 schema_version: 3
 id: video-streaming
-version: 1
+version: 2
 title: Design a Video Streaming Platform
 summary: >-
   Design a platform where creators upload videos and millions of viewers watch

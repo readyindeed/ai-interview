@@ -24,8 +24,9 @@ many different designs are valid.
 - Data: the distinct queries worth suggesting are a small part of all queries.
   Keeping, for example, 100 million queries of about 30 bytes with counts is a
   few GB, which fits in memory on one machine; replicas are needed for load.
-- Precomputing the top 10 for every prefix multiplies storage by the average
-  query length, which is still manageable.
+- Precomputing the top 10 for every prefix multiplies storage by up to the
+  average query length: tens of GB rather than a few. That still fits in the
+  memory of one large server, but no longer of a small one.
 
 ## Data structures
 

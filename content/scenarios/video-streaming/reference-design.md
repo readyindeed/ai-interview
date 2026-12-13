@@ -18,7 +18,7 @@ and accept alternatives that meet the same requirements.
 1. **Upload service** issues pre-signed URLs; the client uploads the original
    in resumable chunks straight to object storage.
 2. **Processing pipeline:** an upload event creates a job; a splitter cuts the
-   video into 10-second pieces; transcoding workers (autoscaled, reading from a
+   video into 8-second pieces; transcoding workers (autoscaled, reading from a
    queue) encode each piece into the quality ladder; a packager writes 4-second
    segments and manifests to object storage.
 3. **Metadata service** stores videos, owners, processing state and manifest

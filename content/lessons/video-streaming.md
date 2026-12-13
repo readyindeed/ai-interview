@@ -2,7 +2,7 @@
 schema_version: 1
 id: video-streaming
 scenario_id: video-streaming
-version: 1
+version: 2
 title: "Lesson: segments, bitrates and the edge"
 ---
 
@@ -29,8 +29,8 @@ within about two seconds and rarely buffer.
 
 ## 2. Estimate the two big numbers
 
-- **Storage:** 300,000 hours uploaded per day at about 1 GB per hour is 300 TB
-  of originals per day, plus the transcoded qualities.
+- **Storage:** 300,000 hours uploaded per day at about 4 GB per hour is about
+  1.2 PB of originals per day, plus the transcoded qualities.
 - **Bandwidth:** 5 million people watching at 3 Mbit/s is 15 Tbit/s. No single
   data center serves that; a content delivery network (CDN) does.
 

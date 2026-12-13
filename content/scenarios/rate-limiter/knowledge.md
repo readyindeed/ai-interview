@@ -76,9 +76,9 @@ limit can be exceeded briefly by up to the traffic of one sync interval.
 ### Per-server limit shares
 
 The limit is divided among servers (for example 1,000 per minute across 10
-servers gives 100 each), with sticky routing by client key. No shared store
-at all; uneven routing or a changing number of servers makes limits
-inaccurate.
+servers gives 100 each), and the load balancer spreads each client's requests
+evenly, for example round robin. No shared store at all; uneven routing or a
+changing number of servers makes limits inaccurate.
 
 ## Common mistakes
 
