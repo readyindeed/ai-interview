@@ -16,6 +16,7 @@ import type {
 } from '../api/interview'
 import { FlushError } from '../canvas/autosave'
 import ChatView from './ChatView'
+import { expectInert, HOSTILE_MARKDOWN } from '../test/hostileContent'
 
 const SESSION = '11111111-1111-4111-8111-111111111111'
 const TURN = '22222222-2222-4222-8222-222222222222'
@@ -996,6 +997,25 @@ describe('ChatView', () => {
     expect(assistant.querySelector('strong')?.textContent).toBe('Scale')
     expect(assistant.querySelector('img')).toBeNull()
     expect(assistant.textContent).not.toContain('<img')
+  })
+
+  it('keeps hostile model text inert in the transcript (REA-99)', async () => {
+    session = detail({
+      messages: [
+        {
+          id: 'm1',
+          turn_id: TURN,
+          role: 'assistant',
+          content: HOSTILE_MARKDOWN,
+          created_at: '2026-11-30T10:00:02Z',
+        },
+      ],
+    })
+    render(<ChatView sessionId={SESSION} onConfigureKey={() => undefined} />)
+    const transcript = await screen.findByRole('region', { name: 'Transcript' })
+    const [assistant] = within(transcript).getAllByRole('article')
+    expect(assistant.textContent).toContain('Intro')
+    expectInert(transcript)
   })
 
   it('renders the streamed answer as safe Markdown', async () => {

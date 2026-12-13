@@ -5,7 +5,8 @@ BSD-3-Clause, Apache-2.0, ISC, PSF-2.0, MPL-2.0), each with the reason it is acc
 their locked versions are in [third-party-licenses.md](third-party-licenses.md);
 `tests/unit/test_license_notes.py` fails if a package listed there with another license has no entry here.
 
-This is the project's own record, not legal advice. The full audit is M07-T08 (REA-99).
+This is the project's own record, not legal advice. The audit that produced it is M07-T08 (REA-99); its
+commands and results are in [third-party-licenses.md](third-party-licenses.md#audit-m07-t08-rea-99-2026-12-13).
 
 ## 1. psycopg: LGPL-3.0-only
 
@@ -28,9 +29,58 @@ asyncpg.
   `AGENTS.md` §10). Each install, including a local `docker compose build`, downloads psycopg from PyPI,
   so the user can install a different compatible version.
 
-**Native libraries in `psycopg-binary`:** the wheel bundles compiled libraries, each under its own license.
-The macOS wheel of 3.3.9 has libpq, OpenSSL, Kerberos and OpenLDAP; the set depends on the platform, and the
-Linux wheel the Docker image installs was not inspected. Their licenses are not reviewed here
-(OpenLDAP's, for one, is not on the allowlist); that is part of the full audit in REA-99.
+**Native libraries in `psycopg-binary`** (REA-99): the wheel bundles compiled libraries, each under its own
+license. The Docker image installs the Linux wheel, `manylinux2014_x86_64` or `manylinux_2_28_aarch64` for
+3.3.9; both hold the same set, in `psycopg_binary.libs/`:
+
+| Library | Files | Upstream license (not on the allowlist unless noted) |
+|---|---|---|
+| PostgreSQL client | `libpq` | PostgreSQL License (permissive, BSD-like) |
+| OpenSSL 3 | `libssl`, `libcrypto` | Apache-2.0 (allowlist) |
+| MIT Kerberos | `libgssapi_krb5`, `libkrb5`, `libk5crypto`, `libkrb5support`, `libcom_err` (`.so.3`) | MIT-style Kerberos license |
+| e2fsprogs | `libcom_err` (`.so.2`; CentOS 7 package 1.42.9) | MIT-style |
+| OpenLDAP | `libldap`, `liblber` | OpenLDAP Public License 2.8 |
+| Cyrus SASL | `libsasl2` (CentOS 7 package 2.1.26) | BSD-style with an attribution clause |
+| keyutils | `libkeyutils` (CentOS 7 package 1.5.8) | LGPL-2.1-or-later |
+| libxcrypt | `libcrypt` | LGPL-2.1-or-later |
+
+The files come from the wheel listing and its `auditwheel` SBOM (which names the CentOS 7 packages above).
+The licenses are the upstream projects' licenses, as published by them: the wheel ships no license text
+for these libraries, so they were not read from the wheel. **Scope: source-only V1.** They are accepted under this exception for the same reason as psycopg itself,
+and only for that distribution model: V1 distributes source only (GitHub plus Docker Compose, `AGENTS.md`
+§10), and each install downloads the wheel unmodified from PyPI, so the project never redistributes the
+libraries. **Distribution caveat:** a release that ships built images, wheels or other bundles would
+redistribute them and would have to carry their license notices (and meet the LGPL terms of `keyutils`
+and `libxcrypt`); this exception does not cover that.
+
+`pip-audit` does not see these libraries, so advisories against them (for example in OpenSSL or Cyrus SASL)
+are not covered by the audit. The pure-Python `psycopg` with a system libpq is the alternative; it is not
+taken here (REA-99 open issue).
 
 **Recorded:** REA-134 (M06 Technical Decisions A17; M07 Technical Decisions D11 names it the first exception).
+
+## 2. regex: Apache-2.0 AND CNRI-Python
+
+**Package:** `regex` 2026.11.19 (version in [third-party-licenses.md](third-party-licenses.md#backend-pypi)).
+The license is the `License-Expression` of the installed distribution, `Apache-2.0 AND CNRI-Python`.
+CNRI-Python is a permissive license, but it is not on the allowlist.
+
+**Why the app needs it:** it is not a direct dependency. `tiktoken`, which LiteLLM uses to count tokens
+locally (M03), requires it; the app cannot drop it without dropping LiteLLM's token counting.
+
+**What the license text says** (`regex-2026.11.19.dist-info/licenses/LICENSE.txt`, as installed):
+
+> This work was derived from the 're' module of CPython 2.6 and CPython 3.1, copyright (c) 1998-2001 by
+> Secret Labs AB and licensed under CNRI's Python 1.6 license.
+>
+> All additions and alterations are licensed under the Apache 2.0 License.
+
+The file continues with the full Apache License 2.0 and "Copyright 2020 Matthew Barnett".
+
+**Notice obligations:** both licenses ask that redistributed copies keep their copyright and license
+notices (Apache-2.0 section 4; the CNRI Python 1.6 license's notice condition). The project distributes
+source only, and uv installs `regex` unmodified from PyPI with its `LICENSE.txt` in the distribution's
+`licenses/` folder, so the notices travel with every install. No `regex` code is copied into the
+repository. A release that ships a built image or bundle would have to keep that file.
+
+**Recorded:** REA-99 (M07 Technical Decisions D11), approved by the developer on 2026-12-13.

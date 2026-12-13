@@ -13,6 +13,7 @@ import CanvasEditor from './CanvasEditor'
 import { type CanvasDocument, NODE_TYPE_LABELS, NODE_TYPES } from './model'
 import type { CanvasIssue } from './validation'
 import { installReactFlowJsdom } from './testing/reactFlowJsdom'
+import { expectInert, HOSTILE_LABEL } from '../test/hostileContent'
 
 // jsdom cannot drag a connection line: React Flow finds the target handle
 // with pointer positions and `elementFromPoint`, which jsdom does not lay out.
@@ -96,6 +97,37 @@ function selectNode(id: string) {
 const inspector = () => screen.getByRole('complementary', { name: 'Inspector' })
 
 describe('CanvasEditor', () => {
+  it('renders hostile node and edge labels as plain text (REA-99)', () => {
+    const hostile: CanvasDocument = {
+      semantic_graph: {
+        schema_version: 1,
+        nodes: [
+          { id: 'n1', type: 'client', label: HOSTILE_LABEL },
+          { id: 'n2', type: 'service', label: 'API' },
+        ],
+        edges: [
+          {
+            id: 'e1',
+            source: 'n1',
+            target: 'n2',
+            kind: 'sync_request',
+            label: HOSTILE_LABEL,
+          },
+        ],
+      },
+      layout: {
+        nodes: { n1: { x: 0, y: 0 }, n2: { x: 200, y: 0 } },
+        edges: {},
+      },
+    }
+    const { container } = render(
+      <CanvasEditor initial={hostile} readOnly={false} onChange={vi.fn()} />,
+    )
+    const node = container.querySelector('.component-label')
+    expect(node?.textContent).toBe(HOSTILE_LABEL)
+    expectInert(container)
+  })
+
   it('adds one node of each D4 type from the palette', () => {
     const { last } = renderEditor(EMPTY)
     const palette = screen.getByRole('group', { name: 'Add component' })

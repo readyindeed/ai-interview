@@ -30,6 +30,9 @@ CUTOFF = "2026-11-22T00:00:00Z"
 EXEMPTIONS = {
     "httpx": ("2026-11-27T00:00:00Z", "0.29.0"),  # M00 D3
     "litellm": ("2026-11-25T02:00:00Z", LITELLM_PIN),  # GHSA-w5h5-479w-p5hx
+    # REA-99: 4.2.12 has 30 advisories fixed in 4.3.0 (GHSA-7mx6-8qvh-pvc4 among
+    # them); 4.3.3 (2026-12-04) is the 4.3 patch at least 7 days old.
+    "filelock": ("2026-12-05T00:00:00Z", "4.3.3"),
 }
 
 # Startup files that are expected in a venv. Anything else needs a human look.
