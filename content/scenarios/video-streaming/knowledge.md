@@ -18,9 +18,9 @@ many different designs are valid.
 
 ## Capacity reasoning
 
-- Example: 300,000 hours uploaded per day. At about 1 GB per hour for the
-  original, that is 300 TB per day of originals; storing five qualities adds
-  roughly as much again.
+- Example: 300,000 hours uploaded per day. At about 4 GB per hour for a 1080p
+  original (roughly 9 Mbit/s), that is about 1.2 PB per day of originals; a
+  ladder of five qualities from 240p to 1080p adds roughly as much again.
 - Viewing: 5 million concurrent viewers at an average of 3 Mbit/s is 15 Tbit/s
   of outgoing bandwidth, which only a CDN can serve.
 - Views are very uneven: a small share of videos gets most views, while most

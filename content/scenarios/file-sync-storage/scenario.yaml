@@ -1,7 +1,7 @@
 # Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
 schema_version: 3
 id: file-sync-storage
-version: 1
+version: 2
 title: Design a File Sync and Storage Service
 summary: >-
   Design a service that stores people's files in the cloud and keeps them in
@@ -103,8 +103,9 @@ constraints:
     title: Two offline edits
     candidate_text: >-
       A person edits a report on their laptop during a flight, with no network.
-      Meanwhile a colleague with shared access edits the same report on their
-      own computer and syncs it. The laptop reconnects after landing.
+      Shortly before leaving, they also edited the same report on their
+      desktop at home, and that change finished syncing only after the laptop
+      was already offline. The laptop reconnects after landing.
     interviewer_note: >-
       Probes conflict detection and resolution: version numbers or hashes of
       the base version, detecting that both changed the same base, keeping

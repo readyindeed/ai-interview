@@ -1,7 +1,7 @@
 # Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
 schema_version: 3
 id: notification-system
-version: 1
+version: 2
 title: Design a Notification System
 summary: >-
   Design a shared service that sends notifications by push, email and text

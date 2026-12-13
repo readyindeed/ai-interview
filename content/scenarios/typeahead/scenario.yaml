@@ -1,7 +1,7 @@
 # Scenario metadata. Bump `version` whenever any file in this folder changes meaning.
 schema_version: 3
 id: typeahead
-version: 1
+version: 2
 title: Design Search Autocomplete
 summary: >-
   Design the suggestions that appear under a search box while a person types,

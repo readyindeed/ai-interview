@@ -28,8 +28,8 @@ and accept alternatives that meet the same requirements.
 
 ## Key decisions
 
-- **Sliding window counter**: close to exact, two counters per key, no
-  boundary bursts.
+- **Sliding window counter**: close to exact, two counters per key, and
+  bursts at window boundaries are much smaller than with a fixed window.
 - **Atomic server-side script** prevents races between gateways.
 - **Gateway placement** keeps rejected traffic away from application servers.
 

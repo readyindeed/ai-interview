@@ -5,7 +5,7 @@
 # problem_introduction has no criterion, so that phase gets no score.
 # Original text written for this project (REA-83).
 schema_version: 1
-rubric_version: 1
+rubric_version: 2
 scenario_id: notification-system
 scale: {min: 0, max: 4}
 criteria:
@@ -143,8 +143,9 @@ criteria:
     kind: performance
     title: Reliability and isolation
     description: >-
-      Handles provider failures with sensible retries and no duplicate sends,
-      keeps urgent notifications fast during bulk sends, and tracks delivery.
+      Handles provider failures with sensible retries that limit duplicate
+      sends, keeps urgent notifications fast during bulk sends, and tracks
+      delivery.
     weight: 3
     anchors:
       "0": >-
