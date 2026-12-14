@@ -32,8 +32,9 @@ gateway's, M01 D10). The first failed turn stops the session: the rest are
 recorded as not sent, and there is no finish and no report. When a turn
 completes the session, the remaining turns are not sent either.
 
-**Which turn comes next.** A smoke case is sent in order, and ``phase_hint`` is
-only recorded. A calibration case (``expected_exits``, REA-154) is sent
+**Which turn comes next.** A fixed smoke case is sent in order, and ``phase_hint`` is
+only recorded. An explicit ``schedule: phase_aligned`` smoke (REA-168), or a
+calibration case (``expected_exits``, REA-154), is sent
 phase-aligned (``next_aligned_turn``): the session's phase picks the next unsent
 scripted turn written for it, else the phase's filler, until the guard ends the
 phase. A phase the guard keeps past its turn limit is an engine fault, so the
@@ -215,7 +216,7 @@ def fake_turn_script(turn: SessionTurn, *, current_id: str) -> list[str | Script
 def next_aligned_turn(
     case: SessionCase, phase: str, sent: set[int]
 ) -> tuple[int | None, SessionTurn]:
-    """A calibration case's next turn in ``phase``: its first scripted turn for the
+    """An aligned case's next turn in ``phase``: its first scripted turn for the
     phase not sent yet, else the phase's filler (script index ``None``)."""
     for index, turn in enumerate(case.turns):
         if turn.phase_hint == phase and index not in sent:

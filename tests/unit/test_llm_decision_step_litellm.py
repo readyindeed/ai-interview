@@ -148,6 +148,22 @@ async def test_decision_fixture(provider: ProviderCase, monkeypatch: pytest.Monk
     assert result.tool_calls == ()
 
 
+async def test_baseten_offered_tools_do_not_imply_selection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """REA-168: the actual LiteLLM wire and recorded metadata agree; no paid call."""
+    records: list[AttemptRecord] = []
+    with FakeOpenAI(Reply(body=fixture("decision"))) as server:
+        result = await run_step(gateway_for(BASETEN, server, monkeypatch, records=records))
+    (sent,) = server.requests
+    assert [t["function"]["name"] for t in sent["tools"]] == ["estimate_capacity"]
+    assert sent["response_format"]["json_schema"]["strict"] is True
+    assert "tool_choice" not in sent
+    assert result.decision is not None and result.tool_calls == ()
+    assert len(records) == 1
+    assert records[0].params.tools_offered == 1
+
+
 async def test_mixed_fixture_the_tool_call_wins(
     provider: ProviderCase, monkeypatch: pytest.MonkeyPatch
 ) -> None:

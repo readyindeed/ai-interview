@@ -89,6 +89,19 @@ url-shortener case and the interrupted chat-messaging case are accounted for in
 its smoke record. No capability is promoted: existing YAML retains historical
 experiment evidence and unverified status. Further paid work needs new approval.
 
+**REA-168 preparation (2026-12-14).** A separate, bounded phase-aligned
+Baseten/url-shortener smoke is prepared and tested keyless; see the
+[mechanism, evidence limits and run gate](experiments/M07-smoke-baseten.md#rea-168-bounded-phase-aligned-preparation-2026-12-14).
+It keeps original candidate answers and the checklist, reuses backend-owned
+phase exits, and adds evidence-free fillers within existing limits (45 turns;
+711 provider attempts including retries maximum). It is not a calibration pass
+or a new live result. Tool definitions, strict schema and offered-tool metadata
+are verified keyless through the adapter; spontaneous live selection remains
+unexplained. HLD depth remains open with REA-165. No new paid run is approved,
+no capability is promoted, and provider/release decisions remain human-only.
+PR #120 is merged; GitHub `ci.yml` remains `disabled_manually`, independently
+blocking the release gate.
+
 **Developer amendment, 2026-12-14:** OpenAI paid smoke moved to M07a / REA-151.
 REA-104 runs Baseten only. OpenAI's adapter remains in V1, with full-session
 and report smoke evidence explicitly missing. No OpenAI call was started.

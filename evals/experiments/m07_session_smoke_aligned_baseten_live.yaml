@@ -1,0 +1,21 @@
+# REA-168: explicit phase-aligned smoke, dataset v1.
+# Live run NOT approved. Bound: 45 turns, 711 provider attempts including retries.
+id: m07-session-smoke-aligned-baseten-live
+description: >-
+  The D13 smoke run on baseten: url-shortener through every phase,
+  the three tools, finish and report, with debug tracing on and the traces
+  deleted afterwards.
+suite: session
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/session/smoke_aligned/dev/cases.jsonl
+cases: [url-shortener-aligned-smoke]
+mode: live
+# Seconds before each turn after the first, and before the report request.
+pace_seconds: 12
+# Seconds between two criterion call starts inside the report (evals/pacing.py).
+call_pace_seconds: 4
+arms:
+  - id: decision-first
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5

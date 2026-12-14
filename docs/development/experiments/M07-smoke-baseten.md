@@ -227,6 +227,112 @@ human review; do not mark the model incompatible from an unexercised tool.
 
 Existing experiment evidence and sources in capability YAML are preserved.
 
+## REA-168: bounded phase-aligned preparation (2026-12-14)
+
+The developer approved keyless implementation and investigation after reviewing
+REA-168. PR #120 is merged into main. This approval permits no new paid run.
+
+The separate `session/smoke_aligned/dev` dataset (v1) copies the ten original
+URL-shortener candidate messages, canvas, fake decisions and tool arguments
+unchanged. It sets `schedule: phase_aligned`, without `expected_exits` labels.
+Its SHA-256 is
+`752ff4eabeec53c1d268ac27d1004f89052fc8feed24ba87a86db75728e367c7`.
+Provenance references REA-168. Existing fixed smoke and calibration inputs remain
+unchanged. The experiments are
+`evals/experiments/m07_session_smoke_aligned_baseten_fake.yaml` and
+`evals/experiments/m07_session_smoke_aligned_baseten_live.yaml`.
+
+The existing selector sends the next unsent message of the actual backend phase.
+If the phase ends early, its remaining messages stay `not_sent`; if it ends late,
+the selector repeats that phase's filler:
+**"I cannot provide further detail for this phase."** Fillers supply no technical
+evidence, tool request or transition request. Their fake decisions add no coverage
+and request no tools. Only the backend guard changes phases. Existing phase limits
+are unchanged: 3 + 8 + 6 + 10 + 12 + 6 = **45 turns maximum**. A phase still open
+after its limit raises the existing runner error; cleanup runs in `finally`, with
+no finish or report. Partial-current-case artifact recovery remains out of scope.
+
+The final scripted wrap-up answer requests no advancement; if the model also
+keeps it open, the backend eventually exits at its existing turn limit. Such a
+run can reach all phases without satisfying their checklists. Phase exits and
+unmet items remain visible; this is scheduling evidence, not calibrated quality.
+An early finish/report still cannot hide missing phases. Unselected tools remain
+`not exercised`, independently of report and phase checks.
+
+Fake reports in the explicit mode cannot cite ordinal `M<n>` message aliases:
+skipped messages and fillers would shift those references. This dataset retains
+only its immutable canvas-based architecture answer and synthesis; other criteria
+use the existing demo `insufficient_evidence` answers. Live reports continue to
+evaluate the full actual stored transcript and canvas evidence. This restriction
+does not change runtime scoring or legacy cases.
+
+### Tool investigation: established wiring, unresolved selection
+
+Keyless tests trace phase-authorized definitions through `tool_definitions`,
+`invoke_decision_step`, gateway `params.tools_offered`, and the Baseten adapter's
+real LiteLLM payload against a loopback fake server. A scripted decision can
+return without a tool call while the wire includes `estimate_capacity` and the
+strict decision schema and recorded `tools_offered` is 1. Separate workflow tests
+verify requested calls execute only after authorization, results return to the
+decision loop, unauthorized calls never run, and the response request has no
+tools or tool-result messages. Offered, selected, authorized and successfully
+executed are distinct observations. No wiring defect requiring a runtime fix was
+established by this investigation.
+
+The live model's zero selection is still unexplained. The response's "no calculator"
+wording does not prove omitted decision tools. M05's zero recall already occurred
+independently of this smoke's phase scheduling. A strict-schema interaction,
+prompt interpretation or model preference remains a hypothesis; keyless fixtures
+cannot measure spontaneous model selection. No `tool_choice`, schema, prompt,
+reasoning, model, retry or permission change was made.
+
+### Alternatives and next paid gate
+
+Keeping a fixed script preserves the measured failure but remains vulnerable to
+phase timing. Adding more answers still depends on timing and can overfit model
+follow-ups. Explicit alignment reuses an existing bounded mechanism and preserves
+later-phase answers, at the cost of more possible turns and calls. HLD depth is
+left open with REA-165: neither the checklist nor the replica-lag answer changed.
+
+For the new live experiment, all profiles remain Baseten
+`deepseek-ai/DeepSeek-V4.1-Flash-1017`, with 12-second inter-turn/pre-report pacing,
+4-second report-call pacing, runtime reasoning and no judge. The conservative
+ceiling is **711 provider attempts including retries**:
+`(45 turns * (3 tool iterations + finalization + response) + 5 phase summaries
++ 6 report criteria + synthesis) * 3 attempts`. The CLI derives this bound from
+current limits, tool budget, rubric and retry policy. The six-phase successful-run
+minimum is 6 turns / 19 calls, not the ten scripted turns / 27 calls of fixed smoke;
+failures can stop earlier. Neither estimate is a run authorization.
+
+New live quality, latency, token usage and estimated cost are **unmeasured**;
+pre-run cost is unknown. No new paid call, trace or capability promotion follows
+from preparation. A new run requires fresh approval naming this exact dataset
+hash, provider/profile models, case, pacing and retry-inclusive ceiling. No
+automatic rerun or paid recovery is authorized. Human provider/release decisions
+and required GitHub CI remain open (`ci.yml` was rechecked: `disabled_manually`).
+
+### REA-168 validation on Windows
+
+* TDD red: explicit scheduling was rejected as an unknown field; the separate
+  dataset and bound helpers were absent. A second red test showed that a filler
+  could initially fabricate coverage. The implementation now passes those tests.
+* `uv run pytest tests/unit -q -rs`: final rerun **5,306 passed, 1 existing Windows
+  symlink skip, 40 third-party warnings**. The first full run found a forbidden
+  direct `app.llm.retry` import; it was corrected to the gateway's existing
+  `DEFAULT_RETRY_POLICY`, without changing the boundary assertion.
+* `uv run pytest tests/unit/test_llm_boundary.py tests/unit/test_evals_session_aligned.py -q`:
+  **39 passed** after that correction.
+* Targeted session/calibration/aligned/release-doc/capability unit command:
+  **146 passed**.
+* `APP_TEST_DATABASE_URL=<disposable URL> uv run pytest tests/integration/test_evals_session.py -q`:
+  **35 passed**, including four new explicit-mode scenarios. The earlier
+  `-k 'explicit'` run passed 4 / deselected 31. Test DB started/stopped through
+  `scripts/test-db.sh` in Git Bash; it was stopped and removed.
+* `uv run ruff check`, `uv run ruff format --check`, `uv run mypy`,
+  `uv run python -m evals validate` and `git diff --check`: passed after review fixes.
+* Full local CI, frontend/browser checks and paid runs were not run. No new skip,
+  assertion relaxation, runtime AI fix or live capability claim was introduced.
+
 ## Debug traces and privacy
 
 url-shortener created and deleted 92 trace rows; 0 remained. The interrupted
