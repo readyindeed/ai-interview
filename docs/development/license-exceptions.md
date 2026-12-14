@@ -3,7 +3,8 @@
 Dependencies whose license is outside the allowlist of M07 Technical Decisions D11 (MIT, BSD-2-Clause,
 BSD-3-Clause, Apache-2.0, ISC, PSF-2.0, MPL-2.0), each with the reason it is accepted. The packages and
 their locked versions are in [third-party-licenses.md](third-party-licenses.md);
-`tests/unit/test_license_notes.py` fails if a package listed there with another license has no entry here.
+`tests/unit/test_license_notes.py` fails if a package listed there with another license has no entry here,
+and when the bundled components of section 3 change.
 
 This is the project's own record, not legal advice. The audit that produced it is M07-T08 (REA-99); its
 commands and results are in [third-party-licenses.md](third-party-licenses.md#audit-m07-t08-rea-99-2026-12-13).
@@ -84,3 +85,40 @@ source only, and uv installs `regex` unmodified from PyPI with its `LICENSE.txt`
 repository. A release that ships a built image or bundle would have to keep that file.
 
 **Recorded:** REA-99 (M07 Technical Decisions D11), approved by the developer on 2026-12-13.
+
+## 3. tokenizers 0.23.3: two bundled Rust components
+
+**Package:** `tokenizers` 0.23.3, the locked, unmodified PyPI wheel. Its own license is Apache-2.0
+(normalized in [third-party-licenses.md](third-party-licenses.md#license-normalizations)). This exception
+covers only two components compiled into that wheel, not `tokenizers` itself.
+
+**Why the app needs it:** it is not a direct dependency. LiteLLM uses it for local token counting (M03),
+like `regex` above.
+
+**What the wheel contains:** `tokenizers` is a compiled Rust extension. It statically links 127 Rust crates
+and lists them in a CycloneDX 1.5 SBOM, `tokenizers-0.23.3.dist-info/sboms/tokenizers-python.cyclonedx.json`.
+The SBOM's license expressions put exactly two components outside the allowlist:
+
+| Component (Cargo crate) | Version | SPDX expression in the SBOM | Outside the allowlist because |
+|---|---|---|---|
+| `target-lexicon` | 0.13.5 | `Apache-2.0 WITH LLVM-exception` | A license exception (`WITH`) changes Apache-2.0's terms |
+| `unicode-ident` | 1.0.24 | `(MIT OR Apache-2.0) AND Unicode-3.0` | `Unicode-3.0` (the Unicode data license) is required beside the MIT or Apache-2.0 choice |
+
+The same two components, at the same versions, are in each locked Linux wheel
+(`cp310-abi3` and `cp314t`, `manylinux_2_17` x86_64 and aarch64; the Docker image installs a `cp310-abi3`
+one), each checked against its `uv.lock` sha256, and in the macOS arm64 wheel, on 2026-12-14. Every other
+component has an allowlisted license or a choice that includes one. The licenses are the SBOM's
+declarations, not read from license texts: the wheel ships none for the crates.
+
+**Rationale:** the same as for the native libraries of `psycopg-binary` (section 1). V1 distributes source only
+(GitHub plus Docker Compose, `AGENTS.md` §10). Each install, including a local `docker compose build`,
+downloads the wheel unmodified from PyPI, so the project never redistributes these components. Both
+licenses are permissive. `pip-licenses` and `pip-audit` do not see them.
+
+**Scope, exactly:** these two components at these versions, inside the unmodified `tokenizers` 0.23.3 wheel,
+in source-only V1. It does **not** approve either license in general, any redistribution (a built image,
+wheel or other bundle would have to carry their notices and needs a separate review), or any other version
+of `tokenizers` or of the components. `tests/unit/test_license_notes.py` fails when `uv.lock` moves
+`tokenizers` off 0.23.3, and when the installed wheel's SBOM has any other component outside the allowlist.
+
+**Recorded:** REA-102, accepted on 2026-12-14 by the developer acting as PM (delegated authority).

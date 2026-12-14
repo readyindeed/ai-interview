@@ -130,3 +130,71 @@ def test_every_license_outside_the_allowlist_has_an_exception() -> None:
     assert outside, "the psycopg packages are LGPL-3.0-only: the check found none"
     missing = [name for name in outside if f"`{name}`" not in text]
     assert missing == []
+
+
+# --- Bundled components of tokenizers 0.23.3 (REA-102) ------------------------------
+#
+# The wheel statically links Rust crates and lists them in a CycloneDX SBOM in its
+# dist-info. pip-licenses cannot see them. Two have terms outside the allowlist; the
+# exception (license-exceptions.md section 3) covers exactly those two, at these
+# versions, inside the locked tokenizers 0.23.3 wheel, and nothing else.
+
+TOKENIZERS_VERSION = "0.23.3"
+TOKENIZERS_EXCEPTED = {
+    ("target-lexicon", "0.13.5", "Apache-2.0 WITH LLVM-exception"),
+    ("unicode-ident", "1.0.24", "(MIT OR Apache-2.0) AND Unicode-3.0"),
+}
+_COMPONENT_ROW = re.compile(
+    r"^\|\s*`(?P<name>[^`]+)`\s*\|\s*(?P<version>[^|\s]+)\s*\|\s*`(?P<expression>[^`]+)`\s*\|"
+)
+
+
+def _tokenizers_exception_section() -> str:
+    text = EXCEPTIONS.read_text(encoding="utf-8")
+    match = re.search(r"^## 3\. tokenizers .*?(?=^## |\Z)", text, re.M | re.S)
+    assert match, "license-exceptions.md has no section 3 for tokenizers"
+    return match.group(0)
+
+
+def _tokenizers_sbom_components() -> list[tuple[str, str, str]]:
+    from importlib.metadata import distribution
+
+    dist = distribution("tokenizers")
+    sboms = [f for f in dist.files or [] if "/sboms/" in f.as_posix() and f.suffix == ".json"]
+    assert sboms, "the installed tokenizers wheel has no SBOM: the exception cannot be checked"
+    found = []
+    for sbom in sboms:
+        data = json.loads(Path(str(dist.locate_file(sbom))).read_text(encoding="utf-8"))
+        for component in data.get("components", []):
+            for entry in component.get("licenses") or []:
+                expression = entry.get("expression") or (entry.get("license") or {}).get("id")
+                if expression:
+                    found.append((component["name"], component["version"], expression))
+    return found
+
+
+def test_the_tokenizers_exception_is_bound_to_the_locked_version() -> None:
+    """A bump of tokenizers must fail here: the exception does not carry forward."""
+    assert uv_versions()["tokenizers"] == TOKENIZERS_VERSION, (
+        "tokenizers changed in uv.lock: re-review its bundled components and "
+        "license-exceptions.md section 3 before accepting the new version"
+    )
+    section = _tokenizers_exception_section()
+    assert f"`tokenizers` {TOKENIZERS_VERSION}" in section
+    recorded = {
+        (m["name"], m["version"], m["expression"])
+        for line in section.splitlines()
+        if (m := _COMPONENT_ROW.match(line))
+    }
+    assert recorded == TOKENIZERS_EXCEPTED
+
+
+def test_the_installed_tokenizers_sbom_has_no_other_component_outside_the_allowlist() -> None:
+    from tests.unit.test_check_licenses import _load
+
+    check = _load()
+    assert metadata("tokenizers")["Version"] == TOKENIZERS_VERSION
+    components = _tokenizers_sbom_components()
+    assert len(components) > 100, "the SBOM lists the bundled crates"
+    outside = {c for c in components if not check.is_allowed(c[2])}
+    assert outside == TOKENIZERS_EXCEPTED

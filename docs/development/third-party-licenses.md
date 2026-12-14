@@ -126,11 +126,9 @@ exception; the verified license must be on the allowlist. Verified on 2026-12-14
 | `python-dateutil` | 2.9.0.post0 | `Apache Software License; BSD License; Dual License` | Apache-2.0 AND BSD-3-Clause | `python_dateutil-2.9.0.post0.dist-info/LICENSE`: Apache-2.0 for contributions after 2017-12-01, and the three-clause BSD text, which "applies to all code" |
 | `tokenizers` | 0.23.3 | `Apache Software License` | Apache-2.0 | The wheel has no license file. Upstream `LICENSE` at tag `v0.23.3` of `huggingface/tokenizers`: Apache License 2.0. See the note below |
 
-**`tokenizers` bundled Rust crates (open, needs human review).** The wheel is a compiled extension. Its
-CycloneDX SBOM (`tokenizers-0.23.3.dist-info/sboms/tokenizers-python.cyclonedx.json`) lists 127
-statically linked crates. Most are MIT, Apache-2.0 or a choice of them, but two have terms outside the
-allowlist: one `Apache-2.0 WITH LLVM-exception` and one `(MIT OR Apache-2.0) AND Unicode-3.0`. Like the
-native libraries of `psycopg-binary` ([license-exceptions.md](license-exceptions.md)), they are
-invisible to `pip-licenses`, and V1 never redistributes them because each install downloads the wheel
-from PyPI. This row normalizes only the `tokenizers` package's own license; whether the bundled crates
-need a recorded exception is a human decision and is not taken here.
+**`tokenizers` bundled Rust crates.** The wheel is a compiled extension; its CycloneDX SBOM lists 127
+statically linked crates, which `pip-licenses` cannot see. Two of them, `target-lexicon` 0.13.5
+(`Apache-2.0 WITH LLVM-exception`) and `unicode-ident` 1.0.24 (`(MIT OR Apache-2.0) AND Unicode-3.0`),
+are outside the allowlist. They are a recorded exception for the locked `tokenizers` 0.23.3 wheel only,
+in source-only V1: [license-exceptions.md, section 3](license-exceptions.md#3-tokenizers-0233-two-bundled-rust-components).
+This row normalizes only the `tokenizers` package's own license.
