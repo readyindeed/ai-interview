@@ -50,6 +50,18 @@ A manual check that someone with a fresh clone can install and run V1 from [`doc
 
 | Date | OS | Docker / Compose | Commit | Result | Notes |
 |---|---|---|---|---|---|
+| 2026-12-14 | macOS 27.0.1 (arm64) | Docker 25.0.3 / Compose v2.24.5-desktop.1 | `219de47` (branch `REA-102`) | Pass | Run by an agent (REA-102), scripted from `docs/install.md`; see below |
+
+**2026-12-14 run (REA-102).** What was run, and how it differed from a person following the document:
+
+* A local `git clone --branch REA-102` of the commit above into an empty scratch folder named `rea102-fresh-install` (the branch was not pushed yet), not a clone from GitHub.
+* `.env` from `.env.example` with a generated password and `APP_LLM_ADAPTER=fake`. Port 8000 was taken by the developer's own install, so the port step of `docs/troubleshooting.md` was followed (port 18180). No provider key was set.
+* `docker compose up --build -d`: `migrate` exited 0, `db` and `app` running, `/api/ready` ready, the app's `index.html` served, both providers in fake mode (`key_required: false`). The page was checked over HTTP, not in a browser.
+* One session (`url-shortener`, `openai`) and one turn through the API, as the frontend sends them: the turn completed (2 messages). After `docker compose down` and `docker compose up -d` the session, its messages and its turn were unchanged, and it was listed in the history.
+* Backup with the Bash commands of `docs/install.md`, writing to a scratch folder instead of `~/ai-interview-backups`: the volume came from the running `db` container, PG_VERSION 18 was checked, and the archive was written with mode 600. A backup of a missing volume name was refused without writing an archive.
+* Restore with the Bash commands of `docs/install.md` into a new project `rea102-fresh-install-restore` on port 18181: archive check, new empty volume, unpack, `/api/ready` ready, the same session with the same messages and turn. A second unpack into the now non-empty volume was refused. The original install and its volume were unchanged throughout. The switch step (`COMPOSE_PROJECT_NAME`) was not run.
+* Uninstall of both projects with `docker compose down -v --rmi local`: no volume, container or project of either was left. Nothing else on the machine was touched.
+* No problems in `docs/install.md` were found. **Not run:** the PowerShell commands (no Windows machine), a browser session, a real provider key.
 
 ## Provider smoke runs and verified configurations
 
