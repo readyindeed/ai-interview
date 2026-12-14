@@ -27,6 +27,29 @@ README = ROOT / "README.md"
 USER_DOCS = [README, INSTALL, TROUBLESHOOTING, MODELS, RELEASE]
 
 
+@pytest.mark.parametrize("provider", ["openai", "baseten"])
+def test_release_links_each_provider_smoke_record_and_its_experiment(provider: str) -> None:
+    from app.llm.capabilities import CAPABILITIES
+    from evals.experiment import ComparisonExperiment, load_experiment
+
+    record = ROOT / f"docs/development/experiments/M07-smoke-{provider}.md"
+    text = record.read_text(encoding="utf-8")
+    assert f"M07-smoke-{provider}.md" in RELEASE.read_text(encoding="utf-8")
+    experiment_path = f"evals/experiments/m07_session_smoke_{provider}_live.yaml"
+    assert experiment_path in text
+    experiment = load_experiment(ROOT / experiment_path)
+    assert isinstance(experiment, ComparisonExperiment)
+    assert f"Provider: {provider}\n" in text
+    assert f"Model: {experiment.model}\n" in text
+    statuses = [
+        line.removeprefix("Status: ") for line in text.splitlines() if line.startswith("Status: ")
+    ]
+    assert len(statuses) == 1
+    assert statuses[0] in {"not approved", "blocked", "recorded"}
+    for capability in CAPABILITIES:
+        assert f"| {capability} |" in text
+
+
 def _section(path: Path, heading: str) -> str:
     text = path.read_text(encoding="utf-8")
     match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.M | re.S)

@@ -31,7 +31,14 @@ No job uses a secret, publishes an image or deploys; `tests/unit/test_ci_workflo
 
 ### CI runs on the release branch
 
-*To be recorded:* links to green runs of every required check on the release branch. As of 2026-12-14 none exist: GitHub Actions is disabled for the repository and its last run failed to start because of the account's billing or spending limit, before any step ran (REA-102). The local equivalents above were run instead; their results are in the REA-102 pull request. This item stays open until a human restores Actions and the runs are green.
+*To be recorded:* links to green runs of every required check on the release branch.
+REA-102 recorded Actions as disabled with a billing/spending-limit failure before
+any step ran; its local equivalents are recorded in that pull request. On
+2026-12-14 REA-104 read `actions/permissions` again: `enabled: true`. The latest
+two runs were still failures ([48789697161](https://github.com/readyindeed/ai-interview/actions/runs/48789697161),
+[48787067371](https://github.com/readyindeed/ai-interview/actions/runs/48787067371)).
+Enabling Actions does not establish a successful run. Required checks on the
+REA-104 PR remain pending; local passes do not replace this release gate.
 
 ## Fresh install check
 
@@ -65,11 +72,62 @@ A manual check that someone with a fresh clone can install and run V1 from [`doc
 
 ## Provider smoke runs and verified configurations
 
-*REA-104 (M07-T10).* One approved smoke run per V1 provider (`openai`, `baseten`), the verified configurations and the capability verdicts.
+V1 supports the OpenAI and Baseten provider families. This is the intended
+scope, not a blanket model compatibility claim. Anthropic and Gemini follow
+in M07a (V1.1); V1 has no voice dependency.
+
+| Provider | Prepared default (Fast = Balanced = Quality) | Smoke approval / evidence | Verified configurations |
+|---|---|---|---|
+| OpenAI | `gpt-5.4-mini` | [not approved](experiments/M07-smoke-openai.md) | None from release smoke |
+| Baseten | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | [not approved](experiments/M07-smoke-baseten.md) | None from release smoke |
+
+Both records cover the planned nine-scenario protocol and all seven capability
+verdicts. No paid smoke, capability promotion or smoke trace deletion is claimed.
+Each run needs separate approval; unknown cost is not zero. Existing capability
+YAML entries retain their historical experiment evidence and unverified status.
 
 ## Known limits
 
-*REA-104 and human review.* Including the A14 limits (scenario checklist calibration, rubric calibration of the new scenarios, held-out decision cases).
+* **Unverified capabilities:** release smoke has verified none of structured
+  output, tool calling, tools with structured output, streaming, streaming usage,
+  known cost or parallel tool calls for either default configuration. Missing
+  YAML entries resolve through metadata or to unknown; they are not implicitly
+  verified. See the provider records above. No claim extends to other models.
+* **Baseten tools:** [M05](experiments/M05-tools.md) observed no automatic tool
+  calls in 36 tool-phase runs; held-out selection recall was also zero. Tools,
+  their arguments and finalization remain unexercised in that live configuration.
+  The shipping decision belongs to humans; no prompt/model tuning is included here.
+* **Decision output:** [REA-158](experiments/M07-decision-output-limit.md) raised
+  the output limit and context reserve to 2,048; 46 component decisions had no
+  truncation. This does not establish a full-session truncation rate. Historical
+  1,024-token failures remain historical evidence, not the current limit.
+* **Scenario checklists:** [partial calibration](experiments/M07-scenario-calibration.md)
+  measured 58 of 108 phase exits: 55 matched, three mismatched, 50 unmeasured.
+  Notification-system, web-crawler and url-shortener had mismatches. REA-157 and
+  its scenario sub-issues (REA-159–REA-167) continue calibration in M07a; do not
+  treat schema/content lint or fake smoke success as calibration.
+* **Rubrics and coverage:** human-label rubric calibration for the eight new
+  scenarios is pending (REA-155). Held-out decision cases cover url-shortener
+  only; expansion is REA-156. Both follow in M07a.
+* **Held-out quality:** [M07 review](experiments/M07-heldout-review.md) records
+  five approved Baseten runs, not OpenAI evidence. Known limits include zero
+  tool recall, the coverage-met advance interpretation, report injection status,
+  missing blind report labels and semantic judges, and fact-pack digit paraphrases.
+  One sample per case does not establish repeatability. Earlier reply phase drift
+  in [M02](experiments/M02-decision-first.md) remains relevant when reviewing replies.
+* **Cost and latency:** full-session smoke usage, provider TTFT, whole-turn
+  first-token time, report latency and estimated cost remain unmeasured for both
+  providers. Historical component/workflow measurements are in the linked reports;
+  they do not price a nine-session run. Unknown values must remain separate.
+* **Security and licensing:** [SECURITY.md](../../SECURITY.md) defines the local
+  threat model and its limits. The [audit](third-party-licenses.md) and
+  [exceptions](license-exceptions.md) record the filelock fix, four accepted
+  orjson advisories, regex exception and psycopg bundled licenses. Native libraries
+  are outside package audit coverage; built-bundle redistribution needs a separate
+  review. Browser key-field behavior beyond the recorded Chrome check is unverified.
+* **Install and CI:** the recorded fresh install above used macOS, a local clone
+  and HTTP checks; Windows install commands and a manual browser install were not
+  exercised. Current-branch required CI results remain pending as stated above.
 
 ## Release decision
 

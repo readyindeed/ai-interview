@@ -22,6 +22,7 @@ from app.llm.capabilities import (
     required_for_task,
     resolve_capabilities,
 )
+from app.llm.capabilities.records import CapabilityRecord
 from app.llm.contracts import ModelCapabilities
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -131,14 +132,98 @@ def test_the_repository_files_load() -> None:
     assert default_capability_registry() is default_capability_registry()
 
 
-def test_the_seeded_records_are_unverified_or_unknown_with_existing_evidence() -> None:
-    """REA-77: seeds come from recorded evidence; only T10 smoke runs set ``verified``."""
+def _assert_record_evidence(record: CapabilityRecord, root: Path) -> None:
+    assert (root / record.evidence_ref).is_file(), record.evidence_ref
+    if record.status != "verified":
+        return
+    assert record.source == "smoke_test"
+    assert record.evidence_ref == f"docs/development/experiments/M07-smoke-{record.provider}.md", (
+        "smoke document mismatch"
+    )
+    text = (root / record.evidence_ref).read_text(encoding="utf-8")
+    lines = text.splitlines()
+    for field, value in {
+        "Status": "recorded",
+        "Provider": record.provider,
+        "Model": record.model_id,
+        "LiteLLM version": record.litellm_version,
+        "App version": record.app_version,
+        "Checked at": str(record.checked_at),
+    }.items():
+        assert f"{field}: {value}" in lines, f"{record.evidence_ref}: {field} mismatch"
+    assert any(line.startswith(f"| {record.capability} | verified | ") for line in lines)
+
+
+def test_the_repository_records_have_matching_evidence() -> None:
+    """REA-104: experiments stay unverified; smoke evidence may verify a capability."""
     registry = load_capability_registry(CAPABILITIES_DIR)
     records = registry.all_records()
     assert records
     for record in records:
-        assert record.status in {"unverified", "unknown"}
-        assert (REPO_ROOT / record.evidence_ref).is_file(), record.evidence_ref
+        if record.source == "experiment":
+            assert record.status in {"unverified", "unknown"}
+        _assert_record_evidence(record, REPO_ROOT)
+
+
+def test_verified_record_cannot_reference_a_different_smoke_document(tmp_path: Path) -> None:
+    evidence = tmp_path / "other.md"
+    evidence.write_text("An unrelated experiment", encoding="utf-8")
+    record = CapabilityRecord.model_validate(
+        _record(status="verified", source="smoke_test", evidence_ref="other.md")
+    )
+    with pytest.raises(AssertionError, match="smoke"):
+        _assert_record_evidence(record, tmp_path)
+
+
+def test_verified_record_requires_an_existing_evidence_file(tmp_path: Path) -> None:
+    record = CapabilityRecord.model_validate(
+        _record(status="verified", source="smoke_test", evidence_ref="missing.md")
+    )
+    with pytest.raises(AssertionError, match=r"missing\.md"):
+        _assert_record_evidence(record, tmp_path)
+
+
+def _smoke_evidence(record: CapabilityRecord) -> str:
+    return (
+        "Status: recorded\n"
+        f"Provider: {record.provider}\nModel: {record.model_id}\n"
+        f"LiteLLM version: {record.litellm_version}\nApp version: {record.app_version}\n"
+        f"Checked at: {record.checked_at}\n"
+        f"| {record.capability} | verified | Observed in this run |\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "Provider",
+        "Model",
+        "LiteLLM version",
+        "App version",
+        "Checked at",
+        "Status",
+        "capability",
+        None,
+    ],
+)
+def test_verified_record_must_match_the_smoke_metadata(tmp_path: Path, field: str | None) -> None:
+    ref = "docs/development/experiments/M07-smoke-openai.md"
+    record = CapabilityRecord.model_validate(
+        _record(status="verified", source="smoke_test", evidence_ref=ref)
+    )
+    text = _smoke_evidence(record)
+    if field == "capability":
+        text = text.replace("| structured_output | verified |", "| streaming | verified |")
+    elif field is not None:
+        text = "\n".join(line for line in text.splitlines() if not line.startswith(f"{field}:"))
+    path = tmp_path / ref
+    path.parent.mkdir(parents=True)
+    path.write_text(text, encoding="utf-8")
+    if field is None:
+        _assert_record_evidence(record, tmp_path)
+    else:
+        with pytest.raises(AssertionError):
+            _assert_record_evidence(record, tmp_path)
 
 
 @pytest.mark.parametrize(
