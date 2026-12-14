@@ -10,6 +10,10 @@
 #   * timeout-minutes: 15 on every job.
 #
 # Local equivalent of backend + migrations + evals-keyless + frontend: scripts/ci-local.sh.
+# Local equivalent of audit: scripts/audit.sh (separate: advisory data changes over time).
+#
+# Required checks for main (set by humans as branch protection): every job below;
+# the list is in docs/development/RELEASE-V1.md (REA-102).
 
 name: CI
 
@@ -127,6 +131,28 @@ jobs:
       # The fake run stores real sessions, so it needs the schema.
       - run: uv run alembic upgrade head
       - run: uv run python -m evals run evals/experiments/m01_baseline.yaml
+
+  # Release audit (M07 D11, REA-102): pip-audit, pip-licenses with the allowlist,
+  # npm audit and license-checker, as pinned temporary tools on the runtime
+  # dependency tree. The tool downloads and advisory lookups are build-time
+  # network uses (SECURITY.md), not runtime data flows.
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.9"
+          python-version: "3.14"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+        working-directory: frontend
+      - run: bash scripts/audit.sh
 
   frontend:
     runs-on: ubuntu-latest

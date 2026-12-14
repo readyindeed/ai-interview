@@ -21,7 +21,15 @@ import pytest
 import yaml
 
 WORKFLOW = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "ci.yml"
-EXPECTED_JOBS = {"backend", "migrations", "frontend", "compose-smoke", "e2e", "evals-keyless"}
+EXPECTED_JOBS = {
+    "backend",
+    "migrations",
+    "frontend",
+    "compose-smoke",
+    "e2e",
+    "evals-keyless",
+    "audit",
+}
 # "uses: owner/repo@<40 hex>  # vX.Y.Z"
 PINNED_USES = re.compile(r"^\s*-?\s*uses:\s*[\w.-]+/[\w./-]+@[0-9a-f]{40}\s+#\s*v\d+\.\d+\.\d+\s*$")
 
@@ -148,4 +156,82 @@ def test_evals_keyless_validates_then_runs_one_fake_experiment(workflow: dict[An
     assert "APP_DATABASE_URL" in job["env"]
     # A fake run never needs a key, and no step may allow a paid one.
     assert not any("--allow-paid" in run for run in runs)
+    assert not any("_API_KEY" in name for name in job.get("env", {}))
+
+
+# --- Release CI (REA-102, M07 D12 and A9) ------------------------------------
+
+
+def _scripts_run_by(workflow: dict[Any, Any]) -> list[Path]:
+    """The repository scripts the workflow's steps run, and the helpers they source."""
+    root = WORKFLOW.parents[2]
+    found: set[Path] = set()
+    for job in _jobs(workflow).values():
+        for step in job.get("steps", []):
+            found.update(
+                root / m for m in re.findall(r"scripts/[\w./-]+\.(?:sh|py)", step.get("run", ""))
+            )
+    for script in list(found):
+        text = script.read_text(encoding="utf-8")
+        found.update(root / "scripts" / m for m in re.findall(r"scripts/(lib/[\w.-]+\.sh)", text))
+    return sorted(found)
+
+
+def test_the_scripts_run_by_the_workflow_exist(workflow: dict[Any, Any]) -> None:
+    scripts = _scripts_run_by(workflow)
+    names = {path.name for path in scripts}
+    assert {"compose-smoke.sh", "e2e-smoke.sh", "audit.sh", "smoke-stack.sh"} <= names
+    for path in scripts:
+        assert path.is_file(), path
+
+
+@pytest.mark.parametrize(
+    "forbidden",
+    [
+        "docker push",
+        "docker login",
+        "docker/build-push-action",
+        "docker/login-action",
+        "ghcr.io/readyindeed",
+        "secrets.",
+        "packages: write",
+        "deployments: write",
+        "id-token: write",
+        "gh release",
+        "npm publish",
+        "uv publish",
+        "twine upload",
+    ],
+)
+def test_no_step_publishes_deploys_or_uses_a_secret(
+    workflow: dict[Any, Any], text: str, forbidden: str
+) -> None:
+    """M07 D12: no CD, image publishing or deployment, no secrets. The scripts the
+    steps run are read too, so the rule cannot move one level down."""
+    assert forbidden not in text.lower()
+    # In the scripts, "secrets." is Python's module (a generated password); a
+    # GitHub secret is only reachable through a `${{ secrets.* }}` expression.
+    script_forbidden = "${{ secrets." if forbidden == "secrets." else forbidden
+    for script in _scripts_run_by(workflow):
+        content = re.sub(r"\$\{\{\s*", "${{ ", script.read_text(encoding="utf-8").lower())
+        assert script_forbidden not in content, script
+
+
+def test_no_job_deploys_to_an_environment(workflow: dict[Any, Any]) -> None:
+    for name, job in _jobs(workflow).items():
+        assert "environment" not in job, f"job {name} deploys to an environment"
+
+
+def test_audit_job_runs_the_audit_script_on_the_installed_tools(workflow: dict[Any, Any]) -> None:
+    """M07 D11 and A9: the T08 audit commands and the license allowlist, as one script
+    that also runs locally. It needs uv (Python 3.14) and node_modules for the npm license
+    check; no keys and no database."""
+    job = _jobs(workflow)["audit"]
+    uses = [str(step.get("uses", "")).split("@")[0] for step in job["steps"]]
+    assert {"actions/checkout", "astral-sh/setup-uv", "actions/setup-node"} <= set(uses)
+    runs = [step.get("run", "") for step in job["steps"]]
+    npm_ci = next(i for i, step in enumerate(job["steps"]) if step.get("run") == "npm ci")
+    assert job["steps"][npm_ci].get("working-directory") == "frontend"
+    assert runs.index("bash scripts/audit.sh") > npm_ci
+    assert "services" not in job
     assert not any("_API_KEY" in name for name in job.get("env", {}))
