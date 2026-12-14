@@ -107,6 +107,7 @@ async def test_a_tool_call_runs_and_its_result_goes_back_before_the_decision() -
     events = await h.run()
 
     first, second = (request for request, _ in steps(fake))
+    assert first.max_output_tokens == second.max_output_tokens == 2048
     assert [t.name for t in first.tools] == ["estimate_capacity"]
     # The second step repeats the pack, then the call and its result.
     assert second.messages[: len(first.messages)] == first.messages

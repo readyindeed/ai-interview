@@ -18,12 +18,14 @@ pytestmark = pytest.mark.skipif(
 )
 
 
-def _git(*arguments: str) -> str:
+def _git(*arguments: str, input_text: str | None = None) -> str:
     result = subprocess.run(  # noqa: S603  # fixed arguments, test only
         ["git", *arguments],  # noqa: S607  # git from PATH
         cwd=REPO_ROOT,
         capture_output=True,
+        input=input_text,
         text=True,
+        encoding="utf-8",
         timeout=30,
         check=True,
     )
@@ -37,7 +39,9 @@ def _tracked_files() -> list[str]:
 def test_every_tracked_text_file_checks_out_with_lf() -> None:
     files = _tracked_files()
     assert "scripts/test-db.sh" in files
-    output = _git("check-attr", "-z", "eol", "text", "--", *files)
+    # Keep filenames off the command line: the full list exceeds Windows' limit.
+    # NUL-delimited stdin also preserves spaces and non-ASCII names.
+    output = _git("check-attr", "-z", "--stdin", "eol", "text", input_text="\0".join(files) + "\0")
     fields = output.split("\0")
     attributes: dict[str, dict[str, str]] = {}
     for path, name, value in zip(fields[0::3], fields[1::3], fields[2::3], strict=False):
