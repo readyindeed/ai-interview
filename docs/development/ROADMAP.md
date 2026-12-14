@@ -208,8 +208,8 @@ Anthropic and Gemini moved to M07a on 2026-12-12 (developer decision); V1 ships 
 
 **Acceptance criteria**
 - Fresh clone supports documented Compose install; production frontend/API same-origin, database volume persists, PostgreSQL port is private. No auth or public deployment claim.
-- Each V1 provider family (OpenAI, Baseten) has explicitly verified eligible configurations for required V1 features; unverified model capabilities are identified and known incompatible configurations are rejected. No silent fallback. Record gaps rather than claiming blanket model compatibility.
-- At least one complete text session including graph, tools and explicit report is exercised for each supported provider through approved smoke runs; deterministic CI exercises equivalent contracts without keys. Missing real-provider verification blocks a verified compatibility claim.
+- Record verified configurations and gaps for each V1 provider family (OpenAI, Baseten); unverified model capabilities are identified and known incompatible configurations are rejected. No silent fallback or blanket model compatibility claim.
+- Baseten's url-shortener text session including graph, tools and explicit report is exercised through an approved smoke run, or a blocker is recorded. OpenAI's paid smoke and other scenario paid runs moved to M07a / REA-151 by developer clarification on 2026-12-14; existing V1 adapters remain available with missing evidence explicitly recorded. Deterministic CI exercises equivalent contracts without keys. Missing real-provider verification blocks a verified compatibility claim.
 - Validate local access/CSRF, safe rendering, redaction across errors/checkpoints/debug logs and outbound behavior. Explain plaintext `.env`, local process access, provider retention and limits of application-level isolation.
 - Review held-out evaluation results and known quality/cost/latency limitations. No invented benchmark or numeric quality threshold; developers approve release readiness based on evidence.
 - Required CI checks pass, license/content review complete and human review recorded. V1 contains no voice dependency or feature requirement, and claims no Anthropic or Gemini support.
@@ -225,6 +225,8 @@ Anthropic and Gemini moved to M07a on 2026-12-12 (developer decision); V1 ships 
 - Integrate Anthropic and Gemini (Google AI Studio only) behind the existing gateway: normalized structured output, streaming, tool calls, usage and errors; provider isolation, no fallback.
 - Add both families to the provider CHECK migration, settings, key checks, redaction, outbound tests, capability records and discovery built in M07.
 - One approved smoke run per new family through the M07 session runner; update the release record.
+- Complete the deferred OpenAI paid full-session/report smoke (REA-151, moved from M07 on 2026-12-14); revalidate the configuration and obtain fresh approval before execution.
+- Run the deferred non-url-shortener scenario paid smokes (REA-151); each run needs its own reviewed configuration and approval. Shared fake cases remain available for deterministic CI.
 
 **Acceptance criteria**
 - Each new family has explicitly verified eligible configurations or recorded blockers; unverified capabilities are labeled; known incompatible configurations are rejected. No silent fallback.

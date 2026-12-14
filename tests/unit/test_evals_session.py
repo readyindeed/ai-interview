@@ -8,7 +8,9 @@ drives a whole fake session through the app's services.
 import copy
 import io
 import json
+import re
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -97,6 +99,24 @@ def test_the_smoke_case_follows_the_d13_protocol() -> None:
 
 def test_the_smoke_case_passes_the_catalog_check() -> None:
     cli.check_session_cases([_case()], load_catalog())
+
+
+def test_url_shortener_candidate_computes_rates_and_replicated_retention_storage() -> None:
+    """REA-104: the candidate supplies the capacity evidence instead of asking for it."""
+    rates, storage = [t.content for t in _case().turns if t.phase_hint == "capacity_estimation"]
+    for label, expected in (
+        ("writes/s", 100_000_000 / 86_400),
+        ("reads/s", 10_000_000_000 / 86_400),
+    ):
+        found = re.search(rf"([\d,]+) {label}", rates)
+        assert found is not None, f"candidate must state calculated {label}"
+        assert int(found[1].replace(",", "")) == pytest.approx(expected, abs=1)
+    assert "3x peak" in storage and "10 years" in storage
+    for label, copies in (("before replication", 1), ("with three replicas", 3)):
+        found = re.search(rf"([\d.]+) TB {label}", storage)
+        assert found is not None, f"candidate must state retention storage {label}"
+        expected = 100_000_000 * 500 * 365 * 10 * copies / 1_000_000_000_000
+        assert float(found[1]) == pytest.approx(expected, abs=0.1)
 
 
 def test_the_last_fake_turn_stays_in_the_phase_so_the_runner_finishes_explicitly() -> None:
@@ -212,6 +232,15 @@ def test_each_live_experiment_paces_turns_and_report_calls(provider: str) -> Non
     assert (experiment.suite, experiment.mode, experiment.provider) == ("session", "live", provider)
     assert experiment.pace_seconds > 0 and experiment.call_pace_seconds > 0
     assert experiment.dataset_path == DEV
+
+
+def test_m07_baseten_paid_smoke_selects_only_url_shortener() -> None:
+    experiment = load_experiment(LIVE["baseten"])
+    assert isinstance(experiment, ComparisonExperiment)
+    assert experiment.cases == ("url-shortener-smoke",)
+    selected = cli.select_cases(experiment, load_cases(experiment.dataset_path, SessionCase))
+    assert [case.scenario_id for case in selected] == ["url-shortener"]
+    assert session_suite.least_calls(selected, load_catalog()) == 27
 
 
 def _experiment(**changes: Any) -> dict[str, Any]:
@@ -498,6 +527,31 @@ def test_a_complete_fake_run_passes_every_check() -> None:
         "phase_exits_match": "n/a",
     }
     assert session_suite.failed_runs(result) == 0
+
+
+def test_early_finish_and_report_do_not_hide_missing_live_phases() -> None:
+    """REA-104: phase hints cannot substitute for the phases actually reached."""
+    run = _run()
+    actual_phases = [
+        "problem_introduction",
+        "requirements_clarification",
+        "requirements_clarification",
+        *(["capacity_estimation"] * 6),
+        "high_level_design",
+    ]
+    assert len(run.turns) == len(actual_phases)
+    turns = tuple(
+        replace(turn, phase_at_start=phase, tool_calls=())
+        for turn, phase in zip(run.turns, actual_phases, strict=True)
+    )
+    result = _result(replace(run, turns=turns))
+    (case,) = result["cases"]
+    checks = {check["name"]: check["status"] for check in case["checks"]}
+    assert checks["turns_completed"] == checks["finished"] == checks["report_completed"] == "pass"
+    assert checks["all_phases_reached"] == "fail"
+    assert case["passed"] is False
+    assert session_suite.failed_runs(result) == 1
+    assert all(target["status"] == NOT_EXERCISED for target in case["tools"]["targets"])
 
 
 def test_a_failed_turn_stops_the_session_and_fails_its_checks() -> None:

@@ -19,6 +19,7 @@ On 2026-12-12 the developers decided to ship V1 with OpenAI and Baseten and to a
 - Anthropic and Gemini (Google AI Studio only) behind the existing gateway: normalized structured output, streaming, tool calls, usage and errors; provider isolation, no fallback.
 - Both families in the provider CHECK migration, settings, key checks, redaction, outbound tests, capability records and discovery built in M07.
 - One approved smoke run per new family through the M07 session runner; the release record is updated.
+- OpenAI's deferred full-session/report smoke and the non-url-shortener scenario paid smokes (REA-151, developer clarification 2026-12-14). Revalidate configuration and obtain fresh paid approval before execution. REA-104 covers Baseten/url-shortener only.
 
 **Acceptance criteria**
 - Each new family has explicitly verified eligible configurations or recorded blockers; unverified capabilities are labeled; known incompatible configurations are rejected. No silent fallback.
@@ -34,7 +35,7 @@ On 2026-12-12 the developers decided to ship V1 with OpenAI and Baseten and to a
 | M07a-T01 | REA-52 | LiteLLM bump and capability spike (Anthropic, Gemini) | M07-T11 | None beyond milestone prerequisite |
 | M07a-T02 | REA-61 | Anthropic adapter integration | M07-T01 | M07a-T01, M07-T03 |
 | M07a-T03 | REA-69 | Gemini adapter integration (Google AI Studio) | M07-T02 | M07a-T01, M07a-T02, M07-T03 |
-| M07a-T04 | REA-151 | Anthropic and Gemini smoke runs and release record update | part of M07-T10 | M07a-T02, M07a-T03, M07-T10 |
+| M07a-T04 | REA-151 | OpenAI, Anthropic and Gemini smoke runs and release record update | part of M07-T10 | M07a-T02, M07a-T03, M07-T10 |
 
 The scope and acceptance criteria of each issue are in Linear.
 
