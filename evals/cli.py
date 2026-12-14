@@ -565,7 +565,7 @@ def session_details(
     pace = experiment.pace_seconds
     # Per session: a wait before every turn after the first, and before its report.
     waits = sum(
-        max(session_suite.least_turns(case, catalog) - 1, 0) + int(case.report) for case in cases
+        max(session_suite.maximum_turns(case, catalog) - 1, 0) + int(case.report) for case in cases
     )
     pacing = (
         f"pacing: {pace:g} s before each turn after the first and before the report "
@@ -573,12 +573,23 @@ def session_details(
         if pace
         else "pacing: none"
     )
+    bounds = []
+    turn_basis = "when every phase ends as expected"
+    if any(case.schedule == "phase_aligned" for case in cases):
+        turn_basis = "minimum for a complete session (backend exits determine actual turns)"
+        maximum = sum(session_suite.maximum_turns(c, catalog) for c in cases)
+        bounds = [
+            f"schedule bound: at most {maximum} "
+            "turns; "
+            f"{sum(session_suite.maximum_attempts(c, catalog) for c in cases)} "
+            "provider attempts including retries",
+        ]
     return [
         f"arm: {experiment.arms[0].id}",
-        f"cases: {len(cases)}; turns: {turns} when every phase ends as expected; "
-        f"reports: {reports}",
+        f"cases: {len(cases)}; turns: {turns} {turn_basis}; reports: {reports}",
         f"calls: at least {session_suite.least_calls(cases, catalog)} (tool steps, phase "
         "summaries and transient retries add calls)",
+        *bounds,
         pacing,
         _call_pacing(experiment),
         "debug tracing: on for the run; the session's traces are deleted afterwards",

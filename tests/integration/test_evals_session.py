@@ -49,6 +49,8 @@ DEV = REPO_ROOT / "evals/datasets/session/smoke/dev/cases.jsonl"
 CALIBRATION = REPO_ROOT / "evals/datasets/session/calibration/dev/cases.jsonl"
 EXPERIMENT = EXPERIMENTS_DIR / "m07_session_smoke.yaml"
 CALIBRATION_EXPERIMENT = EXPERIMENTS_DIR / "m07_session_calibration.yaml"
+ALIGNED = REPO_ROOT / "evals/datasets/session/smoke_aligned/dev/cases.jsonl"
+ALIGNED_EXPERIMENT = EXPERIMENTS_DIR / "m07_session_smoke_aligned_baseten_fake.yaml"
 SMOKE_IDS = [c.id for c in load_cases(DEV, SessionCase)]
 CALIBRATION_IDS = [c.id for c in load_cases(CALIBRATION, SessionCase)]
 PHASES = [
@@ -439,3 +441,92 @@ async def test_a_phase_kept_open_past_its_turn_limit_stops_the_run(
     async with sessionmaker() as db:
         left = (await db.execute(select(DebugTrace.id))).scalars().all()
     assert left == []
+
+
+@pytest.mark.parametrize("timing", ["early", "delayed", "normal"])
+async def test_explicit_aligned_smoke_uses_backend_exits_and_keeps_report_evidence(
+    sessionmaker: Maker, test_settings: Settings, timing: str
+) -> None:
+    """Exercise the real guards, immutable canvas and report after variable timing."""
+    (original,) = load_cases(ALIGNED, SessionCase)
+    data = original.model_dump(mode="json", by_alias=True)
+    if timing == "early":
+        first, second = data["turns"][1:3]
+        first["fake_decision"]["json"]["coverage_updates"] += second["fake_decision"]["json"][
+            "coverage_updates"
+        ]
+        first["fake_decision"]["json"]["proposed_action"] = "advance_phase"
+    elif timing == "delayed":
+        for turn in data["turns"]:
+            if turn["phase_hint"] == "high_level_design":
+                turn["fake_decision"]["json"]["coverage_updates"] = []
+                turn["fake_decision"]["json"]["proposed_action"] = "ask_question"
+    case = SessionCase.model_validate(data)
+    experiment = _experiment(ALIGNED_EXPERIMENT)
+    run = await run_session_case(
+        sessionmaker,
+        settings=fake_mode(test_settings),
+        credentials=CredentialStore({}),
+        catalog=load_catalog(),
+        experiment=experiment,
+        case=case,
+        arm=experiment.arms[0],
+    )
+    assert run.phases_reached == PHASES
+    assert all(t.phase_hint == t.phase_at_start for t in run.turns)
+    assert run.report.outcome == "completed"
+    assert run.traces_left == 0 and run.traces_deleted > 0
+    assert len(run.turns) <= session_suite.maximum_turns(case, load_catalog())
+    assert len(run.calls) <= session_suite.maximum_attempts(case, load_catalog())
+    # The final scripted turn does not request advancement. Wrap-up ends on its
+    # existing backend turn limit after evidence-free fillers, never a runner skip.
+    assert run.exits[-1].exit_reason == "turn_limit"
+    assert run.finish == "not_needed" and run.completion_kind == "full"
+    assert {c.name: c.status for c in session_suite.evaluate_session(run)} == {
+        "turns_completed": "pass",
+        "all_phases_reached": "pass",
+        "finished": "pass",
+        "report_completed": "pass",
+        "canary_absent": "pass",
+        "traces_deleted": "pass",
+        "phase_exits_match": "n/a",
+    }
+    if timing == "early":
+        assert run.not_sent == (2,)
+        assert (
+            next(t for t in run.turns if t.phase_at_start == "capacity_estimation").script_index
+            == 3
+        )
+    else:
+        assert run.not_sent == ()
+    if timing == "delayed":
+        hld = [t for t in run.turns if t.phase_at_start == "high_level_design"]
+        assert len(hld) == 10
+        assert [t.script_index for t in hld] == [5, 6] + [None] * 8
+        exit_ = next(e for e in run.exits if e.phase == "high_level_design")
+        assert exit_.exit_reason == "turn_limit" and "redirect-path" in exit_.unmet_item_ids
+    assert [t["status"] for t in session_suite.target_tools(run)] == ["exercised"] * 3
+
+
+async def test_explicit_smoke_stops_at_bound_and_deletes_traces(
+    sessionmaker: Maker, test_settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real_limits = runner_module.phase_limits
+
+    def one_turn(phases: Any, phase: Any) -> PhaseLimits:
+        return PhaseLimits(max_turns=1, soft_target_s=real_limits(phases, phase).soft_target_s)
+
+    monkeypatch.setattr(runner_module, "phase_limits", one_turn)
+    with pytest.raises(
+        RuntimeError, match="requirements_clarification did not end after its 1 turns"
+    ):
+        await _run(
+            sessionmaker,
+            test_settings,
+            "url-shortener-aligned-smoke",
+            dataset=ALIGNED,
+            experiment_path=ALIGNED_EXPERIMENT,
+        )
+    async with sessionmaker() as db:
+        assert (await db.execute(select(DebugTrace.id))).scalars().all() == []
+        assert (await db.execute(select(ReportJob.id))).scalars().all() == []

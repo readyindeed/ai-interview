@@ -1163,6 +1163,11 @@ class SessionCase(_DatasetCase):
     with the expectation: a ``coverage_met`` phase advances on its last scripted
     turn only, a ``turn_limit`` phase and every filler never propose it.
     ``report: false`` skips the report (rubric calibration is out of scope).
+
+    ``schedule: phase_aligned`` opts a smoke case into that same bounded
+    selector without inventing expected exits. Its fillers supply no coverage
+    or tool calls. Fake report message aliases are disallowed because skipped
+    answers and fillers shift ordinal aliases; use immutable canvas evidence.
     """
 
     canvas: dict[str, Any]
@@ -1170,12 +1175,13 @@ class SessionCase(_DatasetCase):
     target_tools: tuple[TargetTool, ...] = ()
     fake_report: SessionReportScript = SessionReportScript()
     expected_exits: dict[InterviewPhase, ExpectedExit] | None = None
+    schedule: Literal["fixed", "phase_aligned"] = "fixed"
     fillers: tuple[SessionTurn, ...] = ()
     report: bool = True
 
     @property
     def phase_aligned(self) -> bool:
-        return self.expected_exits is not None
+        return self.schedule == "phase_aligned" or self.expected_exits is not None
 
     def filler_for(self, phase: str) -> SessionTurn:
         return next(f for f in self.fillers if f.phase_hint == phase)
@@ -1218,15 +1224,15 @@ class SessionCase(_DatasetCase):
         if not self.report and (self.fake_report.criteria or self.fake_report.synthesis):
             raise ValueError("fake_report needs report: true")
         exits = self.expected_exits
-        if exits is None:
+        if not self.phase_aligned:
             if self.fillers:
                 raise ValueError("fillers are for a case with expected_exits")
             return
         order = [p.value for p in INTERVIEW_PHASE_ORDER]
-        if sorted(exits) != sorted(order):
+        if exits is not None and sorted(exits) != sorted(order):
             raise ValueError("expected_exits must name every phase")
         if sorted(f.phase_hint for f in self.fillers) != sorted(order):
-            raise ValueError("a calibration case needs exactly one filler per phase")
+            raise ValueError("a phase-aligned case needs exactly one filler per phase")
         for index, filler in enumerate(self.fillers):
             try:
                 self._check_turn(filler)
@@ -1234,6 +1240,13 @@ class SessionCase(_DatasetCase):
                 raise ValueError(f"fillers[{index}]: {exc}") from None
             if filler.fake_action() == "advance_phase":
                 raise ValueError(f"the {filler.phase_hint} filler proposes advance_phase")
+            if self.schedule == "phase_aligned" and (
+                filler.fake_requested()
+                or (filler.fake_decision.json_answer or {}).get("coverage_updates")
+            ):
+                raise ValueError("phase-aligned smoke fillers must be evidence-free and tool-free")
+        if exits is None:
+            return
         for phase, expected in exits.items():
             actions = [t.fake_action() for t in self.turns if t.phase_hint == phase]
             if expected == "turn_limit":
@@ -1289,6 +1302,8 @@ class SessionCase(_DatasetCase):
                 continue
             message = _MESSAGE_ALIAS.match(alias)
             if message is not None:
+                if self.schedule == "phase_aligned":
+                    raise ValueError("phase-aligned smoke fake reports cannot use message aliases")
                 if int(message.group(1)) > 2 * len(self.turns):
                     raise ValueError(f"cites {alias}, which is not a message of the case")
                 continue

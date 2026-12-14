@@ -48,6 +48,7 @@ from app.interview import service
 from app.interview.domain.phases import INTERVIEW_PHASE_ORDER, Phase, phase_limits
 from app.interview.tools.budget import MAX_TOOL_CALLS, MAX_TOOL_ITERATIONS
 from app.llm.contracts import Task
+from app.llm.gateway import DEFAULT_RETRY_POLICY
 from app.persistence.database import build_engine, build_sessionmaker
 from app.reports.prompts import report_prompt_versions
 from app.reports.service import WORKFLOW_VERSION as REPORT_WORKFLOW_VERSION
@@ -94,8 +95,13 @@ class Progress:
 
 def least_turns(case: SessionCase, catalog: ScenarioCatalog) -> int:
     """The turns a case sends when every phase ends as expected: all its turns for
-    a smoke case; for a calibration case, a ``coverage_met`` phase's scripted
-    turns and a ``turn_limit`` phase's turn limit."""
+    a fixed smoke case; for a calibration case, a ``coverage_met`` phase's scripted
+    turns and a ``turn_limit`` phase's turn limit. An explicit aligned smoke can
+    finish with one turn per phase, independent of its script length."""
+    if case.schedule == "phase_aligned" and case.expected_exits is None:
+        # Each phase can end on its first turn; skipped scripted answers are not
+        # a minimum. Fillers cover phases without a remaining scripted answer.
+        return len(INTERVIEW_PHASE_ORDER)
     if case.expected_exits is None:
         return len(case.turns)
     scenario = catalog.get(case.scenario_id)
@@ -122,6 +128,35 @@ def least_calls(cases: Sequence[SessionCase], catalog: ScenarioCatalog) -> int:
             criteria = len(scenario.rubric.criteria) if scenario is not None else 0
             total += criteria + 1
     return total
+
+
+def maximum_turns(case: SessionCase, catalog: ScenarioCatalog) -> int:
+    """Scheduling bound; the backend still owns every phase transition."""
+    if not case.phase_aligned:
+        return len(case.turns)
+    scenario = catalog.get(case.scenario_id)
+    if scenario is None:
+        raise ValueError(f"unknown scenario {case.scenario_id!r}")
+    return sum(
+        phase_limits(scenario.meta.phases, phase).max_turns for phase in INTERVIEW_PHASE_ORDER
+    )
+
+
+def maximum_attempts(case: SessionCase, catalog: ScenarioCatalog) -> int:
+    """Conservative bound: tool loop/finalization, response, summaries and report.
+
+    Three tool iterations plus finalization and response: five calls per turn.
+    At most five phase summaries; all calls have at most three gateway attempts.
+    """
+    scenario = catalog.get(case.scenario_id)
+    if scenario is None:
+        raise ValueError(f"unknown scenario {case.scenario_id!r}")
+    report_calls = len(scenario.rubric.criteria) + 1 if case.report else 0
+    per_turn = MAX_TOOL_ITERATIONS + 2  # finalization plus response
+    summaries = len(INTERVIEW_PHASE_ORDER) - 1
+    return (maximum_turns(case, catalog) * per_turn + summaries + report_calls) * (
+        DEFAULT_RETRY_POLICY.max_retries + 1
+    )
 
 
 async def run_all(
