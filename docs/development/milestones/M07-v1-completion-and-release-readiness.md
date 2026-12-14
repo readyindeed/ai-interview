@@ -6,7 +6,9 @@
 
 **Milestone prerequisite:** M00–M06 accepted by humans.
 
-> **2026-12-12 (developer decision):** Anthropic and Gemini moved to [M07a](M07a-anthropic-and-gemini-providers.md), after the V1 release. V1 ships with OpenAI and Baseten. M07-T01 and M07-T02 below, and the LiteLLM spike (M07-T11 in Linear), moved there; M07-T03 covers OpenAI and Baseten only, and M07-T10 runs two smoke runs. Linear (M07 Technical Decisions A13) is the source of truth.
+> **2026-12-12 (developer decision):** Anthropic and Gemini moved to [M07a](M07a-anthropic-and-gemini-providers.md), after the V1 release. V1 ships with OpenAI and Baseten. M07-T01 and M07-T02 below, and the LiteLLM spike (M07-T11 in Linear), moved there; M07-T03 covers OpenAI and Baseten only. Linear (M07 Technical Decisions A13) is the source of truth.
+>
+> **2026-12-14 (developer clarification):** M07-T10 / REA-104 paid smoke covers Baseten/url-shortener only. OpenAI's paid full-session/report smoke and other scenario paid runs belong to M07a / REA-151; existing V1 adapters remain available with missing smoke evidence explicitly recorded. Older per-provider smoke acceptance text below is superseded by this amendment and the Linear decisions. No new paid run or rerun is authorized here.
 
 **Approval gate:** Review the current repository and relevant module specification before implementation. Obtain human approval for new dependencies, schema/API changes, AI strategy changes and paid calls. No issue grants such approval.
 

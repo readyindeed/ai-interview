@@ -50,6 +50,13 @@ def test_release_links_each_provider_smoke_record_and_its_experiment(provider: s
         assert f"| {capability} |" in text
 
 
+def test_openai_paid_smoke_is_deferred_to_m07a_without_a_capability_claim() -> None:
+    text = (ROOT / "docs/development/experiments/M07-smoke-openai.md").read_text(encoding="utf-8")
+    assert "M07a" in text and "REA-151" in text
+    assert "Status: not approved" in text
+    assert "OpenAI paid smoke moved to M07a" in RELEASE.read_text(encoding="utf-8")
+
+
 def _section(path: Path, heading: str) -> str:
     text = path.read_text(encoding="utf-8")
     match = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", text, re.M | re.S)

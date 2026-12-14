@@ -9,6 +9,7 @@ import copy
 import io
 import json
 import uuid
+from dataclasses import replace
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
@@ -212,6 +213,15 @@ def test_each_live_experiment_paces_turns_and_report_calls(provider: str) -> Non
     assert (experiment.suite, experiment.mode, experiment.provider) == ("session", "live", provider)
     assert experiment.pace_seconds > 0 and experiment.call_pace_seconds > 0
     assert experiment.dataset_path == DEV
+
+
+def test_m07_baseten_paid_smoke_selects_only_url_shortener() -> None:
+    experiment = load_experiment(LIVE["baseten"])
+    assert isinstance(experiment, ComparisonExperiment)
+    assert experiment.cases == ("url-shortener-smoke",)
+    selected = cli.select_cases(experiment, load_cases(experiment.dataset_path, SessionCase))
+    assert [case.scenario_id for case in selected] == ["url-shortener"]
+    assert session_suite.least_calls(selected, load_catalog()) == 27
 
 
 def _experiment(**changes: Any) -> dict[str, Any]:
@@ -498,6 +508,31 @@ def test_a_complete_fake_run_passes_every_check() -> None:
         "phase_exits_match": "n/a",
     }
     assert session_suite.failed_runs(result) == 0
+
+
+def test_early_finish_and_report_do_not_hide_missing_live_phases() -> None:
+    """REA-104: phase hints cannot substitute for the phases actually reached."""
+    run = _run()
+    actual_phases = [
+        "problem_introduction",
+        "requirements_clarification",
+        "requirements_clarification",
+        *(["capacity_estimation"] * 6),
+        "high_level_design",
+    ]
+    assert len(run.turns) == len(actual_phases)
+    turns = tuple(
+        replace(turn, phase_at_start=phase, tool_calls=())
+        for turn, phase in zip(run.turns, actual_phases, strict=True)
+    )
+    result = _result(replace(run, turns=turns))
+    (case,) = result["cases"]
+    checks = {check["name"]: check["status"] for check in case["checks"]}
+    assert checks["turns_completed"] == checks["finished"] == checks["report_completed"] == "pass"
+    assert checks["all_phases_reached"] == "fail"
+    assert case["passed"] is False
+    assert session_suite.failed_runs(result) == 1
+    assert all(target["status"] == NOT_EXERCISED for target in case["tools"]["targets"])
 
 
 def test_a_failed_turn_stops_the_session_and_fails_its_checks() -> None:

@@ -1,22 +1,24 @@
 # M07-T10 (REA-104) smoke run configuration for baseten, built in REA-149.
 # PAID: each run needs the developers' explicit approval, then --allow-paid, a
-# key and an interactive "yes" (M07 D13: a rerun needs new approval). Since
-# REA-154 the dataset has one case per scenario (nine sessions): at least 259
-# calls without tool steps, summaries or retries, 2 per turn for 98 turns and
-# 7 report calls per session. Tool steps (up to 3 more decision calls in a tool
-# turn) and one summary per phase change add calls.
+# key and an interactive "yes" (M07 D13: a rerun needs new approval).
+# Developer scope correction, 2026-12-14: M07 runs url-shortener only.
+# The other scenario paid runs belong to M07a / REA-151. Keep the explicit
+# filter even though the shared keyless dataset contains all nine scenarios.
+# At least 27 calls: 10 turns times 2 calls plus 7 report calls. Tool steps,
+# phase summaries and transient retries add calls. No new run is approved.
 # Baseten default model (app.config). Its unverified tier allows 15 requests
 # a minute (REA-119): a tool turn makes up to 5 calls, so 12 s between turns,
 # and one report call start every 4 s (as m06_report_provider_smoke).
 id: m07-session-smoke-baseten-live
 description: >-
-  The D13 smoke run on baseten: every session/smoke case through every phase,
+  The D13 smoke run on baseten: url-shortener through every phase,
   the three tools, finish and report, with debug tracing on and the traces
   deleted afterwards.
 suite: session
 provider: baseten
 model: deepseek-ai/DeepSeek-V4.1-Flash-1017
 dataset: evals/datasets/session/smoke/dev/cases.jsonl
+cases: [url-shortener-smoke]
 mode: live
 # Seconds before each turn after the first, and before the report request.
 pace_seconds: 12

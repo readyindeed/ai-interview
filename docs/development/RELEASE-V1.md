@@ -37,8 +37,11 @@ any step ran; its local equivalents are recorded in that pull request. On
 2026-12-14 REA-104 read `actions/permissions` again: `enabled: true`. The latest
 two runs were still failures ([48789697161](https://github.com/readyindeed/ai-interview/actions/runs/48789697161),
 [48787067371](https://github.com/readyindeed/ai-interview/actions/runs/48787067371)).
-Enabling Actions does not establish a successful run. Required checks on the
-REA-104 PR remain pending; local passes do not replace this release gate.
+Repository-level permission does not enable each workflow: the subsequent
+REA-104 check of `actions/workflows/ci.yml` returned `state: disabled_manually`.
+PR #120 reports no checks. Workflow settings were not changed. Required checks
+remain blocked until humans restore the workflow and it passes; local results
+do not replace this release gate.
 
 ## Fresh install check
 
@@ -78,13 +81,26 @@ in M07a (V1.1); V1 has no voice dependency.
 
 | Provider | Prepared default (Fast = Balanced = Quality) | Smoke approval / evidence | Verified configurations |
 |---|---|---|---|
-| OpenAI | `gpt-5.4-mini` | [not approved](experiments/M07-smoke-openai.md) | None from release smoke |
-| Baseten | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | [not approved](experiments/M07-smoke-baseten.md) | None from release smoke |
+| OpenAI | `gpt-5.4-mini` | [not approved; moved to M07a / REA-151](experiments/M07-smoke-openai.md) | None from release smoke |
+| Baseten | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | [blocked: incomplete phases and interrupted run](experiments/M07-smoke-baseten.md) | None promoted from release smoke |
 
-Both records cover the planned nine-scenario protocol and all seven capability
-verdicts. No paid smoke, capability promotion or smoke trace deletion is claimed.
-Each run needs separate approval; unknown cost is not zero. Existing capability
-YAML entries retain their historical experiment evidence and unverified status.
+Both records list all seven capability verdicts. Baseten's completed
+url-shortener case and the interrupted chat-messaging case are accounted for in
+its smoke record. No capability is promoted: existing YAML retains historical
+experiment evidence and unverified status. Further paid work needs new approval.
+
+**Developer amendment, 2026-12-14:** OpenAI paid smoke moved to M07a / REA-151.
+REA-104 runs Baseten only. OpenAI's adapter remains in V1, with full-session
+and report smoke evidence explicitly missing. No OpenAI call was started.
+
+**Scenario correction, 2026-12-14:** paid smoke for scenarios other than
+`url-shortener` belongs to M07a / REA-151. The broader Baseten run was interrupted
+after 30 url-shortener and 15 chat-messaging attempts (USD 0.063095 estimated
+total). Zero live-session debug traces remain. The url-shortener report completed,
+but all phases were not reached and no target tool was exercised. No compatibility
+promotion or release acceptance is implied. The Baseten experiment now explicitly
+selects `url-shortener-smoke`; that corrected configuration has not been run live.
+The shared nine-case fake dataset is preserved. No further paid run is authorized.
 
 ## Known limits
 
@@ -115,10 +131,20 @@ YAML entries retain their historical experiment evidence and unverified status.
   missing blind report labels and semantic judges, and fact-pack digit paraphrases.
   One sample per case does not establish repeatability. Earlier reply phase drift
   in [M02](experiments/M02-decision-first.md) remains relevant when reviewing replies.
-* **Cost and latency:** full-session smoke usage, provider TTFT, whole-turn
-  first-token time, report latency and estimated cost remain unmeasured for both
-  providers. Historical component/workflow measurements are in the linked reports;
-  they do not price a nine-session run. Unknown values must remain separate.
+* **Smoke result and limits:** Baseten's fixed script got ahead of the real phase
+  after capacity did not advance. Design and Deep Dive messages were consumed in
+  capacity; the script ended in high-level design, then explicitly finished early
+  and requested a report. [Analysis and measurements](experiments/M07-smoke-baseten.md)
+  distinguish successful calls/report from failed all-phase coverage. A stronger
+  script or phase-aligned smoke policy requires a developer decision, not relaxed
+  assertions or forced phase progression.
+* **Cost and latency:** observed Baseten cost is USD 0.045741 for url-shortener
+  plus USD 0.017354 for interrupted chat-messaging (USD 0.063095 total, estimated).
+  The CLI artifact includes only the first case, so its totals are incomplete for
+  the entire run. Provider TTFT, whole-turn first-token and report timings for the
+  completed case are in the smoke record. OpenAI smoke remains unmeasured; no
+  successful six-phase Baseten live session was established. Unknown values stay
+  separate; historical component results do not price a future run.
 * **Security and licensing:** [SECURITY.md](../../SECURITY.md) defines the local
   threat model and its limits. The [audit](third-party-licenses.md) and
   [exceptions](license-exceptions.md) record the filelock fix, four accepted

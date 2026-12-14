@@ -9,9 +9,11 @@ Checked at: 2026-12-14
 
 ## Approval and configuration
 
-The developer approved keyless preparation only on 2026-12-14. No paid smoke
-has run. A separate approval must name this provider, model configuration,
-dataset and maximum provider attempts. A rerun needs new approval.
+On 2026-12-14 the developer moved this paid smoke to **M07a / REA-151** before
+any OpenAI call started. No OpenAI paid smoke is authorized in REA-104.
+The existing OpenAI adapter remains in V1; this defers its smoke evidence only.
+Revalidate this prepared configuration in M07a and obtain fresh approval naming
+provider, models, dataset and maximum attempts. A rerun needs new approval.
 The versions above describe the prepared configuration, not a verified run.
 
 Experiment: [m07_session_smoke_openai_live.yaml](../../../evals/experiments/m07_session_smoke_openai_live.yaml).
@@ -50,10 +52,9 @@ This deliberately assumes tool steps on every turn, even where no tool is offere
 No user retry, resumed job or rerun is included. This is a proposed approval
 ceiling, not authorization or a measured count; cost remains unknown.
 
-Execution is also blocked on this Windows host: `docker version` and `docker ps`
-returned `Docker Desktop is unable to start` during keyless preparation.
-The disposable database start was interrupted; no integration test or smoke
-could run. Restore the test database before requesting paid approval.
+The initial keyless preparation was blocked by Docker Desktop startup. The
+developer subsequently started Docker and the disposable database became ready.
+OpenAI remains deferred by the explicit scope decision, independent of Docker.
 
 ## Capability verdicts
 
