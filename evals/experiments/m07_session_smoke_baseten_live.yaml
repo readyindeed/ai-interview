@@ -5,7 +5,8 @@
 # The other scenario paid runs belong to M07a / REA-151. Keep the explicit
 # filter even though the shared keyless dataset contains all nine scenarios.
 # At least 27 calls: 10 turns times 2 calls plus 7 report calls. Tool steps,
-# phase summaries and transient retries add calls. No new run is approved.
+# phase summaries and transient retries add calls. Each new run needs approval;
+# the 2026-12-14 strengthened-script rerun is recorded in M07-smoke-baseten.md.
 # Baseten default model (app.config). Its unverified tier allows 15 requests
 # a minute (REA-119): a tool turn makes up to 5 calls, so 12 s between turns,
 # and one report call start every 4 s (as m06_report_provider_smoke).

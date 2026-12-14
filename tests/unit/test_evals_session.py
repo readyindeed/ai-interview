@@ -8,6 +8,7 @@ drives a whole fake session through the app's services.
 import copy
 import io
 import json
+import re
 import uuid
 from dataclasses import replace
 from datetime import UTC, datetime
@@ -98,6 +99,24 @@ def test_the_smoke_case_follows_the_d13_protocol() -> None:
 
 def test_the_smoke_case_passes_the_catalog_check() -> None:
     cli.check_session_cases([_case()], load_catalog())
+
+
+def test_url_shortener_candidate_computes_rates_and_replicated_retention_storage() -> None:
+    """REA-104: the candidate supplies the capacity evidence instead of asking for it."""
+    rates, storage = [t.content for t in _case().turns if t.phase_hint == "capacity_estimation"]
+    for label, expected in (
+        ("writes/s", 100_000_000 / 86_400),
+        ("reads/s", 10_000_000_000 / 86_400),
+    ):
+        found = re.search(rf"([\d,]+) {label}", rates)
+        assert found is not None, f"candidate must state calculated {label}"
+        assert int(found[1].replace(",", "")) == pytest.approx(expected, abs=1)
+    assert "3x peak" in storage and "10 years" in storage
+    for label, copies in (("before replication", 1), ("with three replicas", 3)):
+        found = re.search(rf"([\d.]+) TB {label}", storage)
+        assert found is not None, f"candidate must state retention storage {label}"
+        expected = 100_000_000 * 500 * 365 * 10 * copies / 1_000_000_000_000
+        assert float(found[1]) == pytest.approx(expected, abs=0.1)
 
 
 def test_the_last_fake_turn_stays_in_the_phase_so_the_runner_finishes_explicitly() -> None:

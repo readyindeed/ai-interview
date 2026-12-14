@@ -98,9 +98,17 @@ and report smoke evidence explicitly missing. No OpenAI call was started.
 after 30 url-shortener and 15 chat-messaging attempts (USD 0.063095 estimated
 total). Zero live-session debug traces remain. The url-shortener report completed,
 but all phases were not reached and no target tool was exercised. No compatibility
-promotion or release acceptance is implied. The Baseten experiment now explicitly
-selects `url-shortener-smoke`; that corrected configuration has not been run live.
-The shared nine-case fake dataset is preserved. No further paid run is authorized.
+promotion or release acceptance is implied. The Baseten experiment explicitly
+selects `url-shortener-smoke`. The developer subsequently approved one rerun
+after strengthening its two capacity messages; see the result below. Other
+scenario fake cases remain unchanged. No further paid run is authorized.
+
+**Approved rerun, 2026-12-14:** capacity now exited on `coverage_met`, but
+high-level design remained on `redirect-path` while asking about replica lag.
+Deep Dive and Wrap-up still never ran; all tools were not exercised. The explicit
+early finish/report completed, but `all_phases_reached` failed (0/1 case passed).
+The rerun used 30 attempts, USD 0.040742 estimated, no retry/provider error and
+92 deleted / zero remaining traces. No capability promotion or release acceptance.
 
 ## Known limits
 
@@ -131,20 +139,22 @@ The shared nine-case fake dataset is preserved. No further paid run is authorize
   missing blind report labels and semantic judges, and fact-pack digit paraphrases.
   One sample per case does not establish repeatability. Earlier reply phase drift
   in [M02](experiments/M02-decision-first.md) remains relevant when reviewing replies.
-* **Smoke result and limits:** Baseten's fixed script got ahead of the real phase
-  after capacity did not advance. Design and Deep Dive messages were consumed in
-  capacity; the script ended in high-level design, then explicitly finished early
-  and requested a report. [Analysis and measurements](experiments/M07-smoke-baseten.md)
-  distinguish successful calls/report from failed all-phase coverage. A stronger
-  script or phase-aligned smoke policy requires a developer decision, not relaxed
-  assertions or forced phase progression.
+* **Smoke result and limits:** the initial fixed script got ahead of capacity.
+  The approved capacity-message change resolved that phase's observed gap in one
+  rerun; now design follow-up about replica lag holds `redirect-path` unmet and
+  later-phase messages are consumed in high-level design. Whether that follow-up
+  belongs in high-level design or Deep Dive is a human interpretation decision.
+  [Analysis and measurements](experiments/M07-smoke-baseten.md) distinguish
+  successful calls/report from failed all-phase coverage. Further script or
+  phase-aligned policy changes need a decision, not relaxed checks or forced phases.
 * **Cost and latency:** observed Baseten cost is USD 0.045741 for url-shortener
-  plus USD 0.017354 for interrupted chat-messaging (USD 0.063095 total, estimated).
-  The CLI artifact includes only the first case, so its totals are incomplete for
-  the entire run. Provider TTFT, whole-turn first-token and report timings for the
-  completed case are in the smoke record. OpenAI smoke remains unmeasured; no
-  successful six-phase Baseten live session was established. Unknown values stay
-  separate; historical component results do not price a future run.
+  plus USD 0.017354 for interrupted chat-messaging, and USD 0.040742 for the
+  approved rerun (**USD 0.103837 total**, 75 attempts, estimated). The first CLI
+  artifact omits the interrupted case, whose cost is separately accounted for.
+  TTFT, turn and report timings for both completed URL cases are in the smoke
+  record. One sample per configuration with different cache use is not causal
+  comparison. OpenAI remains unmeasured; no successful six-phase Baseten session
+  was established. Unknown values stay separate.
 * **Security and licensing:** [SECURITY.md](../../SECURITY.md) defines the local
   threat model and its limits. The [audit](third-party-licenses.md) and
   [exceptions](license-exceptions.md) record the filelock fix, four accepted
