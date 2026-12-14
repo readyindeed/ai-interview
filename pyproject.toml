@@ -83,7 +83,7 @@ known-first-party = ["evals"]
 [tool.mypy]
 strict = true
 python_version = "3.14"
-files = ["backend/app", "evals"]
+files = ["backend/app", "evals", "scripts/check_licenses.py"]
 mypy_path = "backend"
 explicit_package_bases = true
 

@@ -111,6 +111,17 @@ http_get() {
     --write-out '%{http_code}' "${BASE}$1"
 }
 
+# POSTs a JSON body like the frontend does (M00 D7 CSRF policy: an allowed
+# Origin, X-App-Request and JSON). Prints the HTTP status; headers and body go
+# to the same files as http_get.
+http_post() {
+  curl --silent --show-error --max-time 10 \
+    --dump-header "${workdir}/headers" --output "${workdir}/body" \
+    --header "Origin: ${BASE}" --header "X-App-Request: 1" \
+    --header "Content-Type: application/json" \
+    --data "$2" --write-out '%{http_code}' "${BASE}$1"
+}
+
 # Runs one SQL statement in the smoke database; prints the bare result.
 psql_smoke() {
   compose exec -T db psql -U smoke -d smoke -v ON_ERROR_STOP=1 -tA -c "$1"

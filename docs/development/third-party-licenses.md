@@ -72,3 +72,65 @@ the runtime dependency tree; dev tools are not shipped.
 
 `pip-audit` and `npm audit` see packages only: the native libraries bundled inside `psycopg-binary` (see
 [license-exceptions.md](license-exceptions.md)) are outside both.
+
+## Release audit gate (M07-T09, REA-102)
+
+`scripts/audit.sh` repeats the audit above on every CI run (the `audit` job) and by hand. It is not
+part of `scripts/ci-local.sh`, because advisory data changes over time. The tools are pinned temporary
+installs: `pip-audit` 2.10.1, `pip-licenses` 6.0.1 and `license-checker-rseidelsohn` 5.0.1. Only the
+runtime dependency tree is checked (`uv export --no-dev`, a separate `uv sync --no-dev` environment for
+the licenses, `npm --omit=dev`/`--production`).
+
+* **Python advisories.** `pip-audit` reports no severity, so the gate fails on **any** finding that is
+  not ignored, not only on high or critical ones. The only ignored IDs are the four `orjson` 3.13.0
+  advisories accepted in M06 A19 (no fixed release when checked on 2026-12-14):
+
+  | ID | Aliases |
+  |---|---|
+  | PYSEC-2026-4403 | CVE-2026-111182, GHSA-8w9h-qcf8-jg86 |
+  | PYSEC-2026-4404 | CVE-2026-111186, GHSA-gxwc-9pfr-x84p |
+  | PYSEC-2026-4405 | CVE-2026-111189, GHSA-xx49-6mph-j9xm |
+  | PYSEC-2026-4406 | CVE-2026-120506, GHSA-x24x-6cph-g679 |
+
+  The script passes these IDs to `pip-audit` only while the exported runtime tree pins exactly
+  `orjson==3.13.0`, the version M06 A19 reviewed. After any change of `orjson` in the lock, the new
+  version is audited without them. A new advisory, for `orjson` or any other package, fails the job
+  until it is fixed or a human records its acceptance here and in the script. `tests/unit/test_audit_script.py` checks that every ignored ID
+  is listed in this table.
+* **Python licenses.** `scripts/check_licenses.py` reads `pip-licenses --from=mixed --format=json`.
+  Every precise license statement of a package (an SPDX expression, a classifier naming one license such
+  as "MIT License", or license text) must be on the allowlist; an SPDX `OR` needs one allowlisted choice.
+  A **generic** classifier ("BSD License", "Apache Software License", "Python Software Foundation
+  License", "Dual License") names no version or variant ("BSD License" also covers BSD-4-Clause), so it
+  is ignored beside a precise statement and never proves a license by itself. A package with only generic
+  classifiers passes only through a [license normalization](#license-normalizations) for its exact
+  version and metadata. Any license outside the allowlist passes only if a PyPI row above is marked
+  **Exception** for the same package, version and license, so a version bump of an exception needs a
+  new review.
+* **npm.** `npm audit --omit=dev --audit-level=high` fails on high or critical findings;
+  `license-checker-rseidelsohn --onlyAllow` fails on any license outside the allowlist.
+
+## License normalizations
+
+Packages whose `pip-licenses` value consists of generic classifiers only. For each, the license was
+verified by hand in the locked artifact (the wheel `uv` installs on Linux, as in the Docker image) or,
+where the wheel ships no license file, in the upstream source at the released tag. A row covers exactly
+that package, version and `pip-licenses` value: a new version or changed metadata fails the `audit` job
+until someone verifies it again and updates the row. This is a normalization of metadata, not a license
+exception; the verified license must be on the allowlist. Verified on 2026-12-14 (REA-102).
+
+| Package | Version | `pip-licenses` value | Verified license | Verified against |
+|---|---|---|---|---|
+| `Jinja2` | 3.1.6 | `BSD License` | BSD-3-Clause | `jinja2-3.1.6.dist-info/licenses/LICENSE.txt`: the three-clause BSD text (Pallets) |
+| `fastuuid` | 0.14.0 | `BSD License` | BSD-3-Clause | `fastuuid-0.14.0.dist-info/licenses/LICENSE`: the three-clause BSD text (Omer Katz) |
+| `python-dateutil` | 2.9.0.post0 | `Apache Software License; BSD License; Dual License` | Apache-2.0 AND BSD-3-Clause | `python_dateutil-2.9.0.post0.dist-info/LICENSE`: Apache-2.0 for contributions after 2017-12-01, and the three-clause BSD text, which "applies to all code" |
+| `tokenizers` | 0.23.3 | `Apache Software License` | Apache-2.0 | The wheel has no license file. Upstream `LICENSE` at tag `v0.23.3` of `huggingface/tokenizers`: Apache License 2.0. See the note below |
+
+**`tokenizers` bundled Rust crates (open, needs human review).** The wheel is a compiled extension. Its
+CycloneDX SBOM (`tokenizers-0.23.3.dist-info/sboms/tokenizers-python.cyclonedx.json`) lists 127
+statically linked crates. Most are MIT, Apache-2.0 or a choice of them, but two have terms outside the
+allowlist: one `Apache-2.0 WITH LLVM-exception` and one `(MIT OR Apache-2.0) AND Unicode-3.0`. Like the
+native libraries of `psycopg-binary` ([license-exceptions.md](license-exceptions.md)), they are
+invisible to `pip-licenses`, and V1 never redistributes them because each install downloads the wheel
+from PyPI. This row normalizes only the `tokenizers` package's own license; whether the bundled crates
+need a recorded exception is a human decision and is not taken here.

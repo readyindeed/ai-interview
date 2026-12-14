@@ -1,6 +1,8 @@
 # AI Interview Platform
 
-A local-first, open-source system design interview simulator. It runs on your own machine with Docker Compose, and you bring your own LLM provider key.
+A local-first, open-source system design interview simulator. You practise a system design interview with an AI interviewer, phase by phase, drawing your design on a canvas next to the chat, and can ask for a structured report at the end. It runs on your own machine with Docker Compose, and you bring your own LLM provider key (OpenAI or the Baseten Model API).
+
+**Local only.** The app is a single-user tool for your own machine. It is published on `127.0.0.1` only, has no accounts or authentication, and public deployment is not supported. Distribution is source only: there are no prebuilt images.
 
 ## Status
 
@@ -20,14 +22,20 @@ To only run the app, Docker is enough.
 
 ## Quick start
 
+Needs git and Docker with Compose v2. The full guide, with keys, upgrades, backups and uninstalling, is [docs/install.md](docs/install.md).
+
 ```bash
+git clone https://github.com/readyindeed/ai-interview.git
+cd ai-interview
 cp .env.example .env      # then set POSTGRES_PASSWORD in .env
 docker compose up --build -d
 ```
 
 **Choose a URL-safe password.** `POSTGRES_PASSWORD` goes into a database URL, so use only letters, digits, `_` and `-`.
 
-Open `http://127.0.0.1:8000`. The status page should show "API OK" and "Database OK".
+Open `http://127.0.0.1:8000` and enter a provider key in the app's provider settings. Problems: [docs/troubleshooting.md](docs/troubleshooting.md). Models and capability warnings: [docs/models.md](docs/models.md).
+
+## Compose services
 
 Compose builds the image from source and starts three services:
 
@@ -79,7 +87,7 @@ Run everything CI runs for the backend, the migrations and the frontend with one
 scripts/ci-local.sh
 ```
 
-It starts the disposable test database if it is not running (and stops it again afterwards), and stops at the first failing check. CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`. It needs no provider keys and makes no paid LLM calls. Its jobs are `backend`, `migrations`, `frontend`, `compose-smoke` and `e2e`.
+It starts the disposable test database if it is not running (and stops it again afterwards), and stops at the first failing check. CI (`.github/workflows/ci.yml`) runs on every pull request and on pushes to `main`. It needs no provider keys and makes no paid LLM calls. Its jobs are `backend`, `migrations`, `frontend`, `compose-smoke`, `e2e`, `evals-keyless` and `audit`; all are required checks for a release ([RELEASE-V1.md](docs/development/RELEASE-V1.md#required-ci-checks)). `scripts/audit.sh` runs the `audit` job's dependency audit locally; it is separate from `scripts/ci-local.sh` because advisory data changes over time.
 
 ### Backend
 
@@ -142,6 +150,7 @@ scripts/e2e-smoke.sh                                # Playwright test of the sta
 - health, readiness and the built frontend
 - a JSON 404 for unknown API paths
 - the fake LLM adapter: no provider needs a key
+- a session that survives `docker compose down` (without `-v`) and `up`
 - a database row that survives a database restart
 
 Both scripts use their own Compose project (`ready-indeed-smoke`), port 18000, a generated password and the fake LLM adapter (`APP_LLM_ADAPTER=fake`, so no provider is ever called). They never read your `.env`, and ignore `POSTGRES_*` and `APP_*` variables exported in your shell. They remove their containers and volumes when they finish, also on failure; a teardown that fails or leaves anything behind fails the run. Their images stay, so the next run builds faster.
@@ -179,18 +188,7 @@ curl http://127.0.0.1:8000/api/ready    # 200 {"status":"ready"} or 503 {"status
 
 ## Troubleshooting
 
-- **Port 8000 is already in use.** Set another host port in `.env` and allow its origins too, as `.env.example` shows, then run `docker compose up -d` again and open `http://127.0.0.1:8080`:
-
-  ```bash
-  APP_HOST_PORT=8080
-  APP_ALLOWED_ORIGINS=["http://127.0.0.1:8080","http://localhost:8080"]
-  ```
-- **Compose refuses to start: `required variable POSTGRES_PASSWORD is missing a value`.** Copy `.env.example` to `.env` and set `POSTGRES_PASSWORD`.
-- **The app does not start after changing the database password.** The password only takes effect when the database is first created. With an existing volume, `migrate` exits with `password authentication failed` and `app` is never started. Read it with `docker compose logs migrate`. Either put the old password back, or change it inside PostgreSQL too.
-- **PostgreSQL 18 volume path.** `compose.yaml` mounts `pgdata` at `/var/lib/postgresql`; PostgreSQL 18 keeps its data in a versioned directory below it (`/var/lib/postgresql/18/docker`). Do not change the mount to `/var/lib/postgresql/data`, the layout of older images: the PostgreSQL 18 container then refuses to start and names that path in its log (`docker compose logs db`).
-- **The status page shows "Database: Unavailable".** Read the reason in the app log: `docker compose logs app | grep readiness_failed`. The `reason` is one of `db_unreachable`, `db_timeout` or `migration_pending`. For `migration_pending`, check `docker compose logs migrate`.
-- **Windows: Prettier fails on files you did not touch, bash scripts fail with `$'\r'`, or `git status` lists many files while `git diff` is empty.** Your clone predates `.gitattributes` and still has CRLF line endings. Check with `git ls-files --eol | grep -E 'w/(crlf|mixed)'`. To fix it, first commit or stash your work (the next command discards uncommitted changes to tracked files), then run `git rm --cached -r -q . && git reset --hard`.
-- **`scripts/<name>.sh: Permission denied`.** Run it as `bash scripts/<name>.sh`. Scripts added from Windows need `git add --chmod=+x`; `tests/unit/test_script_modes.py` checks this.
+Ports, failed migrations, `/api/ready` answering 503, key and provider errors, Windows line endings and where the logs are: [docs/troubleshooting.md](docs/troubleshooting.md).
 
 ## Design canvas
 
@@ -214,6 +212,11 @@ It has no accounts or authentication, and public deployment is not supported. Lo
 
 ## Documentation
 
+- [docs/install.md](docs/install.md): install, keys, upgrade, backup and restore, uninstall
+- [docs/troubleshooting.md](docs/troubleshooting.md): common problems and error actions
+- [docs/models.md](docs/models.md): default models and capability statuses
+- [SECURITY.md](SECURITY.md): the local threat model and its limits
+- [docs/development/RELEASE-V1.md](docs/development/RELEASE-V1.md): V1 release record and required CI checks
 - [ARCHITECTURE.md](ARCHITECTURE.md): approved architecture decisions (source of truth)
 - [AGENTS.md](AGENTS.md): rules for coding agents
 - [CONTRIBUTING.md](CONTRIBUTING.md): how we work on changes

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # End-to-end check of the Compose install (M00-T09), in its own throwaway project.
+# Step 7 (REA-102) proves a session survives `docker compose down` (no -v) and `up`.
 #
 #   scripts/compose-smoke.sh
 #
@@ -41,7 +42,7 @@ for name, service in services.items():
 ' "$1"
 }
 
-step "1/9 effective config of a default install: app on 127.0.0.1:8000:8000 only"
+step "1/10 effective config of a default install: app on 127.0.0.1:8000:8000 only"
 # The install's defaults: only the required password, no APP_HOST_PORT.
 default_env="${workdir}/default.env"
 printf 'POSTGRES_PASSWORD=%s\n' "$password" > "$default_env"
@@ -50,14 +51,14 @@ env "${unset_args[@]}" docker compose --project-name "$PROJECT" --env-file "$def
   || fail "default config: app not published exactly as 127.0.0.1:8000:8000"
 echo "smoke: default install publishes 127.0.0.1:8000:8000"
 
-step "2/9 effective config of the smoke project: its port on 127.0.0.1, no database port"
+step "2/10 effective config of the smoke project: its port on 127.0.0.1, no database port"
 compose config --format json | check_published "$PORT" \
   || fail "smoke config: app not published exactly as 127.0.0.1:${PORT}:8000"
 
-step "3/9 build and start (up --build -d --wait)"
+step "3/10 build and start (up --build -d --wait)"
 compose up --build -d --wait
 
-step "4/9 health, readiness and the frontend"
+step "4/10 health, readiness and the frontend"
 expect_status /api/health 200
 wait_for_ready
 # The scenario content is part of the image (M01 D3): the app loaded it at startup.
@@ -66,11 +67,11 @@ expect_status / 200
 grep -qi '^content-type: text/html' "${workdir}/headers" || fail "/ is not HTML"
 grep -q '<div id="root">' "${workdir}/body" || fail "/ is not the app's index.html"
 
-step "5/9 unknown API path is a JSON 404, not index.html"
+step "5/10 unknown API path is a JSON 404, not index.html"
 expect_status /api/x 404
 grep -qi '^content-type: application/json' "${workdir}/headers" || fail "/api/x is not JSON"
 
-step "6/9 the app runs the fake adapter: no provider needs a key (M01 D15)"
+step "6/10 the app runs the fake adapter: no provider needs a key (M01 D15)"
 expect_status /api/settings/providers 200
 "$PYTHON" - "${workdir}/body" <<'PY_EOF' || fail "the smoke app is not in fake mode"
 import json, sys
@@ -81,12 +82,35 @@ for status in providers:
     assert status["key_required"] is False, f"{status['provider']} requires a key"
 PY_EOF
 
-step "7/9 write a probe row into the smoke database"
+step "7/10 a session survives docker compose down (no -v) and up"
+# M07 D12 (REA-102): the user's data lives in the named volume, so a plain
+# `down` and `up` must keep it. Fake mode needs no key to start a session.
+status="$(http_post /api/sessions '{"scenario_id": "url-shortener", "provider": "openai"}')"
+[ "$status" = "201" ] || fail "POST /api/sessions: expected 201, got ${status}"
+session_id="$("$PYTHON" -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as body:
+    print(json.load(body)["id"])
+' "${workdir}/body")" || fail "POST /api/sessions answered without a session id"
+compose down >/dev/null
+compose up -d --wait
+wait_for_ready
+status="$(http_get "/api/sessions/${session_id}")"
+[ "$status" = "200" ] || fail "session lost across docker compose down and up: GET answered ${status}"
+"$PYTHON" -c '
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as body:
+    assert json.load(body)["session"]["id"] == sys.argv[2]
+' "${workdir}/body" "$session_id" \
+  || fail "session lost across docker compose down and up: another session came back"
+echo "smoke: session ${session_id} survived docker compose down and up"
+
+step "8/10 write a probe row into the smoke database"
 token="$("$PYTHON" -c 'import secrets; print(secrets.token_hex(8))')"
 psql_smoke "CREATE TABLE smoke_probe (id integer PRIMARY KEY, value text NOT NULL);
             INSERT INTO smoke_probe VALUES (1, '${token}');" >/dev/null
 
-step "8/9 restart the database; the row survives and the app is ready again"
+step "9/10 restart the database; the row survives and the app is ready again"
 compose restart db >/dev/null
 db_container="$(compose ps -q db)"
 for _ in $(seq 1 60); do
@@ -99,4 +123,4 @@ done
   || fail "probe row lost across the database restart"
 wait_for_ready
 
-step "9/9 tear down (down -v for the smoke project only) and check nothing is left"
+step "10/10 tear down (down -v for the smoke project only) and check nothing is left"
