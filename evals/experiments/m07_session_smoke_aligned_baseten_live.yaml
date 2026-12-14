@@ -1,5 +1,6 @@
 # REA-168: explicit phase-aligned smoke, dataset v1.
-# Live run NOT approved. Bound: 45 turns, 711 provider attempts including retries.
+# One approved run completed 2026-12-14; see M07-smoke-baseten.md. Approval consumed.
+# Any further run needs fresh approval. Bound: 45 turns, 711 attempts including retries.
 id: m07-session-smoke-aligned-baseten-live
 description: >-
   The D13 smoke run on baseten: url-shortener through every phase,

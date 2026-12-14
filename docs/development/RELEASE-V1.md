@@ -82,23 +82,40 @@ in M07a (V1.1); V1 has no voice dependency.
 | Provider | Prepared default (Fast = Balanced = Quality) | Smoke approval / evidence | Verified configurations |
 |---|---|---|---|
 | OpenAI | `gpt-5.4-mini` | [not approved; moved to M07a / REA-151](experiments/M07-smoke-openai.md) | None from release smoke |
-| Baseten | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | [blocked: incomplete phases and interrupted run](experiments/M07-smoke-baseten.md) | None promoted from release smoke |
+| Baseten | `deepseek-ai/DeepSeek-V4.1-Flash-1017` | [all phases/report completed; tool evidence blocked](experiments/M07-smoke-baseten.md) | None promoted from release smoke |
 
 Both records list all seven capability verdicts. Baseten's completed
 url-shortener case and the interrupted chat-messaging case are accounted for in
 its smoke record. No capability is promoted: existing YAML retains historical
 experiment evidence and unverified status. Further paid work needs new approval.
 
-**REA-168 preparation (2026-12-14).** A separate, bounded phase-aligned
-Baseten/url-shortener smoke is prepared and tested keyless; see the
+**REA-168 (2026-12-14).** A separate, bounded phase-aligned
+Baseten/url-shortener smoke was prepared, tested keyless and then run once with
+fresh developer approval; see the
 [mechanism, evidence limits and run gate](experiments/M07-smoke-baseten.md#rea-168-bounded-phase-aligned-preparation-2026-12-14).
 It keeps original candidate answers and the checklist, reuses backend-owned
 phase exits, and adds evidence-free fillers within existing limits (45 turns;
-711 provider attempts including retries maximum). It is not a calibration pass
-or a new live result. Tool definitions, strict schema and offered-tool metadata
-are verified keyless through the adapter; spontaneous live selection remains
-unexplained. HLD depth remains open with REA-165. No new paid run is approved,
-no capability is promoted, and provider/release decisions remain human-only.
+711 provider attempts including retries maximum). Its live run reached all six
+phases in 17 turns, completed normally (`full`, no early finish) and completed
+the explicitly requested report: CLI session checks passed, 1/1. All ten scripted
+answers and seven fillers ran in their actual phase. HLD exited on
+`candidate_request` after the model interpreted a filler as a move-on request;
+all other exits were `coverage_met`, with no unmet items recorded. This is not a
+checklist calibration pass; HLD depth and filler interpretation remain open.
+All three tools stayed **not exercised** despite offered-tool metadata confirming
+capacity (1 tool), HLD (1) and Deep Dive (3) opportunities. Spontaneous selection
+remains unexplained. No tool result/finalization path or capability promotion is
+established by the CLI pass; provider/release decisions remain human-only.
+
+Run `20261214T143436231644Z-m07-session-smoke-aligned-baseten-live` used 46 of its
+711 allowed attempts, 235451 input / 32183 output tokens and USD 0.074675 estimated;
+zero retries, rate limits, provider errors or unknown-cost attempts. Median turn
+execution was 7277.8 ms, response provider TTFT 951.0 ms; report took 32149.1 ms.
+All 156 traces were deleted, zero remaining confirmed independently in PostgreSQL;
+the disposable DB was removed. Cumulative recorded REA-104/REA-168 exposure is
+121 attempts / USD 0.178512 estimated, including the earlier interrupted case.
+No judge ran; one dev observation does not establish repeatability or semantic
+quality. This approval is consumed; any further paid run needs fresh approval.
 PR #120 is merged; GitHub `ci.yml` remains `disabled_manually`, independently
 blocking the release gate.
 
