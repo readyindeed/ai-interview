@@ -13,6 +13,7 @@ import pytest
 
 from app.context import limits
 from app.context.budget import Budget, GatewayTokenCounter, compute_budget
+from app.context.limits import BudgetTask
 from app.context.summaries import SUMMARY_MAX_OUTPUT_TOKENS
 from app.interview.workflow import turn_graph
 from app.llm.contracts import ChatMessage, ModelConfig, ModelWindow, TokenCount
@@ -31,7 +32,7 @@ SMALL = ModelWindow(max_input_tokens=20_000, max_output_tokens=100_000)
 
 def test_the_d8_constants() -> None:
     assert dict(limits.TASK_MAX_OUTPUT_TOKENS) == {
-        "decision": 1024,
+        "decision": 2048,
         "response": 1024,
         "summary": 2048,
         "report_criterion_eval": 2048,
@@ -94,10 +95,10 @@ async def test_r_equals_the_max_output_tokens_each_call_sends() -> None:
 
 # (task, provider, W=20_000 expected budget). With W = 1_000_000 every budget is the cap.
 FORMULA = [
-    ("decision", "openai", 16_129),  # (20000 - 1024) * 85 // 100 = 16129.6
-    ("decision", "baseten", 15_180),  # (20000 - 1024) * 80 // 100
-    ("decision", "anthropic", 15_180),
-    ("decision", "gemini", 15_180),
+    ("decision", "openai", 15_259),  # (20000 - 2048) * 85 // 100 = 15259.2
+    ("decision", "baseten", 14_361),  # (20000 - 2048) * 80 // 100
+    ("decision", "anthropic", 14_361),
+    ("decision", "gemini", 14_361),
     ("response", "openai", 16_129),  # (20000 - 1024) * 85 // 100 = 16129.6
     ("response", "baseten", 15_180),
     ("response", "anthropic", 15_180),
@@ -108,7 +109,7 @@ FORMULA = [
     ("summary", "gemini", 14_361),
 ]
 CAPS = {"decision": 40_000, "response": 40_000, "summary": 64_000}
-OUTPUT = {"decision": 1024, "response": 1024, "summary": 2048}
+OUTPUT = {"decision": 2048, "response": 1024, "summary": 2048}
 MARGIN = {"openai": 0.15, "baseten": 0.20, "anthropic": 0.20, "gemini": 0.20}
 
 
@@ -137,10 +138,14 @@ def test_the_budget_of_each_task_and_provider(task: str, provider: str, expected
     assert big.input_budget == CAPS[task]
 
 
-def test_r_is_the_models_max_output_when_it_is_smaller() -> None:
+@pytest.mark.parametrize("task", ["decision", "summary"])
+def test_r_is_the_models_max_output_when_it_is_smaller(task: BudgetTask) -> None:
     window = ModelWindow(max_input_tokens=20_000, max_output_tokens=512)
     budget = compute_budget(
-        task="summary", provider="openai", window=window, configured_max_input_tokens=None
+        task=task,
+        provider="openai",
+        window=window,
+        configured_max_input_tokens=None,
     )
     assert budget.R == 512
     assert budget.input_budget == 16_564  # (20000 - 512) * 85 // 100 = 16564.8
@@ -151,7 +156,7 @@ def test_r_is_the_task_limit_when_the_model_output_is_unknown() -> None:
     budget = compute_budget(
         task="decision", provider="openai", window=window, configured_max_input_tokens=None
     )
-    assert budget.R == 1024
+    assert budget.R == 2048
 
 
 def test_the_setting_gives_w_only_when_the_model_map_has_none() -> None:
@@ -159,7 +164,7 @@ def test_the_setting_gives_w_only_when_the_model_map_has_none() -> None:
     from_setting = compute_budget(
         task="decision", provider="baseten", window=unknown, configured_max_input_tokens=20_000
     )
-    assert (from_setting.W, from_setting.input_budget) == (20_000, 15_180)
+    assert (from_setting.W, from_setting.input_budget) == (20_000, 14_361)
     # D8: LiteLLM first, then the setting.
     from_map = compute_budget(
         task="decision", provider="baseten", window=SMALL, configured_max_input_tokens=5_000

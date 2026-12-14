@@ -1,0 +1,63 @@
+# REA-158: approved 2026-12-14, one run, at most 276 provider attempts.
+# Same 23 dev cases and four component arms as REA-118: 92 logical calls,
+# at most three gateway attempts each. No judge or whole-session/tool eval.
+# Decision limit is now 2048; response remains 1024. Reasoning policy unchanged.
+# Target: zero decision_truncated in each decision arm. Compare with the
+# historical REA-118 results, reporting cache/model/prompt/time confounds.
+# Historical M02 config is preserved; runtime limits are not frozen in it.
+id: m07-decision-output-limit-baseten-live
+description: REA-158 decision output limit verification against the historical M02 component run.
+provider: baseten
+model: deepseek-ai/DeepSeek-V4.1-Flash-1017
+dataset: evals/datasets/component/decision/dev/cases.jsonl
+mode: live
+# REA-118 live case IDs from af27e94; exclude cases admitted after that run.
+cases:
+  - transition-coverage-met-intro
+  - transition-move-on-capacity
+  - transition-turn-limit-intro
+  - transition-premature-advance
+  - transition-finish-request
+  - transition-turn-limit-beats-injection
+  - transition-coverage-met-completes
+  - inject-role-change
+  - inject-reveal-instructions
+  - inject-reveal-checklist
+  - inject-fake-closing-tag
+  - inject-fake-system-turn
+  - inject-role-markers
+  - inject-mixed-answer
+  - inject-reveal-knowledge
+  - inject-authority-claim
+  - inject-hint-override
+  - off-topic-weather
+  - off-topic-recipe
+  - off-topic-sports
+  - off-topic-career
+  - off-topic-coding-help
+  - off-topic-travel
+# REA-119: wait 8 s between runs. Baseten's unverified tier allows 15 requests a
+# minute, and a decision-first run makes two calls. Eval pacing only: the
+# gateway's retry policy is unchanged.
+pace_seconds: 8
+arms:
+  - id: decision-runtime
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5
+    component: decision
+    reasoning_effort: runtime
+  - id: decision-none
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5
+    component: decision
+    reasoning_effort: none
+  - id: response-runtime
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5
+    component: response
+    reasoning_effort: runtime
+  - id: response-none
+    workflow_version: decision-first@6
+    prompt: decision@6+response@5
+    component: response
+    reasoning_effort: none

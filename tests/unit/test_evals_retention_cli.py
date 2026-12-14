@@ -179,7 +179,7 @@ def test_the_result_names_the_suite_versions_and_each_arms_context() -> None:
         "summary": "not_applicable",
     }
     assert versions["summary_prompt"] == "summary@1"
-    assert versions["max_output_tokens"] == {"decision": 1024, "summary": 2048}
+    assert versions["max_output_tokens"] == {"decision": 2048, "summary": 2048}
     assert versions["dataset"]["case_count"] == 1
     assert set(result["arms"]) == {"full-history", "phase-summaries"}
     assert [c["arm"] for c in result["cases"]] == ["full-history", "phase-summaries"]

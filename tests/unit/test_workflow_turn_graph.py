@@ -152,6 +152,8 @@ async def test_a_normal_turn_is_one_structured_call_then_one_stream() -> None:
         "fast",
         "fast-model",
     )
+    assert decision_request.max_output_tokens == 2048
+    assert response_request.max_output_tokens == 1024
     assert output.name == "InterviewDecision"
     assert (response_request.task, response_request.profile, response_request.model) == (
         "response",
@@ -466,13 +468,13 @@ async def test_every_call_sends_its_context_meta() -> None:
     await harness.run()
     ((decision_request, _),) = harness.adapter.structured_requests
     (response_request,) = harness.adapter.requests
-    for request, policy in (
-        (decision_request, "decision-context@5"),
-        (response_request, "response-context@4"),
+    for request, policy, reserve in (
+        (decision_request, "decision-context@5", 2048),
+        (response_request, "response-context@4", 1024),
     ):
         meta = ContextMeta.model_validate(request.context_meta)
         assert meta.policy_version == policy
-        assert (meta.W, meta.R, meta.estimator) == (128_000, 1024, "fake")
+        assert (meta.W, meta.R, meta.estimator) == (128_000, reserve, "fake")
         assert meta.estimated_input_tokens > 0
         assert meta.estimate_error_ratio is None  # filled per attempt by the recorder
     assert [r.context_meta for r in harness.records] == [

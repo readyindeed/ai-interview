@@ -121,7 +121,7 @@ def test_a_python_row_matches_the_lock_and_the_installed_metadata(row: dict[str,
         return  # not installed here; the version check above still holds
     installed = metadata(row["name"])
     assert installed["Version"] == row["version"]
-    assert (installed["License-Expression"] or installed["License"]) == row["license"]
+    assert (installed.get("License-Expression") or installed.get("License")) == row["license"]
 
 
 def test_every_license_outside_the_allowlist_has_an_exception() -> None:
